@@ -22,6 +22,7 @@ import json
 import re
 import time
 from collections import OrderedDict, deque
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from markdown_it import MarkdownIt
@@ -303,38 +304,23 @@ async def search(session: AsyncSession, site: DocSite, query: str, base: str, la
 
 
 async def search_hits(
-    session: AsyncSession, site: DocSite, query: str, base: str, lang: str, limit: int = 10, *, budget: bool = True, rel: DocRelease | None = None
+    session: AsyncSession, site: DocSite, query: str, base: str, lang: str, limit: int = 10, *, budget: bool | Callable[[], bool] = True,
+    rel: DocRelease | None = None, mode: str = "both",
 ) -> tuple[list[dict], bool]:  # fmt: skip
     """By words in the pages of this language (title, address and text; the database finds at most ``CANDIDATES``,
     those with all the words first; title words count three times) and, where semantic search runs, by meaning over
     the site's pages; fused by rank. Each hit: id, title, path, url, snippet. Also whether the site's vector searches
     were used up (``VECTOR_SEARCHES``), so it searched by words only. ``budget=False`` (the site's own doc agent)
-    neither counts against nor is limited by the visitors' budget. Only pages of the version ``rel`` (None: the working
-    one); a hit's id is the page's key."""
+    neither counts against nor is limited by the visitors' budget; a callable is a budget of its own (a doc API
+    key's, #194). ``mode`` "words" or "meaning" searches one way only (by meaning: by words where the budget is used
+    up). Only pages of the version ``rel`` (None: the working one); a hit's id is the page's key."""
     terms = _terms(query) or [query.lower().strip()[:50]]
-    if lang == site.language:
-        q = select(DocPage.id, DocPage.title, DocPage.body, DocPage.path, DocPage.page_key).where(DocPage.site_id == site.id, docs_service.visible(rel))
-        title_col, body_col = DocPage.title, DocPage.body
-    else:
-        q = select(DocTranslation.page_id, DocTranslation.title, DocTranslation.body, DocPage.path, DocPage.page_key).join(DocPage, DocPage.id == DocTranslation.page_id)
-        q = q.where(DocTranslation.site_id == site.id, DocTranslation.lang == lang, docs_service.visible(rel))
-        title_col, body_col = DocTranslation.title, DocTranslation.body
-    has = [or_(func.lower(title_col).like(f"%{t}%"), func.lower(body_col).like(f"%{t}%"), DocPage.path.like(f"%{t}%")) for t in terms]
-    order = (DocPage.depth, DocPage.position, DocPage.id)
-    found = {row[0]: row for row in (await session.execute(q.where(*has).order_by(*order).limit(CANDIDATES))).all()}
-    if len(terms) > 1 and len(found) < CANDIDATES:  # then those with some of the words
-        rest = q.where(or_(*has)).order_by(*order).limit(CANDIDATES)
-        for row in (await session.execute(rest)).all():
-            if len(found) >= CANDIDATES:
-                break
-            found.setdefault(row[0], row)
-    scored = []
-    for pid, title, body, path, _ in found.values():
-        t, b = title.lower(), (body or "").lower()
-        scored.append((sum(3 * t.count(w) + min(b.count(w), 10) + (2 if w in path else 0) + 5 * (w in t or w in b or w in path) for w in terms), pid))
-    by_words = [pid for _, pid in sorted(scored, key=lambda x: -x[0])]
-    by_meaning = await _by_meaning(session, site, query, budget=budget, rel=rel)
+    by_meaning = [] if mode == "words" else await _by_meaning(session, site, query, budget=budget, rel=rel)
     words_only = by_meaning is None
+    found: dict = {}
+    by_words: list[int] = []
+    if mode != "meaning" or words_only:
+        found, by_words = await _by_words(session, site, terms, lang, rel)
     by_meaning = by_meaning or []
     fused: dict[int, float] = {}
     for ranking in (by_words, by_meaning):
@@ -360,7 +346,33 @@ async def search_hits(
     return out, words_only
 
 
-async def _by_meaning(session: AsyncSession, site: DocSite, query: str, *, budget: bool = True, rel: DocRelease | None = None) -> list[int] | None:
+async def _by_words(session: AsyncSession, site: DocSite, terms: list[str], lang: str, rel: DocRelease | None) -> tuple[dict, list[int]]:
+    """The candidate rows by page id, and their ids, the best by words first."""
+    if lang == site.language:
+        q = select(DocPage.id, DocPage.title, DocPage.body, DocPage.path, DocPage.page_key).where(DocPage.site_id == site.id, docs_service.visible(rel))
+        title_col, body_col = DocPage.title, DocPage.body
+    else:
+        q = select(DocTranslation.page_id, DocTranslation.title, DocTranslation.body, DocPage.path, DocPage.page_key).join(DocPage, DocPage.id == DocTranslation.page_id)
+        q = q.where(DocTranslation.site_id == site.id, DocTranslation.lang == lang, docs_service.visible(rel))
+        title_col, body_col = DocTranslation.title, DocTranslation.body
+    has = [or_(func.lower(title_col).like(f"%{t}%"), func.lower(body_col).like(f"%{t}%"), DocPage.path.like(f"%{t}%")) for t in terms]
+    order = (DocPage.depth, DocPage.position, DocPage.id)
+    found = {row[0]: row for row in (await session.execute(q.where(*has).order_by(*order).limit(CANDIDATES))).all()}
+    if len(terms) > 1 and len(found) < CANDIDATES:  # then those with some of the words
+        rest = q.where(or_(*has)).order_by(*order).limit(CANDIDATES)
+        for row in (await session.execute(rest)).all():
+            if len(found) >= CANDIDATES:
+                break
+            found.setdefault(row[0], row)
+    scored = []
+    for pid, title, body, path, _ in found.values():
+        t, b = title.lower(), (body or "").lower()
+        scored.append((sum(3 * t.count(w) + min(b.count(w), 10) + (2 if w in path else 0) + 5 * (w in t or w in b or w in path) for w in terms), pid))
+    by_words = [pid for _, pid in sorted(scored, key=lambda x: -x[0])]
+    return found, by_words
+
+
+async def _by_meaning(session: AsyncSession, site: DocSite, query: str, *, budget: bool | Callable[[], bool] = True, rel: DocRelease | None = None) -> list[int] | None:
     """The site's pages nearest in meaning (the index holds the pages in the site's own language; the models are
     multilingual, so a query in another language finds them too). None when the site's vector searches of this
     minute are used up (public search and the doc assistant together): then words alone must do."""
@@ -373,7 +385,7 @@ async def _by_meaning(session: AsyncSession, site: DocSite, query: str, *, budge
     model = await search_service.embedder(session)
     if model.state != "ready":
         return []
-    if budget and not VECTOR_SEARCHES.allow(str(site.id)):
+    if budget is not False and not (budget() if callable(budget) else VECTOR_SEARCHES.allow(str(site.id))):
         return None
     vector = await model.query(query)
     hits = await store.nearest_of_kind(session, project.id, vector, model.name, "doc", 30)
@@ -557,17 +569,23 @@ class RateLimit:
         self.rate, self.window = rate, window
         self._seen: dict[str, deque[float]] = {}
 
-    def allow(self, key: str) -> bool:
+    def allow(self, key: str, rate: int | None = None) -> bool:
+        """``rate``: this key's own budget instead of the default one."""
         now = time.monotonic()
         if len(self._seen) > 10000:  # many addresses: forget the quiet ones
             self._seen = {k: v for k, v in self._seen.items() if v and v[-1] > now - self.window}
         seen = self._seen.setdefault(key, deque())
         while seen and seen[0] <= now - self.window:
             seen.popleft()
-        if len(seen) >= self.rate:
+        if len(seen) >= (self.rate if rate is None else rate):
             return False
         seen.append(now)
         return True
+
+    def retry_after(self, key: str) -> int:
+        """Seconds until the key's oldest request of the window drops out."""
+        seen = self._seen.get(key)
+        return max(1, int(seen[0] + self.window - time.monotonic()) + 1) if seen else 1
 
 
 # Embedding a query costs the server real work: per doc site at most this many vector searches a minute, for all its

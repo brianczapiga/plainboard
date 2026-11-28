@@ -2156,9 +2156,23 @@ class DocVerifyOut(BaseModel):
     verified_at: UTCDateTime | None = None
 
 
-class DocApiKeyCreate(BaseModel):
+class DocApiKeyLimits(BaseModel):
+    """A key's own limits (#194); none: the default one (``defaults``)."""
+
+    rate_limit: int | None = Field(default=None, ge=1, le=10000)  # requests a minute
+    meaning_limit: int | None = Field(default=None, ge=0, le=600)  # searches by meaning a minute (0: by words only)
+    daily_searches: int | None = Field(default=None, ge=0, le=1000000)  # searches a day
+
+
+class DocApiKeyCreate(DocApiKeyLimits):
     name: str = Field(min_length=1, max_length=200)  # where it is used
     expires_at: datetime | None = None  # none: until revoked
+
+
+class DocApiKeyUpdate(DocApiKeyLimits):
+    """Only what is given changes; a limit given as null is the default one again."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class DocApiKeyOut(BaseModel):
@@ -2173,6 +2187,12 @@ class DocApiKeyOut(BaseModel):
     created_at: UTCDateTime
     expires_at: UTCDateTime | None = None
     last_used_at: UTCDateTime | None = None
+    rate_limit: int | None = None
+    meaning_limit: int | None = None
+    daily_searches: int | None = None
+    defaults: dict[str, int] = {}  # the limits of a key without its own
+    requests_today: int = 0  # UTC day
+    searches_today: int = 0
 
 
 class DocApiKeyCreated(DocApiKeyOut):

@@ -6,6 +6,9 @@ person's own token (``pbp_``) of someone with a role in its project. Read only.
 - ``GET .../pages?cursor=&limit=&since=``: the pages, ``limit`` at a time (``next_cursor``), with id, parent_id,
   position, depth, path, title, updated_at: enough to rebuild the tree.
 - ``GET .../pages/<id>``, ``GET .../page?path=``: one page as Markdown with its files (download addresses) and links.
+- ``GET .../search?q=&mode=words|meaning|both&limit=``: the site's search as on the served site (#194): [{id, title,
+  path, url, snippet, area_id, group_id}]; header ``X-Search-Words-Only: 1`` where the key's searches by meaning of this
+  minute were used up. Each key has its budgets (services/docs_api.py): over one 429 with ``Retry-After``.
 - ``GET .../footer``: the site's own pages (imprint …) as Markdown. ``GET .../files/<id>``: a file.
 - ``GET .../export?format=jsonl|zip&since=``: a whole version in a language, streamed.
 Each takes ``version`` (a version's slug, only for a site with versions; none: its default one) and ``lang`` (one of
@@ -85,6 +88,22 @@ async def page_by_path(
     """A page by its path, as ``/pages/<id>``."""
     reader, sc = await _scope(session, request, slug, version, lang)
     return _json(await docs_api.page(session, reader.site, sc, None, path))
+
+
+@router.get("/{slug}/search")
+async def search(
+    slug: str, request: Request, session: Session, q: str = Query(min_length=1, max_length=200), version: str | None = Version, lang: str | None = Lang,
+    release: str | None = Query(default=None, max_length=40, description="The same as version"), limit: int = Query(default=10, ge=1, le=50),
+    mode: Literal["words", "meaning", "both"] = "both",
+) -> JSONResponse:  # fmt: skip
+    """[{id, title, path, url, snippet, area_id, group_id}], the best first: by words, by meaning (where semantic search
+    runs) or both. Header ``X-Search-Words-Only: 1``: the key's searches by meaning of this minute were used up."""
+    reader = await docs_api.reader(session, slug, request.headers.get("authorization"))
+    hits, words_only = await docs_api.search(session, reader, q, version or release, lang, limit, mode, f"{_origin(request)}/docs/{slug}")
+    response = _json(hits)
+    if words_only:
+        response.headers["X-Search-Words-Only"] = "1"
+    return response
 
 
 @router.get("/{slug}/footer")

@@ -176,3 +176,50 @@ def test_a_site_of_thousands_of_pages_is_exported_streamed_and_only_what_changed
     lines = [json.loads(line) for line in client.get(f"{api}/export", params={"since": since.isoformat() + "Z"}, headers=bearer(secret)).text.splitlines()]
     assert [line["id"] for line in lines if line["type"] == "page"] == [200003, 201400] and lines[-1]["pages"] == 2
     sign_in(client, "admin", ADMIN_PASSWORD)
+
+
+def test_a_key_searches_its_private_site_within_its_own_limits(client, project, monkeypatch):
+    from plainboard.services import docs_public
+
+    async def by_meaning(session, site_, query, *, budget=True, rel=None):  # semantic search runs: only its budget counts here
+        return None if callable(budget) and not budget() else []
+
+    monkeypatch.setattr(docs_public, "_by_meaning", by_meaning)
+    pid = project["id"]
+    sid = site(client, pid, published=True)["id"]  # private
+    install = page(client, pid, sid, title="Install", body="Download the installer and run it.")
+    page(client, pid, sid, title="Usage", body="Open the board.")
+    key = make_key(client, pid, sid, daily_searches=3, meaning_limit=1)
+    assert (key["daily_searches"], key["meaning_limit"], key["rate_limit"]) == (3, 1, None) and key["defaults"]["rate_limit"] == 300
+    api = "/api/v1/docs/handbook"
+    client.cookies.clear()
+
+    found = client.get(f"{api}/search", params={"q": "installer"}, headers=bearer(key["key"]))
+    assert found.status_code == 200 and "X-Search-Words-Only" not in found.headers
+    (hit,) = found.json()
+    assert hit["id"] == install["id"] and hit["path"] == "install" and hit["url"].endswith("/docs/handbook/install") and "installer" in hit["snippet"]
+    assert "area_id" in hit and "group_id" in hit
+    words = client.get(f"{api}/search", params={"q": "installer", "mode": "meaning"}, headers=bearer(key["key"]))  # its one by meaning a minute is used
+    assert words.headers["X-Search-Words-Only"] == "1" and [h["title"] for h in words.json()] == ["Install"]
+    assert client.get(f"{api}/search", params={"q": "board", "mode": "words"}, headers=bearer(key["key"])).json()[0]["title"] == "Usage"
+    over = client.get(f"{api}/search", params={"q": "board"}, headers=bearer(key["key"]))
+    assert over.status_code == 429 and int(over.headers["Retry-After"]) > 0
+    assert client.get(api, headers=bearer(key["key"])).status_code == 200  # other requests go on
+
+    sign_in(client, "admin", ADMIN_PASSWORD)
+    listed = client.get(f"/api/projects/{pid}/docs/sites/{sid}/api-keys").json()[0]
+    assert (listed["requests_today"], listed["searches_today"]) == (5, 3)
+    changed = client.patch(f"/api/projects/{pid}/docs/sites/{sid}/api-keys/{key['id']}", json={"daily_searches": None, "rate_limit": 6})
+    assert changed.status_code == 200 and (changed.json()["daily_searches"], changed.json()["rate_limit"], changed.json()["meaning_limit"]) == (None, 6, 1)
+    assert client.patch(f"/api/projects/{pid}/docs/sites/{sid}/api-keys/{key['id']}", json={"rate_limit": 0}).status_code == 422
+    client.cookies.clear()
+    assert client.get(f"{api}/search", params={"q": "board"}, headers=bearer(key["key"])).status_code == 200  # the 6th this minute
+    refused = client.get(api, headers=bearer(key["key"]))
+    assert refused.status_code == 429 and int(refused.headers["Retry-After"]) >= 1
+
+    sign_in(client, "admin", ADMIN_PASSWORD)
+    manager = manager_of(client, pid)
+    chat(client, manager["id"], "TOOL doc_api_keys " + json.dumps({"site": "handbook", "edit": str(key["id"]), "rate_limit": -1, "daily_searches": 50}))
+    wait_for(lambda: idle(client, pid))
+    told = tool_results(client, manager["id"])[-1]
+    assert "Limits of key Website saved" in told and "limits 300/1*/50*" in told

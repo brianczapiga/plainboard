@@ -116,7 +116,7 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(ServiceError)
     async def service_error(_request: Request, exc: ServiceError) -> JSONResponse:
-        return JSONResponse({"detail": str(exc)}, status_code=exc.status_code)
+        return JSONResponse({"detail": str(exc)}, status_code=exc.status_code, headers=exc.headers)
 
     for module in API_MODULES:
         app.include_router(module.router, dependencies=[Depends(authorize)])
