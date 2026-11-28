@@ -389,6 +389,7 @@ class CleanupCandidate(BaseModel):
 class CandidatesSpec(BaseModel):
     folders: list[CleanupFolder] = Field(default_factory=list)  # every agent folder of the projects without a folder of their own
     home: bool = True  # False: only what is in these folders, not the shared home
+    wait: float | None = None  # seconds to wait for sizes measured again; None: until all are
 
 
 class UnpushedSpec(BaseModel):

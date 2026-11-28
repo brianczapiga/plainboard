@@ -19,7 +19,7 @@ class DeleteArgs(BaseModel):
 async def list_cleanup(ctx: ToolContext, _args) -> str:
     settings = await settings_service.get_all(ctx.session)
     try:
-        found = await storage.listing(ctx.session, ctx.runs.runners.of(ctx.project.id), runner_id=ctx.project.runner_id)
+        found = await storage.listing(ctx.session, ctx.runs.runners.of(ctx.project.id), runner_id=ctx.project.runner_id, wait=storage.LIST_WAIT)
     except RunnerError as exc:
         raise ToolError(str(exc)) from exc
     return storage.tool_listing(found, ctx.project, storage.trend(ctx.project.runner_id).forecast(), settings)

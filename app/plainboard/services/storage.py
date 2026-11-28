@@ -53,6 +53,7 @@ REMIND_STILL = timedelta(hours=6)  # above the target, not growing
 CLOSE_BELOW = 3.0  # points below the target at which it is over, and the next time is a new notice
 EMERGENCY_AGAIN = timedelta(hours=1)
 KEPT = 10
+LIST_WAIT = 40  # seconds the runner waits for new sizes for a tool call, which must answer in time; earlier sizes count meanwhile
 SMALL = 100 * 2**20  # candidates below this are left out of lists
 TINY = 2**20  # extra work folders below this are not worth deleting after an assignment (an empty scratch folder)
 SHOWN = 8
@@ -352,8 +353,9 @@ def owner(c: CleanupCandidate, o: Owners) -> tuple[int | None, str]:
     return None, ""
 
 
-async def listing(session: AsyncSession, runner, machine: MachineUsage | None = None, runner_id: int | None = None) -> Listing:
-    """Every candidate, with its project and agent. The runner measures sizes (kept for some minutes).
+async def listing(session: AsyncSession, runner, machine: MachineUsage | None = None, runner_id: int | None = None, wait: float | None = None) -> Listing:
+    """Every candidate, with its project and agent. The runner measures sizes (kept for some minutes); ``wait``: seconds
+    it waits for sizes measured again, else earlier ones count (None: until all are measured).
     Only the projects on that runner (``runner_id``; None: the built-in one) count: the others' files are elsewhere."""
     root = get_config().workspaces_root.rstrip("/")
     on_runner = Project.runner_id.is_(None) if runner_id is None else Project.runner_id == runner_id
@@ -375,7 +377,7 @@ async def listing(session: AsyncSession, runner, machine: MachineUsage | None = 
     for r in all_repos:
         clones[r.project_id].append(r.name)
     folders = cleanup_service.folders(projects, agents, busy, turns, machine.folders, root, clones)
-    found = await runner.cleanup_candidates(CandidatesSpec(folders=folders))
+    found = await runner.cleanup_candidates(CandidatesSpec(folders=folders, wait=wait))
     by_folder = {f"{root}/{p.slug}/{a.slug}": a for a in agents for p in projects if p.id == a.project_id and not p.workspace_path}
     items = []
     homes = home_owners([c for c in found if c.what in ("home", "cache")], owners)
@@ -524,6 +526,8 @@ def tool_listing(listing: Listing, project: Project, f: Forecast | None, setting
     lines = [forecast_text(f, settings) + "." if f else "Disk use not known yet."]
     if measured := [i.candidate.measured for i in listing.items if i.candidate.measured]:
         lines.append(f"Sizes measured {duration(max(0.0, time.time() - min(measured)))} ago.")
+    if unmeasured := sum(1 for i in listing.items if not i.candidate.measured):
+        lines.append(f"{unmeasured} not measured yet (measuring goes on): list again in some minutes.")
     if names := busy_names(listing, project.id):
         lines.append("Busy now: " + ", ".join(names) + ".")
     items = listing.visible(project.id)
@@ -677,7 +681,7 @@ def overview(settings: dict[str, Any], volume: VolumeUsage | None) -> StorageOut
 async def delete(session: AsyncSession, runner, project: Project, agent: Agent, paths: list[str], force: bool, by: str = "") -> tuple[CleanupResult, list[str]]:
     """Delete what one project's manager (or its cleanup run, ``by``) chose, through the runner; logged as a flow event.
     The second value: paths that are no candidate of this project."""
-    found = await listing(session, runner, runner_id=project.runner_id)
+    found = await listing(session, runner, runner_id=project.runner_id, wait=LIST_WAIT)
     allowed = {i.candidate.path for i in found.visible(project.id)}
     wanted = list(dict.fromkeys(os.path.normpath(p) for p in paths))
     root = get_config().workspaces_root.rstrip("/")
