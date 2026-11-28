@@ -54,6 +54,7 @@ CLOSE_BELOW = 3.0  # points below the target at which it is over, and the next t
 EMERGENCY_AGAIN = timedelta(hours=1)
 KEPT = 10
 SMALL = 100 * 2**20  # candidates below this are left out of lists
+TINY = 2**20  # extra work folders below this are not worth deleting after an assignment (an empty scratch folder)
 SHOWN = 8
 OTHERS_FROM = 5 * 2**30  # another project's manager hears it if that much of theirs could go
 TRIM_LARGE = 4 * 2**30  # shared tool caches from this size are trimmed above the target ...

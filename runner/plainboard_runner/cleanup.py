@@ -563,16 +563,21 @@ def _clone_state(repo: Path, name: str) -> tuple[str, str]:
 
 def extra_folders(folder: Path, clones: list[str]) -> list[Path]:
     """Folders at the top of an agent's folder besides its clones of the project's repositories: worktrees,
-    more clones, scratch folders (its ``SCRATCH`` too). Never other hidden ones (tool settings) nor build outputs (listed as such)."""
+    more clones, scratch folders, and the folders in its ``SCRATCH`` (that one itself stays, the runner made it). Never
+    other hidden ones (tool settings) nor build outputs (listed as such)."""
     try:
         children = sorted(p for p in folder.iterdir() if p.is_dir() and not p.is_symlink())
     except OSError:
         return []
-    return [
-        p
-        for p in children
-        if p.name not in clones and (not p.name.startswith(".") or p.name == SCRATCH) and not (p.name in HARD_BUILD and _marked(p)) and not _tagged(p)
-    ]
+    found = []
+    for p in children:
+        if p.name in clones or (p.name.startswith(".") and p.name != SCRATCH) or (p.name in HARD_BUILD and _marked(p)) or _tagged(p):
+            continue
+        if p.name == SCRATCH:
+            found += extra_folders(p, [])
+        else:
+            found.append(p)
+    return found
 
 
 def _work_state(folder: Path, busy: bool, cwds: set[str]) -> tuple[str, str]:
