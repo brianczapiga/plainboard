@@ -301,6 +301,7 @@
     "newTicketPlaceholder": "Ticket title",
     "newTicketKeys": "Enter to add · Ctrl+Enter to add and open · Esc to cancel",
     "managerPlanning": "Manager is working on this ticket",
+    "queued": "Queued",
     "landing": {
       "waiting": "Finished: the branch waits to land",
       "checking": "Finished: the branch is being checked before it lands",

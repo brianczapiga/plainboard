@@ -896,8 +896,9 @@ class RunManager:
         """``source``: who ordered it when no agent did (e.g. "PlainBoard"); else the user or PlainBoard's landing."""
         if task is not None and task.project_id != target.project_id:
             raise ServiceError("Ticket belongs to another project")
-        if task is not None and task.status in (TaskStatus.BACKLOG, TaskStatus.TODO, TaskStatus.REVIEW):
-            await board_service.update_task(s, task, TaskUpdate(status="in_progress"))
+        # The ticket waits in To Do until the assignment's first turn starts (_prepare moves it on).
+        if task is not None and task.status in (TaskStatus.BACKLOG, TaskStatus.REVIEW):
+            await board_service.update_task(s, task, TaskUpdate(status="todo"))
         assignment = Assignment(
             project_id=target.project_id,
             task_id=task.id if task else None,
@@ -1766,6 +1767,12 @@ class RunManager:
             run.status, run.started_at = RunStatus.RUNNING, utcnow()
             await s.commit()
             await s.refresh(run)  # a chat message may have joined until now
+            if run.trigger == RunTrigger.ASSIGNMENT and run.task_id:
+                # Someone really works on the ticket now. Only this first move waits for the start: a ticket
+                # whose work is queued again (a limit pause) stays in progress.
+                task = await s.get(Task, run.task_id)
+                if task is not None and task.status in (TaskStatus.BACKLOG, TaskStatus.TODO):
+                    await board_service.update_task(s, task, TaskUpdate(status="in_progress"))
 
             updates = await inbox.consume(s, agent.id)
             self._job_news.discard(agent.id)

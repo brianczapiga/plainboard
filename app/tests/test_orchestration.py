@@ -256,6 +256,27 @@ def test_delegating_moves_the_ticket_and_the_manager_is_reminded_when_work_ends(
     assert "Board check" not in runner(client).specs[-1].prompt
 
 
+def test_a_ticket_waits_in_todo_until_its_assignment_starts(client, project):
+    from plainboard.db import sessionmaker
+    from plainboard.models import Agent, Task
+
+    pid = project["id"]
+    dev = make_dev(client, pid)
+    ticket = client.post(f"/api/projects/{pid}/tasks", json={"title": "Build it", "status": "backlog"}).json()
+    client.put("/api/settings", json={"values": {"max_parallel_runs": 0}})  # no free slot: the assignment waits
+    runs = client.app_ref.state.runs
+
+    async def delegate():
+        async with sessionmaker()() as s:
+            await runs.delegate(s, None, await s.get(Agent, dev["id"]), "Work", "SAY finished", await s.get(Task, ticket["id"]))
+
+    client.portal.call(delegate)
+    assert client.get(f"/api/tasks/{ticket['id']}").json()["status"] == "todo"
+    client.put("/api/settings", json={"values": {"max_parallel_runs": 3}})
+    runs._wake.set()
+    wait_for(lambda: idle(client, pid) and client.get(f"/api/tasks/{ticket['id']}").json()["status"] == "in_progress")
+
+
 def test_board_check_skips_tickets_being_worked_on_and_reaches_only_the_manager(client, project):
     from plainboard.db import sessionmaker
     from plainboard.models import Decision, Run

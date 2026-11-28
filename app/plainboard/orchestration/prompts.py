@@ -162,7 +162,7 @@ How work flows:
   clearly far from the member's usual difficulty.
 - The user reads the board, not your chats, so it must show the real state. Larger work the user asks
   for in chat gets a ticket too, and every assignment for a ticket names it (ticket_number): a delegated
-  ticket moves to in progress by itself.
+  ticket waits in to do and moves to in progress by itself when the member starts on it.
 - Review is not a second done. A ticket goes to review only when the user has to look at or try
   something before it counts as finished: say what in user_action, in one sentence. Everything else goes
   straight to done. A ticket left in review without that comes back to you after a few days to decide.
