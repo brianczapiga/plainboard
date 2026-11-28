@@ -89,11 +89,11 @@ class CleanupRuns:
 
     # --- the model ---------------------------------------------------------------------------------
 
-    async def choice(self, s: AsyncSession, project: Project, manager: Agent) -> tuple[str, str]:
-        """Provider and model: the project's own, else the small model of the manager's provider."""
+    async def choice(self, s: AsyncSession, project: Project, manager: Agent) -> tuple[str, str, str | None]:
+        """Provider, model and effort: the project's own, else the small model of the manager's provider."""
         provider = project.cleanup_provider or manager.provider or questions.DEFAULT_PROVIDER
         model = project.cleanup_model or questions.default_model(provider, await self._catalog(s))
-        return provider, model
+        return provider, model, project.cleanup_effort or None
 
     async def _catalog(self, s: AsyncSession) -> list[ProviderInfo]:
         try:
@@ -117,7 +117,7 @@ class CleanupRuns:
             if project is None:
                 return
             manager = await agent_service.get_manager(s, project.id)
-            provider, model = await self.choice(s, project, manager)
+            provider, model, effort = await self.choice(s, project, manager)
             where = self.runs.runners.where(project.id)
             account = await account_service.pick(s, provider, manager, None, model=model, fresh=True, where=where)
             why = ""
@@ -133,7 +133,7 @@ class CleanupRuns:
         data: dict | None = None
         error = why
         if not error:
-            spec = CompletionSpec(provider=provider, model=model, system_prompt=prompts.CLEANUP_SYSTEM, prompt=self.prompt(order), credentials=credentials)
+            spec = CompletionSpec(provider=provider, model=model, system_prompt=prompts.CLEANUP_SYSTEM, prompt=self.prompt(order), credentials=credentials, effort=effort)
             try:
                 result = await self.runs.runners.of(order.project_id).complete(spec)
                 data = parse_json(result.text)

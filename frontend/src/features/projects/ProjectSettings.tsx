@@ -63,6 +63,7 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
     idea_effort: project.idea_effort ?? "",
     cleanup_provider: project.cleanup_provider ?? "",
     cleanup_model: project.cleanup_model ?? "",
+    cleanup_effort: project.cleanup_effort ?? "",
   });
   const [check, setCheck] = useState<CheckResult | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -89,7 +90,7 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
       await api.put(`/projects/${project.id}/accounts`, { account_ids: form.account_ids });
       await qc.invalidateQueries({ queryKey: ["project-accounts", project.id] });
     }
-    await save("parallel_agents", "account_id", "auto_wake_manager", "continue_with_backlog", "ask_provider", "ask_model", "ask_effort", "idea_provider", "idea_model", "idea_effort", "cleanup_provider", "cleanup_model");
+    await save("parallel_agents", "account_id", "auto_wake_manager", "continue_with_backlog", "ask_provider", "ask_model", "ask_effort", "idea_provider", "idea_model", "idea_effort", "cleanup_provider", "cleanup_model", "cleanup_effort");
   };
   // Quick questions: the provider's small model with effort high, unless chosen here.
   const providers = meta.data?.providers ?? [];
@@ -141,6 +142,7 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
   const cleanupModels = cleanupProvider?.models ?? [];
   const cleanupSmall = cleanupModels.filter((m) => m.tier === "small");
   const cleanupDefault = cleanupSmall.find((m) => m.id.includes("haiku")) ?? cleanupSmall[0] ?? cleanupModels[cleanupModels.length - 1];
+  const cleanupEfforts = cleanupProvider?.efforts ?? [];
   const ofCleanupProvider = (accounts.data ?? []).filter((a) => a.provider === cleanupProviderName);
   const cleanupBlocked = form.account_ids.length > 0 && ofCleanupProvider.length > 0 && !ofCleanupProvider.some((a) => form.account_ids.includes(a.id));
   const refreshRepos = () => qc.invalidateQueries({ queryKey: qk.repos(project.id) });
@@ -399,7 +401,7 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
                   <Select
                     aria-label={t("projects.cleanupProvider")}
                     value={form.cleanup_provider}
-                    onChange={(e) => set({ cleanup_provider: e.target.value, cleanup_model: "" })}
+                    onChange={(e) => set({ cleanup_provider: e.target.value, cleanup_model: "", cleanup_effort: "" })}
                   >
                     <option value="">{t("projects.cleanupProviderManager", { provider: cleanupProvider?.label ?? managerProvider })}</option>
                     {providers.map((p) => (
@@ -421,11 +423,21 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
                   {form.cleanup_model && !cleanupModels.some((m) => m.id === form.cleanup_model) && <option value={form.cleanup_model}>{form.cleanup_model}</option>}
                 </Select>
               </div>
+              <div className="w-full sm:w-48">
+                <Select aria-label={t("settings.defaultEffort")} value={form.cleanup_effort} onChange={(e) => set({ cleanup_effort: e.target.value })}>
+                  <option value="">{t("settings.effortOwn")}</option>
+                  {cleanupEfforts.map((e) => (
+                    <option key={e} value={e}>
+                      {t("settings.effortOption", { effort: e })}
+                    </option>
+                  ))}
+                </Select>
+              </div>
             </div>
             {cleanupBlocked && <ErrorText error={t("projects.cleanupBlocked", { provider: cleanupProvider?.label ?? cleanupProviderName })} />}
           </Field>
           <SaveRow
-            dirty={accountsDirty || dirty("parallel_agents", "account_id", "auto_wake_manager", "continue_with_backlog", "ask_provider", "ask_model", "ask_effort", "idea_provider", "idea_model", "idea_effort", "cleanup_provider", "cleanup_model")}
+            dirty={accountsDirty || dirty("parallel_agents", "account_id", "auto_wake_manager", "continue_with_backlog", "ask_provider", "ask_model", "ask_effort", "idea_provider", "idea_model", "idea_effort", "cleanup_provider", "cleanup_model", "cleanup_effort")}
             onSave={saveTeam}
           >
             <Button variant="ghost" onClick={onOpenTeam}>

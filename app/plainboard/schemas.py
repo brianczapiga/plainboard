@@ -557,6 +557,7 @@ class ProjectUpdate(BaseModel):
     idea_effort: str | None = Field(default=None, max_length=20)
     cleanup_provider: str | None = Field(default=None, max_length=50)  # cleanup runs: "" the manager's provider again
     cleanup_model: str | None = Field(default=None, max_length=100)
+    cleanup_effort: str | None = Field(default=None, max_length=20)
 
 
 class ProjectAccountsIn(BaseModel):
@@ -598,6 +599,7 @@ class ProjectOut(ORM):
     idea_effort: str = ""
     cleanup_provider: str = ""
     cleanup_model: str = ""
+    cleanup_effort: str = ""
     label_colors: dict[str, str] = Field(default_factory=dict)
     created_at: UTCDateTime
 
