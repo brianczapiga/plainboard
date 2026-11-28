@@ -412,7 +412,8 @@ class RunnerClient:
     async def cleanup_candidates(self, spec: CandidatesSpec) -> list[CleanupCandidate]:
         """What may be deleted, with sizes (measured with du, kept for some minutes) and safety."""
         try:
-            resp = await self._client.post("/cleanup/candidates", json=spec.model_dump(mode="json"), timeout=1800)
+            timeout = 1800 if spec.wait is None else spec.wait + 30  # the checks before the sizes take some seconds too
+            resp = await self._client.post("/cleanup/candidates", json=spec.model_dump(mode="json"), timeout=timeout)
             resp.raise_for_status()
             return [CleanupCandidate.model_validate(c) for c in resp.json()]
         except (httpx.HTTPError, ValueError) as exc:

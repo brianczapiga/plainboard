@@ -267,6 +267,8 @@ def test_the_manager_lists_and_deletes_only_his_projects_data_by_the_safety_rule
     assert "Safe (made again when needed):\n- 5.0 GB " + safe in listed and "Kept (work that is nowhere else, or tools; delete_cleanup won't" in listed
     assert f"- 6.0 GB {workdir}: extra work folder of Manager; busy: Manager works now" in listed
     assert theirs not in listed  # another project's data is not even shown
+    assert {s.wait for s in fake.candidate_specs} == {storage.LIST_WAIT}  # a tool call answers in time, with earlier sizes if need be
+    assert "6 not measured yet (measuring goes on)" in listed
     assert "Shared, not yours (4.0 GB;" in listed and "- 4.0 GB /home/agent/scratch: home folder, shared: whose is unknown (no name, script, file, job or command of a project names it); safe" in listed
     assert first.startswith("Deleted 5.0 GB: " + safe) and f"{busy}: busy" in first and f"{kept}: keep" in first
     refused = f"Refused, not in your project's folders (only its own data can be deleted; give the paths as list_cleanup shows them): {theirs}, {shared}, /etc."

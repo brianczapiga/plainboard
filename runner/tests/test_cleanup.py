@@ -231,7 +231,7 @@ def test_candidates_say_which_agent_folders_name_them_and_what_they_hold(ws, tmp
         (home / ".cache" / name / "set1").mkdir(parents=True)
     (home / ".cache" / "pp-check" / "set1" / "blob").write_bytes(os.urandom(5000))
     monkeypatch.setattr(cleanup, "_sizes", {})
-    monkeypatch.setattr(cleanup, "_mentions", {})
+    monkeypatch.setattr(cleanup, "_greps", {})
 
     folders = [CleanupFolder(path=str(dev)), CleanupFolder(path=str(other))]
     found = {os.path.relpath(c.path, home): c for c in cleanup.candidates(CandidatesSpec(folders=folders)) if c.path.startswith(str(home))}
@@ -401,3 +401,25 @@ def test_folders_in_a_home_folder_are_offered_one_by_one_with_their_build_output
 def test_nested_paths_are_measured_in_separate_walks():
     a, b, c, d = map(cleanup.Path, ("/h/s", "/h/s/k", "/h/s/k/t", "/h/w"))
     assert cleanup._layers([c, a, b, d]) == [[a, d], [b], [c]]
+
+
+def test_a_slow_measurement_answers_in_time_with_earlier_sizes_and_goes_on(monkeypatch):
+    import threading
+
+    release = threading.Event()
+
+    def slow(paths):
+        release.wait(5)
+        return {p: (2, 0.0) for p in paths}
+
+    a, b = Path("/w/slow-a"), Path("/w/slow-b")
+    monkeypatch.setattr(cleanup, "_sizes", {str(a): (1, 0.0)})
+    monkeypatch.setattr(cleanup, "_measured", {str(a): time.time() - cleanup.SIZES_TTL - 1})
+    monkeypatch.setattr(cleanup, "_survey", slow)
+    started = time.monotonic()
+    got = cleanup._measure([a, b], wait=0.2)
+    assert time.monotonic() - started < 2
+    assert got == {str(a): (1, 0.0)}  # the earlier size, the new one is not there yet
+    release.set()
+    cleanup._work["sizes"].join(5)
+    assert cleanup._measure([a, b], wait=0.2) == {str(a): (2, 0.0), str(b): (2, 0.0)}
