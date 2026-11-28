@@ -302,6 +302,13 @@
     "newTicketKeys": "Enter to add · Ctrl+Enter to add and open · Esc to cancel",
     "managerPlanning": "Manager is working on this ticket",
     "queued": "Queued",
+    "waitsForJob": "waits for job",
+    "landingShort": {
+      "waiting": "waits for check run",
+      "checking": "check run",
+      "repairing": "repairing",
+      "held": "held"
+    },
     "landing": {
       "waiting": "Finished: the branch waits to land",
       "checking": "Finished: the branch is being checked before it lands",
@@ -393,6 +400,8 @@
     "addLabel": "Add label…",
     "created": "Created {{when}}",
     "updated": "Updated {{when}}",
+    "workTime": "{{time}} of work",
+    "workTimeHint": "All turns of everyone on this ticket, without waiting for jobs, check runs or a free slot",
     "description": "Description",
     "descriptionPlaceholder": "What should be done? Markdown supported. Paste images to attach them.",
     "attachments": "Attachments",
@@ -1056,7 +1065,9 @@
     "now": "<1m",
     "minutes": "{{n}}m",
     "hours": "{{n}}h",
-    "days": "{{n}}d"
+    "days": "{{n}}d",
+    "hoursMinutes": "{{h}}h {{m}}m",
+    "daysHours": "{{d}}d {{h}}h"
   },
   "account": {
     "title": "Your account",

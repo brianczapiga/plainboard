@@ -12,6 +12,7 @@ import { Markdown, TicketText } from "../../components/Markdown";
 import { useMentionPicker, useReadMentionsOf } from "../../components/Mentions";
 import { AgentSquare, AgentDot, Badge, Button, ErrorText, IconButton, Input, Modal, Segmented, Select, Spinner, Textarea } from "../../components/ui";
 import { formatDateTime, timeAgo } from "../../lib/format";
+import { useDuration, useWorkSeconds } from "../../lib/time";
 import { useDraft } from "../../lib/drafts";
 import { useShell } from "../layout/shell-context";
 import { STATUSES } from "./Board";
@@ -210,6 +211,7 @@ export function TaskModal({ taskId, onClose }: { taskId: number; onClose: () => 
           <div className="space-y-1 border-t border-line pt-3 text-fg-3">
             <div>{t("ticket.created", { when: timeAgo(data.created_at) })}</div>
             <div>{t("ticket.updated", { when: timeAgo(data.updated_at) })}</div>
+            <WorkTime task={data} />
           </div>
           {canWrite && (
             <div className="flex flex-wrap gap-2">
@@ -504,6 +506,15 @@ function LabelsEditor({ value, onSave, canWrite }: { value: string[]; onSave: (v
 }
 
 const assignmentTone = { queued: "amber", running: "indigo", done: "green", failed: "red", cancelled: "zinc" } as const;
+
+/** The real work on the ticket, also once it is done. */
+function WorkTime({ task }: { task: TaskDetail }) {
+  const { t } = useTranslation();
+  const duration = useDuration();
+  const seconds = useWorkSeconds(task);
+  if (seconds <= 0 && !task.working_since.length) return null;
+  return <div title={t("ticket.workTimeHint")}>{t("ticket.workTime", { time: duration(seconds) })}</div>;
+}
 
 function Assignments({ assignments, canWrite }: { assignments: Assignment[]; canWrite: boolean }) {
   const { t } = useTranslation();

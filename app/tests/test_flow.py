@@ -1967,3 +1967,58 @@ def test_the_manager_holds_a_branch_by_hand_and_releases_it(client, project):
     chat(client, manager["id"], release)
     wait_for(lambda: idle(client, pid))
     assert "feat-a is not held" in tool_results(client, manager["id"])[-1]
+
+
+def test_a_ticket_shows_the_real_work_of_all_its_turns(client, project):
+    from plainboard.models import Assignment, Job, JobStatus, Run, Task, utcnow
+    from plainboard.services import board as board_service
+    from plainboard.services import timing
+
+    pid = project["id"]
+    dev, other = make_member(client, pid), make_member(client, pid, "Ops")
+    tid = client.post(f"/api/projects/{pid}/tasks", json={"title": "Timed", "status": "backlog"}).json()["id"]
+    now = utcnow()
+
+    def ago(minutes: float):
+        return now - timedelta(minutes=minutes)
+
+    async def scenario():
+        async with client.app_ref.state.runs._sm() as s:
+            task = await s.get(Task, tid)
+            first = Assignment(project_id=pid, agent_id=dev["id"], task_id=tid, title="Fix", instructions="x", status="done")
+            second = Assignment(project_id=pid, agent_id=other["id"], task_id=tid, title="Check", instructions="x", status="running")
+            s.add_all([first, second])
+            await s.flush()
+            turn = {"project_id": pid, "trigger": "assignment", "task_id": tid}
+            s.add_all(
+                [
+                    # 30 min turn, 20 of them waiting for a job: 10 min of work; queued 15 min before
+                    Run(agent_id=dev["id"], assignment_id=first.id, status="succeeded", created_at=ago(75), started_at=ago(60), finished_at=ago(30), job_wait_seconds=1200, **turn),
+                    Run(agent_id=dev["id"], assignment_id=first.id, status="succeeded", created_at=ago(25), started_at=ago(25), finished_at=ago(20), **turn),
+                    Run(agent_id=other["id"], trigger="chat", project_id=pid, status="succeeded", started_at=ago(50), finished_at=ago(10)),  # no ticket
+                    Run(agent_id=other["id"], assignment_id=second.id, status="queued", created_at=ago(5), **turn),
+                ]
+            )
+            await s.commit()
+            (idle_card,) = await board_service.task_outs(s, [task])
+            working = Run(agent_id=other["id"], assignment_id=second.id, status="running", created_at=ago(8), started_at=ago(8), job_wait_seconds=60, **turn)
+            s.add(working)
+            await s.commit()
+            (busy,) = await board_service.task_outs(s, [task])
+            timing.turn_job_waits[working.id] = ago(2)
+            s.add(Job(project_id=pid, agent_id=other["id"], assignment_id=second.id, runner_id="t195", command="cd app && make test", status=JobStatus.RUNNING, created_at=ago(2)))
+            await s.commit()
+            try:
+                (waiting,) = await board_service.task_outs(s, [task])
+            finally:
+                timing.turn_job_waits.pop(working.id)
+            working.status, working.finished_at = "succeeded", ago(1)
+            await s.commit()
+            (between,) = await board_service.task_outs(s, [task])
+            return idle_card, busy, waiting, between
+
+    idle_card, busy, waiting, between = client.portal.call(scenario)
+    assert (idle_card.work_seconds, idle_card.working_since, idle_card.waiting_job) == (900, [], None)
+    assert busy.work_seconds == 900 and busy.working_since == [ago(7)] and busy.waiting_job is None
+    assert (waiting.work_seconds, waiting.working_since, waiting.waiting_job) == (900 + 300, [], "make test")
+    assert (between.work_seconds, between.working_since, between.waiting_job) == (900 + 360, [], "make test")

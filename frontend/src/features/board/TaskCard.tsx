@@ -6,8 +6,7 @@ import { memo, type CSSProperties, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { Priority, Task } from "../../api/types";
 import { AgentSquare } from "../../components/ui";
-import { useSince } from "../../lib/time";
-import { useRunningRuns } from "../layout/RunningNow";
+import { useDuration, useWorkSeconds } from "../../lib/time";
 import { useShell } from "../layout/shell-context";
 
 /** A tag on a ticket row: one outlined mark of fixed height, so tags read as a set. */
@@ -45,15 +44,19 @@ export const TaskCard = memo(function TaskCard({ task, overlay, done }: { task: 
   const { t } = useTranslation();
   const { project, openTask, agentById, canWrite } = useShell();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: `t-${task.id}`, disabled: overlay || !canWrite });
-  const running = useRunningRuns(project.id);
-  const since = useSince();
+  const duration = useDuration();
+  const seconds = useWorkSeconds(task);
 
   const working = task.active_agent_ids.map((id) => agentById(id)).filter((a) => a !== undefined);
   const forYou = !!task.user_action || task.open_decisions > 0;
   const mark = forYou ? "mk-you" : working.length > 0 ? "mk-run" : task.manager_active || task.landing ? "mk-plan" : done ? "mk-done" : "";
-  // The turn on this ticket: a member working on it, or the manager planning it.
-  const run = [...running.values()].find((r) => r.task_id === task.id) ?? working.map((a) => running.get(a.id)).find((r) => r !== undefined && (r.task_id == null || r.task_id === task.id));
+  // The real work on the ticket so far, and while no turn works what it waits for.
+  const ticking = task.working_since.length > 0;
   const active = working.length > 0 || task.manager_active;
+  const waits = ticking ? null : task.waiting_job ? t("board.waitsForJob") : task.landing ? t(`board.landingShort.${task.landing}`) : null;
+  const state = ticking ? null : (waits ?? (!active ? null : working.length ? t("board.queued") : t("shell.planning")));
+  const timer = ticking || waits || active ? [seconds > 0 || ticking ? duration(seconds) : "", state].filter(Boolean).join(" · ") : "";
+  const timerHint = [working.map((a) => a.name).join(", ") || (task.manager_active ? t("board.managerPlanning") : ""), task.waiting_job, task.landing && t(`board.landing.${task.landing}`)].filter(Boolean).join("\n");
   const hasCounts = task.comment_count > 0 || task.attachment_count > 0 || !!task.customer_title;
   const hasTags = task.priority !== "medium" || task.labels.length > 0;
 
@@ -92,13 +95,13 @@ export const TaskCard = memo(function TaskCard({ task, overlay, done }: { task: 
             <ForYouPlate>{t("decision.title")}</ForYouPlate>
           </p>
         )}
-        {(hasTags || hasCounts || active) && (
+        {(hasTags || hasCounts || timer) && (
           <div className="mt-1.5 flex flex-wrap items-center gap-1">
             {task.priority !== "medium" && <span data-part="tag" data-priority={task.priority} className={clsx(TAG, priorityStyle[task.priority])}>{t(`priority.${task.priority}`)}</span>}
             {task.labels.map((label) => (
               <Label key={label} tag colors={project.label_colors} label={label} className={clsx(TAG, "text-fg-2 ring-line")} />
             ))}
-            {(hasCounts || active) && (
+            {(hasCounts || timer) && (
               <span data-part="facts" className="ml-auto inline-flex min-h-5 max-w-full flex-wrap items-center justify-end gap-x-2.5 gap-y-1 pl-1.5 whitespace-nowrap text-fg-3">
                 {task.comment_count > 0 && (
                   <span className="inline-flex items-center gap-1" title={t("ticket.comments")}>
@@ -117,12 +120,12 @@ export const TaskCard = memo(function TaskCard({ task, overlay, done }: { task: 
                     <Globe className="size-3.5" />
                   </span>
                 )}
-                {active && (
-                  <span className="inline-flex items-center gap-1.5 text-fg-2" title={working.map((a) => a.name).join(", ") || t("board.managerPlanning")}>
+                {timer && (
+                  <span data-part="work-time" className="inline-flex items-center gap-1.5 text-fg-2" title={timerHint || undefined}>
                     {working.map((a) => (
                       <AgentSquare key={a.id} agent={a} />
                     ))}
-                    {run ? since(run.started_at ?? run.created_at) : working.length ? t("board.queued") : t("shell.planning")}
+                    {timer}
                   </span>
                 )}
               </span>

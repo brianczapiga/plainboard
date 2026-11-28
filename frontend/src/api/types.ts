@@ -214,6 +214,12 @@ export interface Task {
   open_decisions: number;
   /** Work is finished and only waits to land: its branch waits for a train, is checked, or is repaired. */
   landing: "waiting" | "checking" | "repairing" | "held" | null;
+  /** Real work on the ticket (all turns of everyone, without waiting for jobs or queueing): this plus,
+   * for each turn working now, the time since its anchor in working_since. */
+  work_seconds: number;
+  working_since: string[];
+  /** The running job its open assignments wait for while no turn works. */
+  waiting_job: string | null;
 }
 
 export interface Comment {
