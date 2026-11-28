@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from plainboard.db import sessionmaker
 from plainboard.models import Agent, Assignment, FlowEvent, InboxItem, Job, Project, Repository, Run, RunTrigger, utcnow
-from plainboard.orchestration import prompts
+from plainboard.orchestration import cleanup_run, prompts
 from plainboard.services import cleanup, storage
 
 from conftest import agents_by_slug, idle, wait_for
@@ -55,14 +55,16 @@ def _forecast(samples, now):
     return f
 
 
-def test_the_manager_hears_it_before_the_target_when_it_grows_fast():
+def test_a_cleanup_run_starts_before_the_target_when_it_grows_fast():
     now = datetime(2026, 11, 20, 1)
     fast = _forecast([(0, 70), (30, 72), (60, 74)], now)  # 4 points an hour: 80 % in 1.5 h
     assert round(fast.rate / GB) == 40 and round(fast.hours_to(80), 1) == 1.5
     assert storage.notice_due(fast, SETTINGS, None, now) == "soon"
     text = storage.forecast_text(fast, SETTINGS)
     assert "growing 40.0 GB/h" in text and "80 % in about 1 h 30 min" in text and "full in about 6 h 30 min" in text
-    assert storage.when_text("soon", fast, SETTINGS) == "Clean up within 1 h 30 min, before it crosses the target."
+    assert round(cleanup_run.need(fast, SETTINGS) / GB) == 130  # to stay below the target for 4 h at 40 GB/h: 160 GB grown, 30 GB room
+    assert storage.notice_due(_forecast([(0, 74), (60, 76)], now), SETTINGS, None, now) == "soon"  # 80 % in 2 h: early, a run is cheap
+    assert storage.notice_due(_forecast([(0, 74), (60, 75)], now), SETTINGS, None, now) is None  # 80 % in 5 h: not yet
 
     slow = _forecast([(0, 73), (60, 74)], now)  # 80 % in 6 h: not yet, but it looks every few minutes
     assert storage.notice_due(slow, SETTINGS, None, now) is None
@@ -105,35 +107,79 @@ def _told(fake, text):
     return [s.prompt for s in fake.specs if text in s.prompt]
 
 
-def test_at_the_target_without_a_usable_cleanup_run_the_manager_is_told_once_with_a_turn(client, project):
+def _cleanup_runs(client):
+    async def runs():
+        async with sessionmaker()() as s:
+            return list(await s.scalars(select(Run).where(Run.trigger == RunTrigger.CLEANUP)))
+
+    return client.portal.call(runs)
+
+
+def test_a_failed_cleanup_run_is_tried_again_and_the_manager_hears_it_once_without_a_turn(client, project):
     pid, slug = project["id"], project["slug"]
     wait_for(lambda: idle(client, pid))
+    manager = agents_by_slug(client, pid)["manager"]
     fake = client.app_ref.state.runner
     fake.machine_usage = MachineUsage(volumes=[_volume(85)], folders=[FolderUsage(path=f"/workspaces/{slug}/manager", kind="workspace", bytes=40 * GB)], measured_at=time.time())
     fake.candidates = [
         CleanupCandidate(path=f"/workspaces/{slug}/manager/repo/target", what="build", bytes=30 * GB, safety="busy"),
         CleanupCandidate(path="/home/agent/fw-jobs", what="home", bytes=26 * GB, safety="unsure", why="fw-jobs/run.log is not in a clone"),
-        CleanupCandidate(path="/home/agent/.cache/sccache", what="cache", bytes=21 * GB, safety="safe", tool="sccache"),
     ]
+    cleanups = client.app_ref.state.cleanup.cleanups
     assert _tick(client) == storage.FAST_SECONDS
+    client.portal.call(cleanups.wait)
     assert not getattr(fake, "cleanups", [])  # below the emergency level nothing goes by itself
-    wait_for(lambda: idle(client, pid) and _told(fake, "Disk space: 85 % used"))
-    prompt = _told(fake, "Disk space")[0]
-    assert "Clean up now." in prompt and "Workspaces: Manager 40.0 GB." in prompt
-    assert "No cleanup run: the cleanup model claude-haiku-5-5 (Claude) could not be used: its answer held no JSON." in prompt  # the fake answers no JSON
-    assert f"- 30.0 GB /workspaces/{slug}/manager/repo/target: build output of Manager; busy\n" in prompt
-    assert "Shared, not yours (47.0 GB; PlainBoard trims the shared tool caches itself" in prompt and "admin" not in prompt
-    assert "- 21.0 GB /home/agent/.cache/sccache: cache, shared: sccache's shared cache, PlainBoard trims it itself; safe" in prompt
-    assert "26.0 GB /home/agent/fw-jobs: home folder, shared: whose is unknown (no name, script, file, job or command of a project names it); unsure: fw-jobs/run.log is not in a clone" in prompt
+    (note,) = [t for t in _inbox(client, manager["id"]) if "Disk space" in t]
+    assert note.startswith("Disk space: 85 % used") and "Demo Project uses the most room: 40.0 GB in its folders." in note
+    assert "No cleanup run: the cleanup model claude-haiku-5-5 (Claude) could not be used: its answer held no JSON. PlainBoard tries again in about 15 min; nothing to do." in note
+    assert "Clean up" not in note and "delete_cleanup" not in note
     view = client.get("/api/usage").json()["storage"]
     assert view["notify_percent"] == 80 and view["emergency_percent"] == 97 and round(view["percent"]) == 85
     assert [n["reason"] for n in view["notices"]] == ["over"]
 
-    told = len(_told(fake, "Disk space"))
     _tick(client, utcnow() + timedelta(minutes=5))
     _tick(client, utcnow() + timedelta(minutes=10))
-    assert len(client.get("/api/usage").json()["storage"]["notices"]) == 1  # no spam
-    assert len(_told(fake, "Disk space")) == told and not getattr(fake, "cleanups", [])
+    client.portal.call(cleanups.wait)
+    assert len(client.get("/api/usage").json()["storage"]["notices"]) == 1 and len(_cleanup_runs(client)) == 1  # no spam, no retry yet
+    _tick(client, utcnow() + timedelta(minutes=20))
+    client.portal.call(cleanups.wait)
+    assert len(_cleanup_runs(client)) == 2  # tried again
+    assert len([t for t in _inbox(client, manager["id"]) if "Disk space" in t]) == 1  # heard once
+    wait_for(lambda: idle(client, pid))
+    assert not _told(fake, "Disk space") and not getattr(fake, "cleanups", [])  # never a turn of the manager for it
+
+
+def test_above_the_target_the_manager_is_woken_only_to_ask_about_work_only_a_person_can_free(client, project):
+    pid, slug = project["id"], project["slug"]
+    wait_for(lambda: idle(client, pid))
+    fake = client.app_ref.state.runner
+    ws, target, workdir = f"/workspaces/{slug}/manager", f"/workspaces/{slug}/manager/repo/target", f"/workspaces/{slug}/manager/ws-2"
+    fake.machine_usage = MachineUsage(volumes=[_volume(70)], folders=[FolderUsage(path=ws, kind="workspace", bytes=10 * GB)], measured_at=time.time() - 1800)
+    fake.candidates = [
+        CleanupCandidate(path=target, what="build", bytes=GB, safety="safe"),
+        CleanupCandidate(path=workdir, what="workdir", bytes=6 * GB, safety="unsure", why="uncommitted changes"),
+    ]
+
+    async def complete(spec):
+        return CompletionResult(text=json.dumps({"delete": [target]}))
+
+    fake.complete = complete
+    cleanups = client.app_ref.state.cleanup.cleanups
+    start = utcnow()
+    _tick(client, start)
+    fake.machine_usage = MachineUsage(volumes=[_volume(85)], folders=[FolderUsage(path=ws, kind="workspace", bytes=25 * GB)], measured_at=time.time())
+    _tick(client, start + timedelta(minutes=15))
+    client.portal.call(cleanups.wait)
+    wait_for(lambda: idle(client, pid) and _told(fake, "Ask Manager"))
+    (prompt,) = _told(fake, "Disk space")
+    assert f"Growing fastest (in the 30 min between the last two measurements): {ws} +15.0 GB." in prompt
+    assert f"Deleted 1.0 GB: {target} 1.0 GB." in prompt and "Clean up" not in prompt
+    assert f"- Ask Manager to say whether it holds work (push it) or can go: 6.0 GB {workdir}: extra work folder of Manager; unsure: uncommitted changes" in prompt
+
+    _tick(client, start + timedelta(hours=7))  # the reminder: nothing new to ask, no turn
+    client.portal.call(cleanups.wait)
+    wait_for(lambda: idle(client, pid))
+    assert len(_told(fake, "Disk space")) == 1
 
 
 def test_near_full_safe_things_go_by_themselves_and_the_manager_hears_what(client, project):

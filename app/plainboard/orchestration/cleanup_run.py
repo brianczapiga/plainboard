@@ -3,13 +3,15 @@
 When the storage watcher (orchestration/cleanup.py) would tell a manager to clean up, this decides instead: one
 completion of the project's cleanup model (``Project.cleanup_*``; default: the small model of the manager's
 provider, never another one) gets the disk state and the project's candidates (only its own, as list_cleanup
-shows them) and answers which to delete (only safe and busy ones: unsure ones are named to the manager, with a turn only when the disk
-is above the target and the run could not free enough). The app deletes them by the same rules as delete_cleanup (only the
+shows them) and answers which to delete (only safe and busy ones). The app deletes them by the same rules as delete_cleanup (only the
 project's data, never what is kept) and the manager hears in its updates what went, what stayed and why,
-without a turn. Nothing runs while one runs for the project, nor when nothing new can go: candidates a run
-left alone are not offered again until the disk is fine again. If the model can't be used or fails, the
-manager gets the notice and a turn, as before, with the reason. Stored as a ``Run`` without text (trigger
-``cleanup``, on the manager's account) for the statistics.
+without a turn. The manager never cleans up himself: a turn only when the disk is above the target, the run could
+not free enough and the rest is work only a person can push or drop (unsure or kept items from ``storage.UNSURE_FROM``):
+then the note says whom to ask about what, once per item. Nothing runs while one runs for the project, nor when nothing
+new can go: candidates a run left alone are not offered again until the disk is fine again. If the run fails (the runner
+or the model), it is tried again after ``RETRY`` and the manager hears it once, without a turn; only when the cleanup
+model can't be used at all (not signed in, shut out) he gets one turn to ask the user. Stored as a ``Run`` without text
+(trigger ``cleanup``, on the manager's account) for the statistics.
 """
 
 from __future__ import annotations
@@ -17,9 +19,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from plainboard_protocol import CompletionResult, CompletionSpec, ProviderInfo
+from plainboard_protocol import CompletionResult, CompletionSpec, MachineUsage, ProviderInfo
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Agent, Project, Run, RunStatus, RunTrigger, utcnow
@@ -39,20 +42,24 @@ log = logging.getLogger(__name__)
 
 OFFERED = ("safe", "busy")  # unsure ones are never the model's to delete: the manager hears them
 MOST = 30  # candidates offered to one run, the biggest first
+RETRY = timedelta(minutes=15)  # a failed run is tried again after this while the disk is still short
 
 
 @dataclass
 class Order:
-    """What the watcher hands over: the notice the manager would have got, and the project's candidates."""
+    """What the watcher hands over: the disk state and the project's candidates."""
 
     project_id: int
-    notice: str  # what the manager hears if the run can't do it
     items: list[storage.Item]
     head: str  # the disk state, one line
-    need: int  # bytes to free to get a little below the target
+    need: int  # bytes to free to get (or stay, while it grows) a little below the target
     busy: set[int]
     unsure: list[storage.Item] = field(default_factory=list)  # named to the manager, not offered
-    high: bool = False  # at or above the target: unsure ones left give the manager a turn
+    high: bool = False  # at or above the target: work only a person can free is asked about (a turn)
+    context: str = ""  # why this project: who grows or uses most
+    growing: str = ""  # the project's folders growing fastest
+    asks: list[storage.Item] = field(default_factory=list)  # unsure and kept ones from UNSURE_FROM: only a person can free them
+    machine: MachineUsage | None = None  # the watcher's look: deleting needs no second one
 
 
 class CleanupRuns:
@@ -60,6 +67,9 @@ class CleanupRuns:
         self.runs = runs
         self._tasks: dict[int, asyncio.Task[None]] = {}
         self._left: dict[int, set[str]] = {}  # project -> paths a run left alone: not offered again in this episode
+        self._asked: dict[int, set[str]] = {}  # project -> paths its manager was told to ask about: once per episode
+        self._failed: dict[int, datetime] = {}  # project -> when its last run failed: tried again after RETRY
+        self._user_asked: set[int] = set()  # projects whose manager was told to ask the user about the cleanup model
 
     def running(self, project_id: int) -> bool:
         task = self._tasks.get(project_id)
@@ -68,6 +78,20 @@ class CleanupRuns:
     def forget(self) -> None:
         """The disk is fine again: the next notice is decided anew."""
         self._left.clear()
+        self._asked.clear()
+        self._failed.clear()
+        self._user_asked.clear()
+
+    def retry_due(self, now: datetime) -> list[int]:
+        """Projects whose last run failed at least RETRY ago, and none runs now."""
+        return [pid for pid, at in self._failed.items() if now - at >= RETRY and not self.running(pid)]
+
+    def new_asks(self, project_id: int, items: list[storage.Item]) -> list[storage.Item]:
+        """Of these, the ones the manager was not told to ask about yet in this episode (and now is)."""
+        asked = self._asked.setdefault(project_id, set())
+        found = [i for i in items if i.candidate.path not in asked]
+        asked.update(i.candidate.path for i in found)
+        return found
 
     def offer(self, listing: storage.Listing, project_id: int) -> list[storage.Item]:
         """The project's candidates a run may decide on: its own, not kept, big enough, not left alone before."""
@@ -109,7 +133,7 @@ class CleanupRuns:
         except Exception as exc:
             log.exception("Cleanup run of project %s failed", order.project_id)
             async with self.runs._sm() as s:
-                await self._fallback(s, order, f"it failed ({truncate(str(exc) or type(exc).__name__, 200)})")
+                await self._fallback(s, order, f"it failed ({truncate(str(exc) or type(exc).__name__, 200)})", user=False)
 
     async def _decide(self, order: Order) -> None:
         async with self.runs._sm() as s:
@@ -144,14 +168,16 @@ class CleanupRuns:
         async with self.runs._sm() as s:
             await self._record(s, order.project_id, manager_id, account_key, result, error)
             if error or data is None:
-                await self._fallback(s, order, f"the cleanup model {label} could not be used: {truncate(error, 300)}")
+                await self._fallback(s, order, f"the cleanup model {label} could not be used: {truncate(error, 300)}", user=bool(why))
                 return
             await self._apply(s, order, data, label)
 
     def prompt(self, order: Order) -> str:
         lines = [order.head]
         if order.need:
-            lines.append(f"To get a little below the target: free {format_bytes(order.need)}.")
+            lines.append(f"To get or stay a little below the target (for the next {storage.EARLY_HOURS:g} h at this growth): free {format_bytes(order.need)}.")
+        if order.growing:
+            lines.append(order.growing)
         lines += storage.grouped(order.items, order.project_id, order.busy, OFFERED)
         return "\n".join(lines)
 
@@ -167,7 +193,7 @@ class CleanupRuns:
         freed, went, skipped = 0, [], []
         for paths, force in ((plain, False), (forced, True)):
             if paths:
-                result, refused = await storage.delete(s, runner, project, manager, paths, force, by=by)
+                result, refused = await storage.delete(s, runner, project, manager, paths, force, by=by, machine=order.machine)
                 freed += result.freed
                 went += result.items
                 skipped += result.skipped + refused
@@ -178,7 +204,9 @@ class CleanupRuns:
         gone = {i.path for i in went}
         left = [p for p in offered if p not in gone]
         self._left.setdefault(order.project_id, set()).update(left)
+        self._failed.pop(order.project_id, None)
         lines = [f"{order.head} A cleanup run ({label}) decided for you; nothing to do unless you see a reason."]
+        lines += [x for x in (order.context, order.growing) if x]
         if went:
             lines.append(f"Deleted {format_bytes(freed)}: " + ", ".join(f"{i.path} {format_bytes(i.bytes)}" for i in sorted(went, key=lambda i: -i.bytes)[:10]) + ".")
         else:
@@ -188,19 +216,39 @@ class CleanupRuns:
         if skipped:
             lines.append("Not deleted: " + "; ".join(skipped[:10]) + ".")
         if order.unsure:
-            lines.append("Unsure, not deleted (may hold someone's work: delete with delete_cleanup force=true if it is only made again, or have its member clean up):")
+            lines.append("Unsure, not deleted (may hold someone's work):")
             lines += [storage.item_line(i, order.project_id, order.busy) for i in order.unsure[:10]]
         if order.need > freed:
-            lines.append(f"Still about {format_bytes(order.need - freed)} over the target: what is left needs a member (push or drop work) or the user.")
+            lines.append(f"Still about {format_bytes(order.need - freed)} to free; the next cleanup run looks again.")
+        asks = self.new_asks(order.project_id, order.asks) if order.high and order.need > freed else []
+        if asks:
+            lines.append("The disk is above the target and only a person can free the rest. Ask, nothing else to do (no cleanup by you):")
+            lines += storage.ask_lines(asks, order.project_id, order.busy)
         await inbox.push(s, manager.id, "\n".join(lines))
-        if order.high and order.unsure and order.need > freed:
+        if asks:
             await self.runs.request_wake(s, manager.id)
 
-    async def _fallback(self, s: AsyncSession, order: Order, why: str) -> None:
-        """The run could not decide: the manager gets the notice and a turn, as before the cleanup runs."""
+    async def _fallback(self, s: AsyncSession, order: Order, why: str, user: bool) -> None:
+        """The run could not decide. Failed (runner, model): tried again after RETRY, the manager hears it once without a turn.
+        The model can't be used at all: one turn for the manager, to ask the user."""
         manager = await agent_service.get_manager(s, order.project_id)
-        await inbox.push(s, manager.id, f"{order.notice}\nNo cleanup run: {why}. Clean up yourself, or change the cleanup model in the project settings.")
-        await self.runs.request_wake(s, manager.id)
+        lines = [order.head, *(x for x in (order.context, order.growing) if x)]
+        if user:
+            if order.project_id in self._user_asked:
+                return
+            self._user_asked.add(order.project_id)
+            lines.append(
+                f"No cleanup run: {why}. Ask the user to sign in that account or to choose another cleanup model in the project settings; "
+                "nothing else to do (no cleanup by you)."
+            )
+            await inbox.push(s, manager.id, "\n".join(lines))
+            await self.runs.request_wake(s, manager.id)
+            return
+        first = order.project_id not in self._failed
+        self._failed[order.project_id] = utcnow()
+        if first:
+            lines.append(f"No cleanup run: {why}. PlainBoard tries again in about {RETRY.seconds // 60} min; nothing to do.")
+            await inbox.push(s, manager.id, "\n".join(lines))
 
     async def _record(self, s: AsyncSession, project_id: int, manager_id: int, account_key: str | None, result: CompletionResult | None, error: str) -> None:
         if result is None and not error:
@@ -232,4 +280,9 @@ def _paths(value) -> list[str]:
 
 
 def need(f: storage.Forecast, settings: dict) -> int:
-    return cleanup_service.need(f.total, f.total - f.used, storage.limit(settings, "storage_notify_percent") - storage.CLOSE_BELOW)
+    """To get a little below the target, or, while it grows, to stay there for EARLY_HOURS."""
+    below = storage.limit(settings, "storage_notify_percent") - storage.CLOSE_BELOW
+    out = cleanup_service.need(f.total, f.total - f.used, below)
+    if f.rate and f.rate > 0:
+        out = max(out, int(f.rate * storage.EARLY_HOURS - (f.total * below / 100 - f.used)))
+    return out

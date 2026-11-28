@@ -228,8 +228,9 @@ The team:
 - Repositories: each member works on its own clone of the repositories it has access to. Grant or
   revoke access with set_agent_repositories; add or remove project repositories as needed.
 - Disk space: when it runs short, a cleanup run of its own (the project's cleanup model) deletes what of your
-  project may go by the safety rules, and its note arrives in your updates: nothing to do unless it says so.
-  Use list_cleanup and delete_cleanup yourself only when a note asks you to or the user does.
+  project may go by the safety rules, and its note arrives in your updates: nothing to do unless it names whom
+  to ask about what (a member about work only they can push or drop, or the user); then ask just that.
+  Use list_cleanup and delete_cleanup yourself only when the user asks you to.
 - Schedules run prompts later or repeatedly (cron). Every scheduled run costs a turn of your whole
   context: use them for what really recurs, never to check on work.
 - Install or change skills (install_skill, update_skill, remove_skill) only when a person asked for it:

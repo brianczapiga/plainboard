@@ -2,12 +2,13 @@
 
 The watcher (``orchestration/cleanup.py``) reads how full the agents' volume is (statvfs through the
 runner, cheap): every few minutes when it is high or grows fast, else hourly. From the recent samples,
-kept in memory, it forecasts when the target (``storage_notify_percent``) is crossed. The manager of
-the project that causes it hears it at the target, or earlier when the forecast crosses it within
-``SOON_HOURS``; again only when it gets clearly worse, or as a reminder while above. Nothing of a
-project is deleted without its manager (``tools/storage.py``: candidates with sizes and safety, delete
-chosen ones), except near full (``storage_emergency_percent``): then what can be made again goes by
-itself, and he hears exactly what. Shared tool caches (sccache, cargo, npm, pip, ...) are nobody's:
+kept in memory, it forecasts when the target (``storage_notify_percent``) is crossed. The project that
+causes it gets a cleanup run (orchestration/cleanup_run.py) at the target, or earlier when the forecast
+crosses it within ``EARLY_HOURS``; again only when it gets clearly worse, or as a reminder while above.
+Its manager only hears the result, without a turn; a turn only for what needs a person: work only a
+member can push or drop, or the user (``ask_lines``). The manager may delete by hand too
+(``tools/storage.py``). Near full (``storage_emergency_percent``) what can be made again goes by itself,
+and he hears exactly what. Shared tool caches (sccache, cargo, npm, pip, ...) are nobody's:
 above the target PlainBoard trims the big ones itself, oldest entries first, and the managers of the
 projects that use them hear what went.
 
@@ -46,7 +47,8 @@ MIN_SPAN = timedelta(minutes=10)
 FAST_SECONDS = 300  # how often it looks when high or growing fast
 WATCH_BELOW = 10.0  # points below the target from which it looks that often ...
 WATCH_HOURS = 6.0  # ... or when the target is forecast within this
-SOON_HOURS = 2.0  # the manager hears it this long before the target is crossed
+SOON_HOURS = 2.0  # full this soon: a notice again at once
+EARLY_HOURS = 4.0  # the cleanup run starts this long before the target is crossed (fast growth)
 WORSE_POINTS = 5.0  # clearly worse: again at once
 REMIND_GROWING = timedelta(hours=1)  # above the target and still growing: a reminder
 REMIND_STILL = timedelta(hours=6)  # above the target, not growing
@@ -151,13 +153,13 @@ def next_check(f: Forecast | None, settings: dict[str, Any], slow: float) -> flo
 
 
 def notice_due(f: Forecast, settings: dict[str, Any], last: dict[str, Any] | None, now: datetime) -> str | None:
-    """"over" (at the target or above) or "soon" (the forecast crosses it within SOON_HOURS) when the
-    manager is to hear it now; None if not, or if he heard it already and it is not clearly worse."""
+    """"over" (at the target or above) or "soon" (the forecast crosses it within EARLY_HOURS) when a
+    cleanup run is due now; None if not, or if he heard it already and it is not clearly worse."""
     target = limit(settings, "storage_notify_percent")
     soon = f.hours_to(target)
     if f.percent >= target:
         reason = "over"
-    elif soon is not None and soon <= SOON_HOURS:
+    elif soon is not None and soon <= EARLY_HOURS:
         reason = "soon"
     else:
         return None
@@ -184,7 +186,7 @@ def closes(f: Forecast, settings: dict[str, Any], last: dict[str, Any] | None) -
         return False
     target = limit(settings, "storage_notify_percent")
     soon = f.hours_to(target)
-    return f.percent < target - CLOSE_BELOW and (soon is None or soon > SOON_HOURS)
+    return f.percent < target - CLOSE_BELOW and (soon is None or soon > EARLY_HOURS)
 
 
 def _hours(h: float | None) -> str:
@@ -200,15 +202,6 @@ def forecast_text(f: Forecast, settings: dict[str, Any]) -> str:
         return out + ", not growing"
     etas = [f"{label} in about {_hours(h)}" for p, label in ((target, f"{target:g} %"), (95, "95 %"), (100, "full")) if (h := f.hours_to(p))]
     return out + f", growing {format_bytes(int(f.rate))}/h" + (": " + ", ".join(etas) if etas else "")
-
-
-def when_text(reason: str, f: Forecast, settings: dict[str, Any]) -> str:
-    full = f.hours_to(100)
-    if reason == "soon":
-        return f"Clean up within {_hours(f.hours_to(limit(settings, 'storage_notify_percent')))}, before it crosses the target."
-    if full is not None and full <= SOON_HOURS:
-        return f"Clean up now: it is full in about {_hours(full)}, and then every member's work fails."
-    return "Clean up now."
 
 
 # --- candidates --------------------------------------------------------------------------------
@@ -582,42 +575,36 @@ def cause(listing: Listing, measures: list[tuple[float, dict[str, int]]]) -> tup
     if hours is not None and growth.get(None, 0) >= 2**30 and growth.get(None, 0) > growth.get(grower.id, 0):
         return user, (
             f"Most of the growth is shared, in no project's folders: +{format_bytes(growth[None])} in the {_hours(hours)} between the last two measurements "
-            "(see Shared below). PlainBoard trims the shared tool caches itself; delete what of your project can go."
+            "PlainBoard trims the shared tool caches itself."
         )
     if hours is not None and growth.get(grower.id, 0) >= 2**30:
         return grower, f"{grower.name} grows most: +{format_bytes(growth[grower.id])} in the {_hours(hours)} between the last two measurements."
     return user, f"{user.name} uses the most room: {format_bytes(size.get(user.id, 0))} in its folders."
 
 
-def notice_text(reason: str, f: Forecast, settings: dict[str, Any], listing: Listing, project: Project, why: str) -> str:
-    """For the manager of the project that causes it: what, until when, the biggest items, how to go on."""
-    lines = [f"Disk space: {forecast_text(f, settings)}. {when_text(reason, f, settings)}"]
-    if why:
-        lines.append(why)
-    root = get_config().workspaces_root.rstrip("/")
-    sizes = {x.path: x.bytes for x in listing.machine.folders}
-    workspaces = sorted(((a.name, sizes.get(f"{root}/{project.slug}/{a.slug}", 0)) for a in listing.agents if a.project_id == project.id), key=lambda w: -w[1])
-    if any(n for _, n in workspaces):
-        lines.append("Workspaces: " + ", ".join(f"{name} {format_bytes(n)}" for name, n in workspaces[:SHOWN] if n) + ".")
-    items = [i for i in listing.visible(project.id) if i.candidate.safety != "keep" and i.candidate.bytes >= SMALL]
-    if items:
-        lines.append("Biggest items of your project that can go (list_cleanup shows all, delete_cleanup deletes):")
-        lines += [item_line(i, project.id, listing.busy) for i in items[:SHOWN]]
-    lines += shared_lines(listing, project.id, 5)
-    if names := busy_names(listing, project.id):
-        lines.append("Busy now: " + ", ".join(names) + ".")
-    lines.append(
-        "Delete what is safe with delete_cleanup. Busy members' build outputs: delete anyway with force=true (their next build is slower) "
-        "or tell the member to clean up. You can delete only your project's data; shared tool caches are trimmed by PlainBoard itself."
-    )
-    return "\n".join(lines)
+def growers(listing: Listing, measures: list[tuple[float, dict[str, int]]], project_id: int, count: int = SHOWN) -> str:
+    """The project's folders that grew most between the last two measurements, one line ("" if none grew much)."""
+    if len(measures) < 2:
+        return ""
+    (at, before), (now_at, now) = measures[-2], measures[-1]
+    owner = listing.attribution()
+    grown = sorted(((n - before.get(path, 0), path) for path, n in now.items() if owner.get(path) == project_id), reverse=True)
+    grown = [(g, path) for g, path in grown if g >= SMALL][:count]
+    if not grown:
+        return ""
+    return f"Growing fastest (in the {_hours((now_at - at) / 3600)} between the last two measurements): " + ", ".join(f"{path} +{format_bytes(g)}" for g, path in grown) + "."
 
 
-def others_text(f: Forecast, settings: dict[str, Any], main: Project, freeable: int) -> str:
-    return (
-        f"Disk space: {forecast_text(f, settings)}; most of it comes from {main.name}. Your project holds {format_bytes(freeable)} that can go: "
-        "list_cleanup shows it, delete_cleanup deletes what is safe."
-    )
+def ask_lines(items: list[Item], project_id: int, busy: set[int]) -> list[str]:
+    """What only a person can decide, as whom the manager is to ask what: work in a member's folder goes to that member,
+    the rest (removed agents' folders, the project's home folders) to the user."""
+    lines = []
+    for item in items:
+        c = item.candidate
+        whose = item.agent.name if item.agent is not None else "the user"
+        what = "push or drop the work in it" if c.safety == "keep" else "say whether it holds work (push it) or can go"
+        lines.append(f"- Ask {whose} to {what}: {item_line(item, project_id, busy)[2:]}")
+    return lines
 
 
 def freeable(listing: Listing, project_id: int) -> int:
@@ -678,10 +665,12 @@ def overview(settings: dict[str, Any], volume: VolumeUsage | None) -> StorageOut
     )
 
 
-async def delete(session: AsyncSession, runner, project: Project, agent: Agent, paths: list[str], force: bool, by: str = "") -> tuple[CleanupResult, list[str]]:
-    """Delete what one project's manager (or its cleanup run, ``by``) chose, through the runner; logged as a flow event.
-    The second value: paths that are no candidate of this project."""
-    found = await listing(session, runner, runner_id=project.runner_id, wait=LIST_WAIT)
+async def delete(
+    session: AsyncSession, runner, project: Project, agent: Agent, paths: list[str], force: bool, by: str = "", machine: MachineUsage | None = None
+) -> tuple[CleanupResult, list[str]]:
+    """Delete what one project's manager (or its cleanup run, ``by``, with the watcher's ``machine``: no second look at a
+    busy machine) chose, through the runner; logged as a flow event. The second value: paths that are no candidate of this project."""
+    found = await listing(session, runner, machine, runner_id=project.runner_id, wait=LIST_WAIT)
     allowed = {i.candidate.path for i in found.visible(project.id)}
     wanted = list(dict.fromkeys(os.path.normpath(p) for p in paths))
     root = get_config().workspaces_root.rstrip("/")
