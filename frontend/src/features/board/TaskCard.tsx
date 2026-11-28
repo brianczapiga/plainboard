@@ -52,7 +52,7 @@ export const TaskCard = memo(function TaskCard({ task, overlay, done }: { task: 
   const forYou = !!task.user_action || task.open_decisions > 0;
   const mark = forYou ? "mk-you" : working.length > 0 ? "mk-run" : task.manager_active || task.landing ? "mk-plan" : done ? "mk-done" : "";
   // The turn on this ticket: a member working on it, or the manager planning it.
-  const run = [...running.values()].find((r) => r.task_id === task.id) ?? working.map((a) => running.get(a.id)).find((r) => r !== undefined);
+  const run = [...running.values()].find((r) => r.task_id === task.id) ?? working.map((a) => running.get(a.id)).find((r) => r !== undefined && (r.task_id == null || r.task_id === task.id));
   const active = working.length > 0 || task.manager_active;
   const hasCounts = task.comment_count > 0 || task.attachment_count > 0 || !!task.customer_title;
   const hasTags = task.priority !== "medium" || task.labels.length > 0;
@@ -122,7 +122,7 @@ export const TaskCard = memo(function TaskCard({ task, overlay, done }: { task: 
                     {working.map((a) => (
                       <AgentSquare key={a.id} agent={a} />
                     ))}
-                    {run ? since(run.started_at ?? run.created_at) : !working.length && t("shell.planning")}
+                    {run ? since(run.started_at ?? run.created_at) : working.length ? t("board.queued") : t("shell.planning")}
                   </span>
                 )}
               </span>
