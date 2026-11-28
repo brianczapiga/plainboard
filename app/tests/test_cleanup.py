@@ -204,12 +204,12 @@ def test_a_cleanup_run_of_its_own_decides_and_the_manager_hears_it_without_a_tur
         return CompletionResult(text=json.dumps({"delete": [target, kept, "/etc"], "keep": [{"path": workdir, "why": "may hold work"}]}), input_tokens=300, output_tokens=40)
 
     fake.complete = complete
-    assert client.patch(f"/api/projects/{pid}", json={"cleanup_model": "claude-sonnet-5-5"}).json()["cleanup_model"] == "claude-sonnet-5-5"
+    assert client.patch(f"/api/projects/{pid}", json={"cleanup_model": "claude-sonnet-5-5", "cleanup_effort": "low"}).json()["cleanup_effort"] == "low"
     cleanups = client.app_ref.state.cleanup.cleanups
     _tick(client)
     client.portal.call(cleanups.wait)
     (spec,) = asked
-    assert (spec.provider, spec.model, spec.system_prompt) == ("claude_code", "claude-sonnet-5-5", prompts.CLEANUP_SYSTEM)
+    assert (spec.provider, spec.model, spec.effort, spec.system_prompt) == ("claude_code", "claude-sonnet-5-5", "low", prompts.CLEANUP_SYSTEM)
     assert spec.prompt.startswith("Disk space: 85 % used") and "free 8.0 GB." in spec.prompt  # to a little below the target
     assert f"Safe (made again when needed):\n- 30.0 GB {target}: build output of Manager; safe" in spec.prompt  # the same lines as list_cleanup
     assert workdir not in spec.prompt  # unsure ones are never the model's to delete

@@ -53,6 +53,7 @@ export interface Project {
   /** What cleans up the project's disk space; "" : the manager's provider, its small model. */
   cleanup_provider: string;
   cleanup_model: string;
+  cleanup_effort: string;
   label_colors: Record<string, string>;
   created_at: string;
 }

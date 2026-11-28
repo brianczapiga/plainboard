@@ -226,6 +226,7 @@ class Project(Timestamps, Base):
     # What cleans up its disk space (orchestration/cleanup_run.py). Empty: the manager's provider, its small model.
     cleanup_provider: Mapped[str] = mapped_column(String(50), default="", server_default="")
     cleanup_model: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    cleanup_effort: Mapped[str] = mapped_column(String(20), default="", server_default="")
 
     agents: Mapped[list[Agent]] = relationship(back_populates="project", cascade="all, delete-orphan", passive_deletes=True)
 
