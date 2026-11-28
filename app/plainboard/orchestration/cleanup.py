@@ -25,7 +25,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any
 
-from plainboard_protocol import CandidatesSpec, CleanedItem, CleanupResult, CleanupSpec, DeleteSpec, MachineUsage, TrimSpec
+from plainboard_protocol import SCRATCH, CandidatesSpec, CleanedItem, CleanupResult, CleanupSpec, DeleteSpec, MachineUsage, TrimSpec
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -283,7 +283,8 @@ class CleanupWatcher:
 
     async def _after(self, runner_id: int | None, client: Any, agent_ids: set[int], now: datetime) -> None:
         """Agents whose assignment ended and that are idle now: their extra work folders without own work go (worktrees,
-        more clones); the manager hears it without a turn. Only their folders are looked at, not the shared home."""
+        more clones, what is in the scratch folder); not the scratch folder itself, nor what is below ``storage.TINY``. The
+        manager hears it without a turn from ``storage.SMALL`` freed, less only goes into the storage log. Only their folders are looked at, not the shared home."""
         root = get_config().workspaces_root.rstrip("/")
         async with self._sm() as s:
             projects = list(await s.scalars(select(Project).where(_on(runner_id)).order_by(Project.id)))
@@ -298,7 +299,12 @@ class CleanupWatcher:
             return
         found = await client.cleanup_candidates(CandidatesSpec(folders=folders, home=False))
         mine = [f.path.rstrip("/") + "/" for f in folders]
-        paths = [c.path for c in found if c.what == "workdir" and c.safety == "safe" and any(c.path.startswith(m) for m in mine)]
+        kept = {m + SCRATCH for m in mine}  # the scratch folder itself stays (older runners offer it whole)
+        paths = [
+            c.path
+            for c in found
+            if c.what == "workdir" and c.safety == "safe" and c.bytes >= storage.TINY and c.path.rstrip("/") not in kept and any(c.path.startswith(m) for m in mine)
+        ]
         if not paths:
             return
         result = await client.cleanup_delete(DeleteSpec(paths=paths, folders=folders))
@@ -314,6 +320,8 @@ class CleanupWatcher:
                 freed = sum(i.bytes for i in went)
                 await flow_log.record(s, project.id, "storage.cleaned", agent_id=agent.id, level="after", freed=freed, items=[i.model_dump() for i in went[:40]])
                 await storage.remember(s, "storage_cleanups", cleanup_service.record("after", now, 0, 0, CleanupResult(freed=freed, items=went), by=agent.name, project=project.name))
+                if freed < storage.SMALL:  # only in the storage log
+                    continue
                 if (manager := await s.scalar(select(Agent).where(Agent.project_id == project.id, Agent.is_manager))) is not None:
                     await inbox.push(s, manager.id, storage.after_text(agent.name, went))
         log.info("Cleaned up after assignments: %d bytes", result.freed)

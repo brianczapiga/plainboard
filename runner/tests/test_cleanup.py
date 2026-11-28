@@ -376,6 +376,7 @@ def test_folders_in_a_home_folder_are_offered_one_by_one_with_their_build_output
     clone(tmp_path, dev)
     (dev / SCRATCH / "target-x").mkdir(parents=True)
     (dev / SCRATCH / "target-x" / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+    (dev / SCRATCH / "wt").mkdir()
     monkeypatch.setattr(cleanup, "_sizes", {})
     monkeypatch.setattr(cleanup, "_home_agents", lambda home: [(str(scratch / "k483" / "rel"), 7)])
 
@@ -389,7 +390,8 @@ def test_folders_in_a_home_folder_are_offered_one_by_one_with_their_build_output
     assert safety["home/scratch/hil/target-pf7"] == ("build", "safe", "")
     assert safety["home/scratch/a88-fp-target"] == ("home", "safe", "") and found["home/scratch/a88-fp-target"].bytes > 0
     assert sum(1 for p in found if p == "home/scratch/a88-fp-target") == 1  # not as a build output too
-    assert safety[f"ws/p/dev/{SCRATCH}"][0] == "workdir" and safety[f"ws/p/dev/{SCRATCH}/target-x"] == ("build", "safe", "")
+    assert f"ws/p/dev/{SCRATCH}" not in found and safety[f"ws/p/dev/{SCRATCH}/target-x"] == ("build", "safe", "")  # it stays, what is in it may go
+    assert safety[f"ws/p/dev/{SCRATCH}/wt"][0] == "workdir"
 
     result = cleanup.delete(DeleteSpec(paths=[str(scratch / "hil" / "target-pf7"), str(scratch / "k483")], folders=folders))
     assert [i.path for i in result.items] == [str(scratch / "hil" / "target-pf7")]
