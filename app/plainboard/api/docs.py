@@ -12,7 +12,7 @@ from __future__ import annotations
 from fastapi import APIRouter, File, Query, Request, UploadFile
 
 from ..schemas import (
-    AttachmentOut, DocAreaIn, DocAreaOut, DocGroupIn, DocGroupOut, DocOutlineOut, DocApiKeyCreate, DocApiKeyCreated, DocApiKeyOut, DocCloudflareIn, DocCustomPageCreate, DocCustomPageOut, DocCustomPageUpdate, DocTheme, DocThemePreviewOut, DocCrumb, DocDnsOut, DocDomainIn, DocDomainOut, DocKeysIn, DocPageCreate, DocPageItem, DocPageOut, DocPagesOut,
+    AttachmentOut, DocAreaIn, DocAreaOut, DocGroupIn, DocGroupOut, DocOutlineOut, DocApiKeyCreate, DocApiKeyCreated, DocApiKeyOut, DocApiKeyUpdate, DocCloudflareIn, DocCustomPageCreate, DocCustomPageOut, DocCustomPageUpdate, DocTheme, DocThemePreviewOut, DocCrumb, DocDnsOut, DocDomainIn, DocDomainOut, DocKeysIn, DocPageCreate, DocPageItem, DocPageOut, DocPagesOut,
     DocPageUpdate, DocReleaseCreate, DocReleaseOut, DocReleaseUpdate, DocSiteCreate, DocSiteOut, DocSiteUpdate, DocTranslationIn, DocTranslationItem, DocTranslationModelOut, DocTranslationOut, DocVerifyOut, DocVersionOut,
 )  # fmt: skip
 from ..services import docs as docs_service
@@ -366,17 +366,31 @@ async def put_translation(project_id: int, page_id: int, lang: str, body: DocTra
 # --- the site's API keys (#131, services/docs_api.py) ------------------------------------------------------------
 
 
+def _key_out(key) -> DocApiKeyOut:  # noqa: ANN001
+    used = docs_api.usage(key)
+    return DocApiKeyOut.model_validate(key).model_copy(update={"defaults": docs_api.DEFAULTS, "requests_today": used.requests, "searches_today": used.searches})
+
+
 @router.get("/sites/{site_id}/api-keys", response_model=list[DocApiKeyOut])
 async def list_api_keys(project_id: int, site_id: int, session: Session) -> list[DocApiKeyOut]:
-    return [DocApiKeyOut.model_validate(k) for k in await docs_api.keys(session, await docs_service.get_site(session, project_id, site_id))]
+    return [_key_out(k) for k in await docs_api.keys(session, await docs_service.get_site(session, project_id, site_id))]
 
 
 @router.post("/sites/{site_id}/api-keys", response_model=DocApiKeyCreated, status_code=201)
 async def create_api_key(project_id: int, site_id: int, body: DocApiKeyCreate, session: Session, who: Who) -> DocApiKeyCreated:
     """A read-only key for the site's API: shown this once."""
     site = await docs_service.get_site(session, project_id, site_id)
-    key, secret = await docs_api.create_key(session, site, body.name, body.expires_at, who.name)
-    return DocApiKeyCreated(**DocApiKeyOut.model_validate(key).model_dump(), key=secret)
+    limits = body.model_dump(include=set(docs_api.DEFAULTS))
+    key, secret = await docs_api.create_key(session, site, body.name, body.expires_at, who.name, limits)
+    return DocApiKeyCreated(**_key_out(key).model_dump(), key=secret)
+
+
+@router.patch("/sites/{site_id}/api-keys/{key_id}", response_model=DocApiKeyOut)
+async def update_api_key(project_id: int, site_id: int, key_id: int, body: DocApiKeyUpdate, session: Session) -> DocApiKeyOut:
+    """Its name and limits (#194)."""
+    site = await docs_service.get_site(session, project_id, site_id)
+    limits = body.model_dump(include=set(docs_api.DEFAULTS) & body.model_fields_set)
+    return _key_out(await docs_api.update_key(session, site, key_id, body.name, limits))
 
 
 @router.delete("/sites/{site_id}/api-keys/{key_id}", status_code=204)

@@ -459,9 +459,23 @@ class DocApiKeysArgs(BaseModel):
     create: str | None = Field(default=None, max_length=200, description="Make a read-only API key with this name (shown once: pass it to the user)")
     days: int | None = Field(default=None, ge=1, le=3650, description="It expires after this many days; none: until revoked")
     revoke: str | None = Field(default=None, description="Revoke the key with this id or name")
+    edit: str | None = Field(default=None, description="Set the limits below on the key with this id or name")
+    rate_limit: int | None = Field(default=None, ge=-1, le=10000, description="Requests a minute (for create/edit; -1: the default)")
+    meaning_limit: int | None = Field(default=None, ge=-1, le=600, description="Searches by meaning a minute (0: words only; -1: the default)")
+    daily_searches: int | None = Field(default=None, ge=-1, le=1000000, description="Searches a day (-1: the default)")
 
 
-@tool("doc_api_keys", "A doc site's read-only API keys (the whole site as JSON/Markdown via /api/v1/docs/<slug>): list, create or revoke one.", DocApiKeysArgs, roles=(MANAGER,), feature=DOCS)
+def _key_line(k) -> str:  # noqa: ANN001
+    used = docs_api.usage(k)
+    limits = "/".join(str(docs_api.limit_of(k, n)) + ("" if getattr(k, n) is None else "*") for n in docs_api.DEFAULTS)
+    return (
+        f"- {k.id} {k.name or '(no name)'} …{k.hint}" + (f", expires {k.expires_at:%Y-%m-%d}" if k.expires_at else "")
+        + (f", last used {k.last_used_at:%Y-%m-%d}" if k.last_used_at else ", never used")
+        + f", limits {limits}, today {used.requests} req {used.searches} searches"
+    )  # fmt: skip
+
+
+@tool("doc_api_keys", "A doc site's read-only API keys (the whole site as JSON/Markdown and its search via /api/v1/docs/<slug>): list, create, set limits or revoke one.", DocApiKeysArgs, roles=(MANAGER,), feature=DOCS)
 async def doc_api_keys(ctx: ToolContext, args: DocApiKeysArgs) -> str:
     site = await docs_service.find_site(ctx.session, ctx.project.id, args.site)
     done = ""
@@ -469,16 +483,19 @@ async def doc_api_keys(ctx: ToolContext, args: DocApiKeysArgs) -> str:
         key = await docs_api.find_key(ctx.session, site, args.revoke)
         await docs_api.revoke_key(ctx.session, site, key.id)
         done = f"Revoked key {key.name or key.id}.\n"
+    limits = {n: (None if v == -1 else v) for n in docs_api.DEFAULTS if (v := getattr(args, n)) is not None}
+    if args.edit:
+        key = await docs_api.find_key(ctx.session, site, args.edit)
+        await docs_api.update_key(ctx.session, site, key.id, limits=limits)
+        done += f"Limits of key {key.name or key.id} saved.\n"
     if args.create:
         expires = utcnow() + timedelta(days=args.days) if args.days else None
-        _, secret = await docs_api.create_key(ctx.session, site, args.create, expires, ctx.agent.name)
+        _, secret = await docs_api.create_key(ctx.session, site, args.create, expires, ctx.agent.name, limits)
         done += f"Key {args.create!r}: {secret} (shown only now; use as Authorization: Bearer <key>, docs in the site's settings > API).\n"
     keys = await docs_api.keys(ctx.session, site)
-    listed = "\n".join(
-        f"- {k.id} {k.name or '(no name)'} …{k.hint}" + (f", expires {k.expires_at:%Y-%m-%d}" if k.expires_at else "") + (f", last used {k.last_used_at:%Y-%m-%d}" if k.last_used_at else ", never used")
-        for k in keys
-    )
-    return done + (f"API keys of {site.slug}:\n{listed}" if keys else f"{site.slug} has no API keys.")
+    listed = "\n".join(_key_line(k) for k in keys)
+    legend = "limits: requests/min, by meaning/min, searches/day (* own; searches by meaning use the local model, no tokens)"
+    return done + (f"API keys of {site.slug} ({legend}):\n{listed}" if keys else f"{site.slug} has no API keys.")
 
 
 class OrderDocsArgs(BaseModel):

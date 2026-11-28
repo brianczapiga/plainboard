@@ -3,10 +3,14 @@ class ServiceError(Exception):
 
     status_code = 400
 
-    def __init__(self, message: str, status_code: int | None = None):
+    headers: dict[str, str] | None = None  # for the HTTP answer, e.g. Retry-After of a 429
+
+    def __init__(self, message: str, status_code: int | None = None, headers: dict[str, str] | None = None):
         super().__init__(message)
         if status_code is not None:
             self.status_code = status_code
+        if headers:
+            self.headers = headers
 
 
 class WaitEnded(Exception):

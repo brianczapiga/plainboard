@@ -1363,8 +1363,18 @@ export interface DocApiKey {
   created_at: string;
   expires_at: string | null;
   last_used_at: string | null;
+  /** its own limits (#194); null: the default in `defaults` */
+  rate_limit: number | null;
+  meaning_limit: number | null;
+  daily_searches: number | null;
+  defaults: Record<DocApiLimit, number>;
+  /** today (UTC) */
+  requests_today: number;
+  searches_today: number;
   key?: string;
 }
+
+export type DocApiLimit = "rate_limit" | "meaning_limit" | "daily_searches";
 
 export interface DocCustomPage {
   id: number;

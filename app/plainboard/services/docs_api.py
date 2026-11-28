@@ -4,10 +4,13 @@ or private, with a key in the ``Authorization: Bearer`` header.
 Keys are per site and read only that site (``DocApiKey``): made by its project's members in the site's settings or by
 the manager's doc tool, shown once (only the hash is stored), with a name, optionally an expiry, revoked by deleting
 them; "last used" is noted now and then. A person's own token (``pbp_``, services/personal_tokens.py) of someone with
-a role in the project (or an admin) reads it too. Each key has its own request budget per minute. A key never stands
-in an address (only in the header), so it is in no log.
+a role in the project (or an admin) reads it too. Each key has its own budgets (#194): requests a minute, searches by
+meaning a minute and searches a day, each its own or the default one (``DEFAULTS``); over one it is 429 with
+Retry-After, only by meaning it then searches by words. Searches by meaning embed the query with the server's own
+model: they cost no model tokens, only the server's work. Today's requests and searches are counted in this process and
+written to the key with "last used". A key never stands in an address (only in the header), so it is in no log.
 
-What it reads: the site (languages, versions), its pages page by page (``tree``: the ids, parents and positions, so the
+What it reads: the site (languages, versions), a search (as the served site's, by words and meaning), its pages page by page (``tree``: the ids, parents and positions, so the
 tree is rebuilt on the other side), one page as Markdown with its files and links, the footer pages, the files, and an
 export of a version in a language as JSON lines or as a zip of Markdown files with the files (streamed, batch by
 batch, with sessions of its own: thousands of pages never sit in memory). ``since``: only pages changed (or newly
@@ -43,12 +46,16 @@ PREFIX = "pbd_"  # PlainBoard, docs
 USED_EVERY = timedelta(minutes=1)  # how often "last used" is written
 MAX_PER_SITE = 50
 RATE = 300  # requests per key a minute (an export is one)
+MEANING_RATE = docs_public.VECTOR_SEARCHES_PER_MINUTE  # searches by meaning per key a minute
+DAILY_SEARCHES = 10000  # searches per key a day (UTC)
+DEFAULTS = {"rate_limit": RATE, "meaning_limit": MEANING_RATE, "daily_searches": DAILY_SEARCHES}
 EXPORTS_AT_ONCE = 2  # per key
 BATCH = 200  # pages per query of an export
 TREE_LIMIT = 1000
 CHUNK = 1 << 20
 
 LIMITS = docs_public.RateLimit(RATE)
+MEANING = docs_public.RateLimit(MEANING_RATE)
 _exporting: dict[str, int] = {}
 
 
@@ -63,8 +70,10 @@ async def keys(session: AsyncSession, site: DocSite) -> list[DocApiKey]:
     return list(await session.scalars(select(DocApiKey).where(DocApiKey.site_id == site.id).order_by(DocApiKey.id)))
 
 
-async def create_key(session: AsyncSession, site: DocSite, name: str, expires_at: datetime | None = None, created_by: str = "") -> tuple[DocApiKey, str]:
-    """The stored key and its secret, which can't be read again later."""
+async def create_key(
+    session: AsyncSession, site: DocSite, name: str, expires_at: datetime | None = None, created_by: str = "", limits: dict[str, int | None] | None = None
+) -> tuple[DocApiKey, str]:  # fmt: skip
+    """The stored key and its secret, which can't be read again later. ``limits``: its own (``DEFAULTS``' names)."""
     if expires_at is not None:
         expires_at = expires_at.astimezone(UTC).replace(tzinfo=None) if expires_at.tzinfo else expires_at
         if expires_at <= utcnow():
@@ -75,9 +84,57 @@ async def create_key(session: AsyncSession, site: DocSite, name: str, expires_at
     key = DocApiKey(
         project_id=site.project_id, site_id=site.id, name=name.strip()[:200], key_hash=_hash(secret), hint=secret[-4:], created_by=created_by[:100], expires_at=expires_at
     )  # fmt: skip
+    _set_limits(key, limits or {})
     session.add(key)
     await session.commit()
     return key, secret
+
+
+def _set_limits(key: DocApiKey, limits: dict[str, int | None]) -> None:
+    for name, value in limits.items():
+        if name in DEFAULTS:
+            setattr(key, name, value)
+
+
+async def update_key(session: AsyncSession, site: DocSite, key_id: int, name: str | None = None, limits: dict[str, int | None] | None = None) -> DocApiKey:
+    """A new name and limits (None in ``limits``: the default one again)."""
+    key = await session.get(DocApiKey, key_id)
+    if key is None or key.site_id != site.id:
+        raise NotFound("API key not found")
+    if name is not None and name.strip():
+        key.name = name.strip()[:200]
+    _set_limits(key, limits or {})
+    await session.commit()
+    return key
+
+
+def limit_of(key: DocApiKey | None, name: str) -> int:
+    value = getattr(key, name) if key is not None else None
+    return DEFAULTS[name] if value is None else value
+
+
+@dataclass
+class Usage:
+    day: str
+    requests: int = 0
+    searches: int = 0
+
+
+_usage: dict[str, Usage] = {}  # by key hash
+
+
+def usage(key: DocApiKey) -> Usage:
+    """Today's (UTC) requests and searches of a key: in this process, from its row after a restart."""
+    day = utcnow().date().isoformat()
+    found = _usage.get(key.key_hash)
+    if found is None or found.day != day:
+        found = _usage[key.key_hash] = Usage(day, key.requests_today, key.searches_today) if key.usage_day == day else Usage(day)
+    return found
+
+
+def _until_tomorrow() -> str:
+    now = utcnow()
+    return str(int((datetime.combine(now.date() + timedelta(days=1), datetime.min.time()) - now).total_seconds()) + 1)
 
 
 async def revoke_key(session: AsyncSession, site: DocSite, key_id: int) -> DocApiKey:
@@ -86,6 +143,7 @@ async def revoke_key(session: AsyncSession, site: DocSite, key_id: int) -> DocAp
         raise NotFound("API key not found")
     await session.delete(key)
     await session.commit()
+    _usage.pop(key.key_hash, None)
     return key
 
 
@@ -103,7 +161,8 @@ async def find_key(session: AsyncSession, site: DocSite, ref: str) -> DocApiKey:
 @dataclass
 class Reader:
     site: DocSite
-    who: str  # "k<key id>" or "t<token id>": what the limits count by
+    who: str  # "k<start of the key hash>" or "t<token id>": what the limits count by (key ids come again after a reset)
+    key: DocApiKey | None = None  # None: a person's token (the default limits, no daily count)
 
 
 async def reader(session: AsyncSession, slug: str, authorization: str | None) -> Reader:
@@ -122,10 +181,15 @@ async def reader(session: AsyncSession, slug: str, authorization: str | None) ->
             raise ServiceError("This API key is not valid (revoked or expired).", 401)
         if site is None or key.site_id != site.id:
             raise NotFound("Not found")
+        who = f"k{key.key_hash[:16]}"
+        _allow(who, key)
+        used = usage(key)
+        used.requests += 1
         if key.last_used_at is None or now - key.last_used_at > USED_EVERY:
             key.last_used_at = now
+            key.usage_day, key.requests_today, key.searches_today = used.day, used.requests, used.searches
             await session.commit()
-        who = f"k{key.id}"
+        return Reader(site, who, key)
     else:
         found = await token_service.authenticate(session, secret)
         if found is None:
@@ -134,9 +198,37 @@ async def reader(session: AsyncSession, slug: str, authorization: str | None) ->
         if site is None or not await _may_read(session, user, site):
             raise NotFound("Not found")
         who = f"t{token.id}"
-    if not LIMITS.allow(who):
-        raise ServiceError("Too many requests for this key. Try again in a minute.", 429)
+    _allow(who, None)
     return Reader(site, who)
+
+
+def _allow(who: str, key: DocApiKey | None) -> None:
+    if not LIMITS.allow(who, limit_of(key, "rate_limit")):
+        raise ServiceError("Too many requests for this key. Try again in a minute.", 429, {"Retry-After": str(LIMITS.retry_after(who))})
+
+
+async def search(session: AsyncSession, reader: Reader, query: str, version: str | None, lang: str | None, limit: int, mode: str, site_url: str) -> tuple[list[dict], bool]:
+    """The site's search (``docs_public.search_hits``) with the key's budgets: [{id, title, path, url, snippet,
+    area_id, group_id}] (``url`` absolute: the served page) and whether it searched by words only, its searches by
+    meaning of this minute used up. 429 over the key's searches of the day."""
+    site, key = reader.site, reader.key
+    if key is not None:
+        used = usage(key)
+        if used.searches >= limit_of(key, "daily_searches"):
+            raise ServiceError("This key's searches of today are used up.", 429, {"Retry-After": _until_tomorrow()})
+        used.searches += 1
+    ver = await docs_public.version(session, site, version, site_url)
+    language = docs_public.lang_of(site, lang)
+    rate = limit_of(key, "meaning_limit")
+    hits, words_only = await docs_public.search_hits(
+        session, site, query, ver.base, language, limit, budget=lambda: MEANING.allow(reader.who, rate), rel=ver.rel, mode=mode
+    )  # fmt: skip
+    keys = [h["id"] for h in hits]
+    places = {}
+    if keys:
+        rows = await session.execute(select(DocPage.page_key, DocPage.area_id, DocPage.group_id).where(DocPage.site_id == site.id, DocPage.page_key.in_(keys), docs_service.visible(ver.rel)))
+        places = {k: (a, g) for k, a, g in rows.all()}
+    return [{**h, "area_id": places.get(h["id"], (None, None))[0], "group_id": places.get(h["id"], (None, None))[1]} for h in hits], words_only
 
 
 async def _may_read(session: AsyncSession, user: User, site: DocSite) -> bool:

@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Trash2 } from "lucide-react";
+import { KeyRound, Pencil, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../api/client";
-import type { DocApiKey, DocSite } from "../../api/types";
+import type { DocApiKey, DocApiLimit, DocSite } from "../../api/types";
 import { CodeBlock, CopyButton } from "../../components/Markdown";
 import { Button, ErrorText, Field, IconButton, Input, Select } from "../../components/ui";
 import { formatDateTime, timeAgo } from "../../lib/format";
@@ -13,6 +13,7 @@ const EXPIRY = [0, 30, 90, 365];
 /** The API's endpoints below the site's base address, each with the i18n key of its description. */
 const ENDPOINTS: [string, string][] = [
   ["", "site"],
+  ["/search?q=…&mode=both", "search"],
   ["/pages?cursor=0&limit=500", "pages"],
   ["/pages/{id}", "page"],
   ["/page?path=…", "pageByPath"],
@@ -21,8 +22,39 @@ const ENDPOINTS: [string, string][] = [
   ["/export?format=jsonl", "exportJsonl"],
   ["/export?format=zip&since=…", "exportZip"],
 ];
-const PARAMS = ["version", "lang", "since", "cursor"];
+const PARAMS = ["version", "lang", "since", "cursor", "search"];
 const LIST = "divide-y divide-line rounded-sm ring-1 ring-line ring-inset";
+const LIMITS: DocApiLimit[] = ["rate_limit", "meaning_limit", "daily_searches"];
+/** Until the server names them (with the first key). */
+const DEFAULTS: Record<DocApiLimit, number> = { rate_limit: 300, meaning_limit: 15, daily_searches: 10000 };
+type Limits = Record<DocApiLimit, string>;
+const NO_LIMITS: Limits = { rate_limit: "", meaning_limit: "", daily_searches: "" };
+
+/** Empty: the default (null). */
+const limitsBody = (l: Limits) => Object.fromEntries(LIMITS.map((k) => [k, l[k].trim() === "" ? null : Number(l[k])]));
+const limitsOf = (key: DocApiKey): Limits => Object.fromEntries(LIMITS.map((k) => [k, key[k] == null ? "" : String(key[k])])) as Limits;
+
+/** A key's own limits; empty: the default one (the placeholder). */
+function LimitInputs({ value, onChange, defaults }: { value: Limits; onChange: (v: Limits) => void; defaults: Record<DocApiLimit, number> }) {
+  const { t } = useTranslation();
+  return (
+    <div data-part="doc-api-limits" className="grid gap-2 sm:grid-cols-3">
+      {LIMITS.map((k) => (
+        <label key={k} className="space-y-0.5">
+          <span className="block text-fg-3">{t(`docs.api.limit.${k}`)}</span>
+          <Input
+            type="number"
+            min={k === "rate_limit" ? 1 : 0}
+            inputMode="numeric"
+            value={value[k]}
+            placeholder={t("docs.api.limitDefault", { value: defaults[k].toLocaleString() })}
+            onChange={(e) => onChange({ ...value, [k]: e.target.value })}
+          />
+        </label>
+      ))}
+    </div>
+  );
+}
 
 /** A doc site's read-only API (#131): its keys (shown once, with an optional expiry) and what the API offers. */
 export function DocApi({ pid, site }: { pid: number; site: DocSite }) {
@@ -37,6 +69,9 @@ export function DocApi({ pid, site }: { pid: number; site: DocSite }) {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [limits, setLimits] = useState<Limits>(NO_LIMITS);
+  const [editing, setEditing] = useState<{ id: number; limits: Limits } | null>(null);
+  const defaults = keys.data?.[0]?.defaults ?? DEFAULTS;
   const url = `${window.location.origin}/api/v1/docs/${site.slug}`;
   const curl = `curl -H "Authorization: Bearer pbd_…" \\\n  "${url}/export?format=zip" -o ${site.slug}.zip`;
 
@@ -55,10 +90,19 @@ export function DocApi({ pid, site }: { pid: number; site: DocSite }) {
   const create = () =>
     change(async () => {
       const expires_at = days ? new Date(Date.now() + days * 86400000).toISOString() : null;
-      setCreated(await api.post<DocApiKey>(path, { name: name.trim(), expires_at }));
+      setCreated(await api.post<DocApiKey>(path, { name: name.trim(), expires_at, ...limitsBody(limits) }));
       setCopied(false);
       setName("");
+      setLimits(NO_LIMITS);
     });
+  const save = () =>
+    editing &&
+    change(async () => {
+      await api.patch(`${path}/${editing.id}`, limitsBody(editing.limits));
+      setEditing(null);
+    });
+  const shown = (key: DocApiKey) =>
+    LIMITS.map((k) => t(`docs.api.limitShort.${k}`, { value: (key[k] ?? key.defaults[k]).toLocaleString() })).join(" · ");
   const revoke = (key: DocApiKey) => {
     if (!confirm(t("docs.api.confirmRevoke", { name: key.name }))) return;
     change(async () => {
@@ -73,22 +117,46 @@ export function DocApi({ pid, site }: { pid: number; site: DocSite }) {
         {(keys.data?.length ?? 0) > 0 && (
           <ul data-part="doc-api-keys" className={LIST}>
             {keys.data!.map((key) => (
-              <li key={key.id} className="flex items-center gap-2 px-3 py-2">
-                <KeyRound className="size-3.5 shrink-0 text-fg-3" />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium">
-                    {key.name}
-                    <span className="ml-1.5 font-mono font-normal text-fg-3">…{key.hint}</span>
+              <li key={key.id} className="space-y-2 px-3 py-2">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="size-3.5 shrink-0 text-fg-3" />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium">
+                      {key.name}
+                      <span className="ml-1.5 font-mono font-normal text-fg-3">…{key.hint}</span>
+                    </div>
+                    <div className="truncate text-fg-3">
+                      {t("docs.api.created", { when: timeAgo(key.created_at), who: key.created_by || "–" })} ·{" "}
+                      {key.expires_at ? t("docs.api.expires", { when: formatDateTime(key.expires_at) }) : t("docs.api.noExpiry")} ·{" "}
+                      {key.last_used_at ? t("docs.api.used", { when: timeAgo(key.last_used_at) }) : t("docs.api.neverUsed")}
+                    </div>
+                    <div data-part="doc-api-usage" className="text-fg-3">
+                      {t("docs.api.today", { requests: key.requests_today.toLocaleString(), searches: key.searches_today.toLocaleString() })} · {shown(key)}
+                    </div>
                   </div>
-                  <div className="truncate text-fg-3">
-                    {t("docs.api.created", { when: timeAgo(key.created_at), who: key.created_by || "–" })} ·{" "}
-                    {key.expires_at ? t("docs.api.expires", { when: formatDateTime(key.expires_at) }) : t("docs.api.noExpiry")} ·{" "}
-                    {key.last_used_at ? t("docs.api.used", { when: timeAgo(key.last_used_at) }) : t("docs.api.neverUsed")}
-                  </div>
+                  <IconButton
+                    label={t("docs.api.editLimits")}
+                    onClick={() => setEditing(editing?.id === key.id ? null : { id: key.id, limits: limitsOf(key) })}
+                  >
+                    <Pencil className="size-3.5" />
+                  </IconButton>
+                  <IconButton label={t("docs.api.revoke")} onClick={() => revoke(key)}>
+                    <Trash2 className="size-3.5" />
+                  </IconButton>
                 </div>
-                <IconButton label={t("docs.api.revoke")} onClick={() => revoke(key)}>
-                  <Trash2 className="size-3.5" />
-                </IconButton>
+                {editing?.id === key.id && (
+                  <div className="space-y-2">
+                    <LimitInputs value={editing.limits} defaults={key.defaults} onChange={(l) => setEditing({ id: key.id, limits: l })} />
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" onClick={() => setEditing(null)}>
+                        {t("common.cancel")}
+                      </Button>
+                      <Button size="sm" variant="primary" loading={busy} onClick={save}>
+                        {t("common.save")}
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </li>
             ))}
           </ul>
@@ -123,6 +191,8 @@ export function DocApi({ pid, site }: { pid: number; site: DocSite }) {
             {t("docs.api.create")}
           </Button>
         </div>
+        <LimitInputs value={limits} defaults={defaults} onChange={setLimits} />
+        <p className="text-fg-3">{t("docs.api.limitsHint")}</p>
         <ErrorText error={error} />
       </Field>
       <Field label={t("docs.api.endpoints")} hint={t("docs.api.endpointsHint")} group>
