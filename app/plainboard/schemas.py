@@ -784,6 +784,11 @@ class TaskOut(ORM):
     open_decisions: int = 0
     # Work is finished and only waits to land (no open assignment): its branch waits for a train, is checked, or is repaired.
     landing: Literal["waiting", "checking", "repairing", "held"] | None = None
+    # Real work on the ticket (all turns of everyone, without waiting for jobs or queueing): work_seconds
+    # plus, for each turn working now, the time since its anchor in working_since.
+    work_seconds: int = 0
+    working_since: list[UTCDateTime] = Field(default_factory=list)
+    waiting_job: str | None = None  # the job its open assignments wait for while no turn works
 
 
 class StatsDay(BaseModel):

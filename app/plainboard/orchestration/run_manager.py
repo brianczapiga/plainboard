@@ -2310,6 +2310,10 @@ class RunManager:
         self._job_waiters[job_id] = future
         self._job_waiter_runs[job_id] = run_id
         started = time.monotonic()
+        marks = run_id is not None and run_id not in timing_service.turn_job_waits
+        if marks:  # the ticket's work time stands still while the turn waits
+            timing_service.turn_job_waits[run_id] = utcnow()
+            await self._publish_run_ticket(run_id)
         try:
             return await self._wait_in_turn(run_id, "job", future, seconds)
         except TimeoutError:
@@ -2317,9 +2321,26 @@ class RunManager:
         finally:
             if run_id is not None:  # waiting is not work: the assignment's time is split accordingly
                 self._job_waits[run_id] = self._job_waits.get(run_id, 0.0) + time.monotonic() - started
+            if marks:
+                timing_service.turn_job_waits.pop(run_id, None)
+                await self._publish_run_ticket(run_id, self._job_waits.get(run_id, 0.0))
             if self._job_waiters.get(job_id) is future:
                 del self._job_waiters[job_id]
                 self._job_waiter_runs.pop(job_id, None)
+
+    async def _publish_run_ticket(self, run_id: int, job_wait: float | None = None) -> None:
+        """Show a turn's ticket with its work time; ``job_wait``: what the turn has waited for jobs so far."""
+        try:
+            async with self._sm() as s:
+                run = await s.get(Run, run_id)
+                if run is None or run.task_id is None:
+                    return
+                if job_wait is not None and run.finished_at is None:
+                    run.job_wait_seconds = int(job_wait)
+                    await s.commit()
+                await board_service.publish_task_id(s, run.task_id)
+        except Exception:  # noqa: BLE001 - a missed card refresh must not end the wait
+            log.warning("Could not publish the ticket of run %s", run_id, exc_info=True)
 
     async def job_ended(self, s: AsyncSession, job: Job, state: JobState | None) -> None:
         """Record the end of a job and tell the agent that started it. ``state`` None = job lost."""

@@ -87,6 +87,46 @@ async def ledger(session: AsyncSession, assignment: Assignment, now: datetime | 
     return _ledger(assignment, [tuple(r) for r in runs], jobs, now or utcnow())
 
 
+# Turns that wait in the turn for a job right now: run id -> since when. Kept by the run manager;
+# the part of the turn spent waiting so far is in Run.job_wait_seconds.
+turn_job_waits: dict[int, datetime] = {}
+
+
+@dataclass
+class TicketTime:
+    """The real work on a ticket: all turns of everyone on it, without waiting for jobs or queueing."""
+
+    seconds: int = 0  # up to now, except what the turns working at this moment add from their anchor on
+    since: list[datetime] = field(default_factory=list)  # one anchor per turn working now: its work = now - anchor
+    job: str | None = None  # the running job its open assignments wait for while no turn works
+
+
+async def ticket_times(session: AsyncSession, task_ids: list[int], open_statuses: tuple[str, ...]) -> dict[int, TicketTime]:
+    """Only turns that carry the ticket count: a turn without one (a chat) is never put on a ticket."""
+    out: dict[int, TicketTime] = defaultdict(TicketTime)
+    rows = await session.execute(
+        select(Run.id, Run.task_id, Run.started_at, Run.finished_at, Run.job_wait_seconds).where(Run.task_id.in_(task_ids), Run.started_at.is_not(None))
+    )
+    for run_id, task_id, started_at, finished_at, job_wait in rows:
+        item = out[task_id]
+        if finished_at:
+            item.seconds += max(_span(started_at, finished_at) - (job_wait or 0), 0)
+        elif (waiting := turn_job_waits.get(run_id)) is not None:
+            item.seconds += max(_span(started_at, waiting) - (job_wait or 0), 0)
+        else:
+            item.since.append(started_at + timedelta(seconds=job_wait or 0))
+    jobs = await session.execute(
+        select(Assignment.task_id, Job.command)
+        .join(Assignment, Assignment.id == Job.assignment_id)
+        .where(Assignment.task_id.in_(task_ids), Assignment.status.in_(open_statuses), Job.status == JobStatus.RUNNING)
+        .order_by(Job.id)
+    )
+    for task_id, command in jobs:
+        if not out[task_id].since and out[task_id].job is None:
+            out[task_id].job = truncate(command_key(command), 200)
+    return out
+
+
 async def usual_seconds(session: AsyncSession, agent_id: int, command: str) -> tuple[int, int] | None:
     """How long this agent's last runs of the same command took (median) and how many they were."""
     rows = await session.execute(
