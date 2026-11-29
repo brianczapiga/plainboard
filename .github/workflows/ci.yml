@@ -13,39 +13,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The app's suite on SQLite and on PostgreSQL, each in two halves on machines of their own (conftest.py,
-  # PLAINBOARD_TEST_SHARD), each half with one test process per CPU (pytest -n auto, pytest-xdist).
+  # The app's suite on SQLite and on PostgreSQL, each in four quarters on machines of their own (conftest.py,
+  # PLAINBOARD_TEST_SHARD), each quarter with one test process per CPU (pytest -n auto, pytest-xdist).
+  # The tests are CPU-bound: more machines are what makes the suite faster (2 halves: 2:35, 4 quarters: 1:45).
   backend-part:
-    name: Backend tests (${{ matrix.database }}, ${{ matrix.shard }}/2)
+    name: Backend tests (${{ matrix.database }}, ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
-    timeout-minutes: 8  # a half takes about 2 with the build; a test that hangs fails after 2 (pytest-timeout)
+    timeout-minutes: 8  # a quarter takes under 2 with the build; a test that hangs fails after 2 (pytest-timeout)
     strategy:
       fail-fast: false
       matrix:
         database: [SQLite, PostgreSQL]
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
-      # Started first: it comes up while the image builds. A database thrown away after the run: in memory and
-      # without waiting for the disk (fsync), which the tests never notice.
-      # With pgvector, which semantic search needs (app services/search; its tests run only here).
+      # Started first and in the background: its image is pulled and it comes up while the image builds. A
+      # database thrown away after the run: in memory and without waiting for the disk (fsync), which the tests
+      # never notice. With pgvector, which semantic search needs (app services/search; its tests run only here).
       - name: Start PostgreSQL
         if: matrix.database == 'PostgreSQL'
         run: |
           docker network create ci
-          docker run -d --name db --network ci --tmpfs /var/lib/postgresql/data -e POSTGRES_USER=plainboard -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=plainboard \
-            pgvector/pgvector:pg17 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+          nohup docker run -d --name db --network ci --tmpfs /var/lib/postgresql/data -e POSTGRES_USER=plainboard -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=plainboard \
+            pgvector/pgvector:pg17 -c fsync=off -c synchronous_commit=off -c full_page_writes=off > /tmp/db.log 2>&1 &
       - name: Build backend image
-        run: docker build -f app/Dockerfile --target backend -t plainboard-app:ci .
+        # Uncompressed: the image is only used on this machine, and compressing its layers took 10 s.
+        run: docker build -f app/Dockerfile --target backend --provenance=false --output type=image,name=plainboard-app:ci,compression=uncompressed,force-compression=true .
       - name: Wait for PostgreSQL
         if: matrix.database == 'PostgreSQL'
-        run: until docker exec db pg_isready -U plainboard -d plainboard; do sleep 1; done
+        timeout-minutes: 2
+        run: trap "cat /tmp/db.log" EXIT; until docker exec db pg_isready -U plainboard -d plainboard; do sleep 1; done
       # With PLAINBOARD_DATABASE set, every test starts with an empty PostgreSQL database (each test process has one of its own).
       - name: Run tests
         run: >-
-          docker run --rm -w /src/app -e PLAINBOARD_TEST_SHARD=${{ matrix.shard }}/2
+          docker run --rm -w /src/app -e PLAINBOARD_TEST_SHARD=${{ matrix.shard }}/4
           ${{ matrix.database == 'PostgreSQL' && '--network ci -e PLAINBOARD_DATABASE=postgresql://plainboard:ci@db:5432/plainboard' || '' }}
-          plainboard-app:ci python -m pytest -q -n auto
+          plainboard-app:ci python -m pytest -q -n auto --durations=25
 
   # The check the base branch requires by this name: green when every part above is.
   backend:
@@ -63,18 +66,28 @@ jobs:
       - uses: actions/checkout@v7
       # The image's slow layers (system packages, Chromium, the Codex CLI) change rarely and are taken
       # from what the last publish built (publish.yml writes this cache); only the code is built here.
+      # No step log is cut short: a failing test's output comes from the build (see below).
       - uses: docker/setup-buildx-action@v3
-      - name: Build runner image
+        with:
+          driver-opts: env.BUILDKIT_STEP_LOG_MAX_SIZE=-1
+      # The tests run inside the build, in a stage on top of the image, as its user with its home (as
+      # docker run would): the image of 2 GB is never handed over to Docker, which took longer than the
+      # tests. runner/Dockerfile itself stays as it is (external runners compare it, services/runner_update.py).
+      - name: Test stage on top of the runner image
+        run: |
+          file="$RUNNER_TEMP/runner-ci.Dockerfile"
+          sed 's/^FROM python:3.12-slim-bookworm$/& AS runner/' runner/Dockerfile > "$file"
+          test "$(grep -c ' AS runner$' "$file")" = 1
+          printf '%s\n' '' 'FROM runner AS test' 'ENV HOME=/home/agent' 'WORKDIR /src/runner' 'RUN python -m pytest -q -n auto' >> "$file"
+      - name: Build runner image and run its tests
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: runner/Dockerfile
-          tags: plainboard-runner:ci
-          load: true
+          file: ${{ runner.temp }}/runner-ci.Dockerfile
+          outputs: type=cacheonly
           provenance: false
           cache-from: type=gha,scope=plainboard-runner-amd64
-      - name: Run tests
-        run: docker run --rm -w /src/runner plainboard-runner:ci python -m pytest -q
+          no-cache-filters: test
 
   frontend:
     name: Frontend build
