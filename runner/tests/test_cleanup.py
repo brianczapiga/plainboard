@@ -219,6 +219,22 @@ def test_candidates_say_how_safe_each_is_and_delete_keeps_to_it(ws, tmp_path, mo
     assert work.exists() and gone.exists() and (home / "tools").exists() and (work / "x" / "src.rs").exists()  # never with unpushed work or tools
 
 
+def test_a_build_output_no_process_uses_goes_also_while_its_agent_works(ws, tmp_path, monkeypatch):
+    from plainboard_protocol import CandidatesSpec, DeleteSpec
+
+    folder = agent(ws, "busy")
+    repo = clone(tmp_path, folder)
+    target, deps = repo / "target", repo / "node_modules"
+    monkeypatch.setattr(cleanup, "_opened", lambda: [str(deps / "left-pad" / "blob")])  # a server has a file of it open
+    folders = [CleanupFolder(path=str(folder), busy=True)]
+    found = {c.path: c for c in cleanup.candidates(CandidatesSpec(folders=folders, home=False), sizes=False)}
+    assert (found[str(target)].safety, found[str(target)].unused, found[str(deps)].unused) == ("busy", True, False)
+
+    result = cleanup.delete(DeleteSpec(paths=[str(target), str(deps), str(repo)], folders=folders, unused=True))
+    assert [i.path for i in result.items] == [str(target)] and deps.exists() and (repo / "src.rs").exists()
+    assert f"{deps}: in use" in result.skipped
+
+
 def test_candidates_say_which_agent_folders_name_them_and_what_they_hold(ws, tmp_path, monkeypatch):
     from plainboard_protocol import CandidatesSpec
 

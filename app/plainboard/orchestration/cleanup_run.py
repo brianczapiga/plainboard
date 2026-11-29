@@ -60,6 +60,7 @@ class Order:
     growing: str = ""  # the project's folders growing fastest
     asks: list[storage.Item] = field(default_factory=list)  # unsure and kept ones from UNSURE_FROM: only a person can free them
     machine: MachineUsage | None = None  # the watcher's look: deleting needs no second one
+    listing: storage.Listing | None = None  # the watcher's candidates: deleting lists none again (the runner looks at each it deletes)
 
 
 class CleanupRuns:
@@ -193,7 +194,7 @@ class CleanupRuns:
         freed, went, skipped = 0, [], []
         for paths, force in ((plain, False), (forced, True)):
             if paths:
-                result, refused = await storage.delete(s, runner, project, manager, paths, force, by=by, machine=order.machine)
+                result, refused = await storage.delete(s, runner, project, manager, paths, force, by=by, machine=order.machine, found=order.listing)
                 freed += result.freed
                 went += result.items
                 skipped += result.skipped + refused

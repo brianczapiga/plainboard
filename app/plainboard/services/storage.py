@@ -70,6 +70,12 @@ ROUTINE_IDLE = timedelta(hours=12)  # build outputs, and a project's home folder
 TMP_DAYS = 3  # leftovers in the temp folder go once nothing in them changed for this many days
 ROUTINE_TRIM = 2**50  # shared tool caches are trimmed daily down to TRIM_LARGE..TRIM_KEEP, whatever the disk
 UNSURE_FROM = 2**30  # unsure items from this size are named to the manager, never deleted by PlainBoard
+BUILD_EVERY = timedelta(hours=1)  # build outputs no process uses are swept this often, whatever the disk and the agents do ...
+BUILD_IDLE = timedelta(hours=3)  # ... those untouched this long (compile results; installed dependencies only above the target)
+BUILD_HIGH_AGAIN = timedelta(minutes=20)  # above the target: swept again this often, also younger ones ...
+BUILD_HOT = timedelta(minutes=30)  # ... untouched this long, the biggest first ...
+BUILD_BELOW = 10.0  # ... until this many points below the target: the target is a ceiling, not a level to stay at
+INSTALLED = frozenset({"node_modules", ".venv", "venv"})  # installed dependencies: below the target they stay (reinstalling costs a step)
 
 
 @dataclass
@@ -442,6 +448,43 @@ def routine_items(listing: Listing, project_id: int, now: float) -> list[Item]:
     return out
 
 
+def sweep_items(listing: Listing, now: float, need: int) -> list[Item]:
+    """The build outputs the sweep deletes, of every project and also of members at work: only those no process uses
+    right now (the runner looked: none works in it or in the folder it is in, runs a program from it or has a file in it
+    open). Compile results untouched for ``BUILD_IDLE``; with ``need`` (above the target) also younger ones and installed
+    dependencies untouched for ``BUILD_HOT``, the biggest first, until that much is free. The biggest first."""
+    old, young = [], []
+    for i in listing.items:
+        c = i.candidate
+        if c.what != "build" or not c.unused or c.safety not in ("safe", "busy") or c.bytes < SMALL or not c.modified:
+            continue
+        age = now - c.modified
+        if age >= BUILD_IDLE.total_seconds() and os.path.basename(c.path) not in INSTALLED:
+            old.append(i)
+        elif need and age >= BUILD_HOT.total_seconds():
+            young.append(i)
+    freed = sum(i.candidate.bytes for i in old)
+    for i in sorted(young, key=lambda i: -i.candidate.bytes):
+        if freed >= need:
+            break
+        old.append(i)
+        freed += i.candidate.bytes
+    return sorted(old, key=lambda i: -i.candidate.bytes)
+
+
+def sweep_text(went: list[CleanedItem], percent: float | None, settings: dict[str, Any]) -> str:
+    """The manager's note after a sweep deleted build outputs of his project (no turn)."""
+    if percent is None:
+        why = f"untouched for {BUILD_IDLE.total_seconds() / 3600:g} h"
+    else:
+        why = f"the disk was {percent:.0f} % used, target at most {limit(settings, 'storage_notify_percent'):g} %; the biggest first"
+    return (
+        f"PlainBoard deleted build outputs of your project that no process used ({why}), {format_bytes(sum(i.bytes for i in went))}: "
+        + ", ".join(f"{i.path} {format_bytes(i.bytes)}" for i in sorted(went, key=lambda i: -i.bytes)[:10])
+        + ". They are built again when needed (the next build takes longer). Nothing to do."
+    )
+
+
 def unsure_items(listing: Listing, project_id: int) -> list[Item]:
     return [i for i in listing.visible(project_id) if i.candidate.safety == "unsure" and i.candidate.bytes >= UNSURE_FROM]
 
@@ -666,11 +709,20 @@ def overview(settings: dict[str, Any], volume: VolumeUsage | None) -> StorageOut
 
 
 async def delete(
-    session: AsyncSession, runner, project: Project, agent: Agent, paths: list[str], force: bool, by: str = "", machine: MachineUsage | None = None
+    session: AsyncSession,
+    runner,
+    project: Project,
+    agent: Agent,
+    paths: list[str],
+    force: bool,
+    by: str = "",
+    machine: MachineUsage | None = None,
+    found: Listing | None = None,
 ) -> tuple[CleanupResult, list[str]]:
-    """Delete what one project's manager (or its cleanup run, ``by``, with the watcher's ``machine``: no second look at a
-    busy machine) chose, through the runner; logged as a flow event. The second value: paths that are no candidate of this project."""
-    found = await listing(session, runner, machine, runner_id=project.runner_id, wait=LIST_WAIT)
+    """Delete what one project's manager (or its cleanup run, ``by``, with the watcher's ``found`` listing: no second look
+    at a busy machine, which can take longer than a listing for a tool call may) chose, through the runner, which looks
+    at each again; logged as a flow event. The second value: paths that are no candidate of this project."""
+    found = found or await listing(session, runner, machine, runner_id=project.runner_id, wait=LIST_WAIT)
     allowed = {i.candidate.path for i in found.visible(project.id)}
     wanted = list(dict.fromkeys(os.path.normpath(p) for p in paths))
     root = get_config().workspaces_root.rstrip("/")

@@ -461,6 +461,39 @@ def test_the_regular_cleanup_keeps_the_disk_small_below_the_target_and_the_manag
     assert len(fake.trims) == 2  # switched off
 
 
+def test_the_regular_sweep_deletes_build_outputs_nobody_uses_while_their_agents_work_and_above_the_target_the_biggest_first(client, project):
+    pid, slug = project["id"], project["slug"]
+    wait_for(lambda: idle(client, pid))
+    manager = agents_by_slug(client, pid)["manager"]
+    fake = client.app_ref.state.runner
+    watcher = client.app_ref.state.cleanup
+    base = f"/workspaces/{slug}/manager"
+    old, hot, deps, used, fresh = (f"{base}/repo/target", f"{base}/.scratch/target", f"{base}/web/node_modules", f"{base}/game/target", f"{base}/x/target")
+    now = time.time()
+    fake.machine_usage = MachineUsage(volumes=[_volume(60)])
+    fake.candidates = [
+        CleanupCandidate(path=old, what="build", bytes=9 * GB, safety="busy", unused=True, modified=now - 4 * 3600),
+        CleanupCandidate(path=hot, what="build", bytes=12 * GB, safety="busy", unused=True, modified=now - 3600),
+        CleanupCandidate(path=deps, what="build", bytes=6 * GB, safety="safe", unused=True, modified=now - 5 * 3600),
+        CleanupCandidate(path=used, what="build", bytes=20 * GB, safety="busy", unused=False, modified=now - 5 * 3600),  # a process works in it
+        CleanupCandidate(path=fresh, what="build", bytes=3 * GB, safety="safe", unused=True, modified=now),
+    ]
+    _tick(client)
+    client.portal.call(watcher.wait_regular)
+    assert [d.paths for d in fake.deletes if d.unused] == [[old]]  # below the target: compile results untouched for hours, also of a member at work
+    (note,) = [t for t in _inbox(client, manager["id"]) if "PlainBoard deleted build outputs" in t]
+    assert f"{old} 9.0 GB" in note and "untouched for 3 h" in note
+    assert not _told(fake, "deleted build outputs")  # no turn
+    assert client.get("/api/usage").json()["cleanups"][0]["level"] == "builds"
+
+    storage.TREND.samples = []
+    fake.machine_usage = MachineUsage(volumes=[_volume(84)])
+    _tick(client, utcnow() + timedelta(minutes=25))
+    assert [d.paths for d in fake.deletes if d.unused][-1] == [hot, deps]  # above: the biggest first until 10 points below the target
+    note = [t for t in _inbox(client, manager["id"]) if "PlainBoard deleted build outputs" in t][-1]
+    assert "84 % used" in note and f"{hot} 12.0 GB" in note and used not in note and fresh not in note
+
+
 def test_the_regular_cleanup_after_an_assignment_deletes_only_that_agents_extra_work_folders(client, project):
     pid, slug = project["id"], project["slug"]
     wait_for(lambda: idle(client, pid))
