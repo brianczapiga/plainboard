@@ -115,6 +115,11 @@ export function upsertIdea(qc: QueryClient, pid: number, idea: Idea) {
     if (!exists && idea.status !== "open" && idea.status !== "reading") return old;
     return { ...old, ideas: exists ? old.ideas.map((i) => (i.id === idea.id ? idea : i)) : [...old.ideas, idea] };
   });
+  qc.setQueryData<IdeasData>(qk.ideasAll(pid), (old) => {
+    if (!old) return old;
+    const exists = old.ideas.some((i) => i.id === idea.id);
+    return { ...old, ideas: exists ? old.ideas.map((i) => (i.id === idea.id ? idea : i)) : [...old.ideas, idea] };
+  });
 }
 
 function handleIdeas(qc: QueryClient, pid: number, type: string, data: any) {
@@ -125,7 +130,7 @@ function handleIdeas(qc: QueryClient, pid: number, type: string, data: any) {
       invalidateSoon(qc, qk.ideaVersions(data.id));
       break;
     case "idea.deleted":
-      qc.setQueryData<IdeasData>(qk.ideas(pid), (old) => old && { ...old, ideas: old.ideas.filter((i) => i.id !== data.id) });
+      for (const key of [qk.ideas(pid), qk.ideasAll(pid)]) qc.setQueryData<IdeasData>(key, (old) => old && { ...old, ideas: old.ideas.filter((i) => i.id !== data.id) });
       invalidateSoon(qc, qk.ideaQuestions(pid));
       break;
     case "idea_topic.upserted":

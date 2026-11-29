@@ -542,6 +542,15 @@
     "introAgent": "Talk to this agent directly. It answers from its own context.",
     "updates": "{{count}} update(s)",
     "ticketHandoff": "Ticket handed over",
+    "handOver": {
+      "title_one": "1 idea for {{name}}",
+      "title_other": "{{count}} ideas for {{name}}",
+      "tickets": "Tickets: {{done}} of {{total}}",
+      "waiting": "With {{name}}",
+      "merged": "Merged into i{{id}}",
+      "dismissed": "Left out",
+      "open": "Open idea"
+    },
     "assignmentFrom": "Assignment from {{name}}",
     "questionFrom": "Question from {{name}}",
     "messageFrom": "Message from {{name}}",
