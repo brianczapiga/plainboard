@@ -871,6 +871,14 @@ def held_for_message(branches: list[str]) -> str:
     )
 
 
+def given_back_while_busy(branch: str, what: str) -> str:
+    """To the author of a branch that came back from a check run while it works (#202)."""
+    return (
+        f"Your branch {branch} {what} and will not land as it is. Its repair is your next assignment and starts once this turn ends: "
+        "wait for nothing that needs this branch landed or deployed (stop such a job with stop_job), finish this turn with a short report."
+    )
+
+
 def message_update(from_agent: Agent, message: str) -> str:
     """A teammate's message as an update for the next turn: several arrive together, none costs a turn of its own."""
     return f"Message from {from_agent.name} ({from_agent.role or 'agent'}): {truncate(message.strip(), MESSAGE_CHARS)}"
