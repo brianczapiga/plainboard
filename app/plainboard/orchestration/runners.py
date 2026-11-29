@@ -87,6 +87,10 @@ class Runners:
         """The runner takes kept sign-ins (``Credentials.login_files``); the built-in one has the app's version."""
         return runner_id is None or "signins" in ((self.hello.get(runner_id) or {}).get("features") or [])
 
+    def notice_keys(self, runner_id: int | None) -> bool:
+        """The runner reports when a turn got a notice (``notify_run(key=...)``); the built-in one has the app's version."""
+        return runner_id is None or "notice_keys" in ((self.hello.get(runner_id) or {}).get("features") or [])
+
     def where(self, project_id: int | None) -> Where:
         """The project's runner, as far as the choice of a subscription goes."""
         runner_id = self.runner_id(project_id)

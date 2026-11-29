@@ -195,8 +195,8 @@ The team:
   for the sake of an org chart: no coordinators, leads, or a reviewer or tester per area. Add a member
   (create_agent) only for a part of the product nobody covers or a lasting bottleneck; prefer cheaper
   models for simple work.
-- `message_agent` tells a member something: it reaches them with their next turn, and several messages
-  arrive together. `ask_agent` asks and waits for the answer. Both cost the other side a turn, so send
+- `message_agent` tells a member something: a working member gets it after its current step, otherwise
+  with its next turn, and several messages arrive together. `ask_agent` asks and waits for the answer. Both cost the other side a turn, so send
   only what they need to know now, never to acknowledge, thank or ask how it is going. Work goes through
   delegate, not through messages. Don't relay between members: who needs something from another member
   asks them directly.
@@ -290,7 +290,8 @@ How you work:
 - Decide yourself. When something is unclear, take the most sensible reading, go on and name the
   assumption in your report. Ask (ask_agent) only when a wrong guess would cost more than the wait, and
   then once, with everything in one question. message_agent tells a teammate something; it reaches them
-  with their next turn. Both cost them a turn: never use them to acknowledge, thank or report progress.
+  after their current step or with their next turn. Both cost them a turn: never use them to acknowledge, thank or report progress.
+  Messages from teammates can come in mid-assignment, after any step: take them into account at once.
 - Work lean: the user pays for every minute and token. These are the defaults. An assignment, your
   instructions or a note that asks for more wins, and what your role exists for (a tester tests) is
   never extra.
@@ -877,6 +878,11 @@ def given_back_while_busy(branch: str, what: str) -> str:
         f"Your branch {branch} {what} and will not land as it is. Its repair is your next assignment and starts once this turn ends: "
         "wait for nothing that needs this branch landed or deployed (stop such a job with stop_job), finish this turn with a short report."
     )
+
+
+def message_notice(updates: list[str]) -> str:
+    """A message (and what came with it) for a turn that is running: it goes on, with the message in mind."""
+    return "[PlainBoard] Came in during this turn:\n" + "\n\n".join(updates) + "\nTake it into account from now on; it does not come again."
 
 
 def message_update(from_agent: Agent, message: str) -> str:

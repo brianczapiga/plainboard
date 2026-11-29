@@ -459,6 +459,22 @@ def test_messages_reach_a_teammate_with_its_next_turn_and_share_it(client, proje
     assert "reaches nobody" in prompt
 
 
+def test_a_message_reaches_a_working_teammate_in_its_turn(client, project):
+    """#204: the running turn gets the message after its current step; no later turn brings it again."""
+    pid = project["id"]
+    dev = make_dev(client, pid)
+    manager = agents_by_slug(client, pid)["manager"]
+    chat(client, dev["id"], "HOLD\nREAD\nSAY done")
+    wait_for(lambda: any(r["status"] == "running" for r in runs_of(client, pid)))
+    chat(client, manager["id"], "TOOL message_agent " + json.dumps({"agent": "dev", "message": "three variants"}))
+    wait_for(lambda: any(r["agent_id"] == manager["id"] and r["status"] == "succeeded" for r in runs_of(client, pid)))
+    fake = runner(client)
+    assert any("Came in during this turn" in text and "Message from Manager (Project Manager): three variants" in text for _, text in fake.notices)
+    fake.released = True
+    wait_for(lambda: idle(client, pid))
+    assert sorted(r["trigger"] for r in runs_of(client, pid)) == ["chat", "chat"]
+
+
 def test_compression_resets_session_and_carries_memory(client, project):
     pid = project["id"]
     dev = make_dev(client, pid, context_limit_tokens=5000, keep_recent_messages=2, summary_effort="low")
