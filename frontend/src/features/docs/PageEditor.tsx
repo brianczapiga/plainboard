@@ -27,6 +27,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { api, errorMessage } from "../../api/client";
 import type { Attachment, DocPage, DocSite, DocTranslationItem } from "../../api/types";
@@ -36,6 +37,7 @@ import { useAutoGrow, useDismiss, useMediaQuery } from "../../lib/hooks";
 import { useDraft } from "../../lib/drafts";
 import { diffLines, type Row } from "../chat/ToolCode";
 import { DocMarkdown } from "./DocMarkdown";
+import { findTable, TableEditor, type FoundTable } from "./TableEditor";
 import { base, rel, releaseHref, releaseOf, useDocOutline, useDocPage, useDocsRefresh, useDocTranslation, useDocVersion, useDocVersions, useFindPages, useRelease } from "./queries";
 
 type Mode = "write" | "preview" | "split";
@@ -393,6 +395,18 @@ export function Toolbar({ pid, site, area, setBody }: { pid: number; site: DocSi
   const mode = useRef<"light" | "dark" | undefined>(undefined);
   const [menu, setMenu] = useState<{ top: number; left: number } | null>(null);
   useDismiss(menuRef, !!menu, () => setMenu(null));
+  // The table editor: null = closed; `table` is the table at the cursor it edits, or null for a new one.
+  const [table, setTable] = useState<{ table: FoundTable | null } | null>(null);
+  const [inTable, setInTable] = useState(false);
+  useEffect(() => {
+    const onSelect = () => {
+      const el = area.current;
+      if (el && document.activeElement === el) setInTable(!!findTable(el.value, el.selectionStart));
+    };
+    document.addEventListener("selectionchange", onSelect);
+    return () => document.removeEventListener("selectionchange", onSelect);
+  }, [area]);
+  const openTable = (el: HTMLTextAreaElement) => setTable({ table: findTable(el.value, el.selectionStart) });
   const run = (f: (el: HTMLTextAreaElement) => void) => () => area.current && f(area.current);
   const tool = (label: string, icon: ReactNode, onClick: () => void) => (
     <IconButton key={label} label={label} onClick={onClick}>
@@ -409,7 +423,7 @@ export function Toolbar({ pid, site, area, setBody }: { pid: number; site: DocSi
       {tool(t("docs.tool.list"), <List className="size-4" />, run((el) => prefixLines(el, setBody, () => "- ")))}
       {tool(t("docs.tool.numbered"), <ListOrdered className="size-4" />, run((el) => prefixLines(el, setBody, (i) => `${i + 1}. `)))}
       {tool(t("docs.tool.callout"), <MessageSquareQuote className="size-4" />, run((el) => insertBlock(el, setBody, `> [!NOTE]\n> ${t("docs.tool.calloutText")}`)))}
-      {tool(t("docs.tool.table"), <Table className="size-4" />, run((el) => insertBlock(el, setBody, "| Column | Column |\n| --- | --- |\n| Value | Value |")))}
+      {tool(t("docs.tool.table"), <Table className="size-4" />, run(openTable))}
       <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-line-2" />
       {tool(t("docs.tool.pageLink"), <FileSymlink className="size-4" />, () => setLinking(true))}
       <div ref={menuRef} className="contents">
@@ -469,7 +483,32 @@ export function Toolbar({ pid, site, area, setBody }: { pid: number; site: DocSi
           }
         }}
       />
-      {linking && (
+      {inTable && (
+        <Button size="sm" variant="ghost" className="ml-auto" icon={<Table className="size-3.5" />} onClick={run(openTable)}>
+          {t("docs.tool.editTable")}
+        </Button>
+      )}
+      {/* Over the phone's bottom tabs: the editor sits in a stacking context of its own. */}
+      {table && createPortal(
+        <TableEditor
+          initial={table.table}
+          onClose={() => setTable(null)}
+          onSave={(md) => {
+            const found = table.table;
+            setTable(null);
+            const el = area.current;
+            if (!el) return;
+            if (!found) return insertBlock(el, setBody, md);
+            setBody(el.value.slice(0, found.start) + md + el.value.slice(found.end));
+            requestAnimationFrame(() => {
+              el.focus();
+              el.setSelectionRange(found.start + md.length, found.start + md.length);
+            });
+          }}
+        />,
+        document.body,
+      )}
+      {linking && createPortal(
         <PagePicker
           pid={pid}
           site={site}
@@ -478,7 +517,8 @@ export function Toolbar({ pid, site, area, setBody }: { pid: number; site: DocSi
             setLinking(false);
             if (area.current) wrap(area.current, setBody, "[", `](doc-page:${p.id})`, p.title);
           }}
-        />
+        />,
+        document.body,
       )}
     </div>
   );
