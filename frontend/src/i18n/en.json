@@ -2279,12 +2279,33 @@
       "callout": "Note box",
       "calloutText": "Worth knowing.",
       "table": "Table",
+      "editTable": "Edit table",
       "pageLink": "Link to a page",
       "pageLinkHint": "The link follows the page when it moves or is renamed.",
       "attach": "Attach pictures or files",
       "attachBoth": "Pictures or files, for both modes",
       "attachLight": "Pictures for light mode only",
       "attachDark": "Pictures for dark mode only"
+    },
+    "tableEditor": {
+      "title": "New table",
+      "editTitle": "Edit table",
+      "hint": "The first row is the header. Tab moves to the next cell, Enter to the cell below; at the end a new row starts. Paste cells copied from a spreadsheet to fill several at once.",
+      "headerPlaceholder": "Heading",
+      "headerCell": "Heading of column {{col}}",
+      "cell": "Row {{row}}, column {{col}}",
+      "align": "Column {{col}}: {{align}}, click to change",
+      "alignment": {
+        "left": "aligned left",
+        "center": "centred",
+        "right": "aligned right"
+      },
+      "removeColumn": "Remove column {{col}}",
+      "removeRow": "Remove row {{row}}",
+      "addRow": "Add row",
+      "addColumn": "Add column",
+      "insert": "Insert table",
+      "apply": "Update table"
     },
     "translationModel": {
       "uses": "Translates with:",
