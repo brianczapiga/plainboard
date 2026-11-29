@@ -2200,14 +2200,10 @@
       "history_one": "History ({{count}} edit)",
       "history_other": "History ({{count}} edits)",
       "onSite": "Show on the site",
-      "settings": "Page settings",
       "mode": "View",
       "write": "Write",
-      "split": "Side by side",
       "preview": "Preview",
       "emptyBody": "This page has no text yet.",
-      "reason": "What changed? (optional, for the history)",
-      "reasonLabel": "What changed",
       "discard": "Discard",
       "changedMeanwhile": "{{who}} saved this page meanwhile. Saving yours replaces it.",
       "takeTheirs": "Take theirs",
@@ -2218,14 +2214,7 @@
       "stillRight": "Still right",
       "translations": "Translations",
       "uploading": "Uploading…",
-      "slug": "Address",
-      "slugHint": "The last part of its address. Links between pages follow a change.",
-      "paths": "Code paths",
-      "pathsHint": "Files or folders this page describes, one per line. When a change lands there, the doc agent looks at this page.",
-      "areaHint": "The part of the site it is in: its switcher shows the pages of one area at a time.",
-      "groupHint": "The heading it stands under in the navigation.",
-      "humanOnly": "Written by people only",
-      "humanOnlyHint": "The doc agent may read and link this page but never changes it. Translations still follow."
+      "humanOnly": "Written by people only"
     },
     "state": {
       "current": "current",
@@ -2651,6 +2640,155 @@
       "editingReleased": "You are editing version {{name}}, already released.",
       "correctionsOnly": "Make corrections only here. New content belongs in {{working}}.",
       "notInVersion": "This page is not in version {{name}}."
+    },
+    "ed": {
+      "titlePlaceholder": "Page title",
+      "headingPlaceholder": "Heading",
+      "placeholderA": "Start writing. Drop pictures or files here.",
+      "lastChange": "Last changed by {{who}}, {{when}}.",
+      "seeVersions_one": "See the {{count}} version",
+      "seeVersions_other": "See all {{count}} versions",
+      "insert": "Insert",
+      "markdown": "Markdown",
+      "markdownHint": "Edit the page as Markdown, the text it is stored as",
+      "backToNormal": "Back to the normal view",
+      "remove": "Remove",
+      "style": {
+        "label": "Text style",
+        "text": "Normal text",
+        "heading": "Heading",
+        "subheading": "Sub-heading",
+        "small": "Small heading"
+      },
+      "block": {
+        "picture": "Picture",
+        "pictureHint": "From your computer or phone",
+        "table": "Table",
+        "tableHint": "Rows and columns",
+        "box": "Note box",
+        "boxHint": "A tip, note or warning that stands out",
+        "code": "Code",
+        "codeHint": "Commands or code to copy",
+        "diagram": "Diagram",
+        "diagramHint": "A flow chart, drawn from a short text",
+        "pageLink": "Link to a page",
+        "pageLinkHint": "Another page of these docs",
+        "file": "File",
+        "fileHint": "A file to download",
+        "divider": "Divider",
+        "dividerHint": "A line between parts"
+      },
+      "picture": {
+        "lightOnly": "Only in light mode",
+        "darkOnly": "Only in dark mode",
+        "shownIn": "Shown in",
+        "both": "Light and dark",
+        "light": "Light only",
+        "dark": "Dark only",
+        "alt": "Describe the picture (for people who cannot see it)"
+      },
+      "box": {
+        "kind": "Kind of box"
+      },
+      "code": {
+        "language": "Language",
+        "plain": "Plain text",
+        "diagram": "Diagram (Mermaid)",
+        "diagramHint": "The drawing shows below"
+      },
+      "html": {
+        "title": "HTML",
+        "hint": "Kept exactly as written."
+      },
+      "table": {
+        "title": "Table:",
+        "rowBelow": "+ Row",
+        "columnRight": "+ Column",
+        "deleteRow": "Delete row",
+        "deleteColumn": "Delete column",
+        "deleteTable": "Delete table"
+      },
+      "link": {
+        "add": "Add a link",
+        "change": "Change the link",
+        "remove": "Remove link",
+        "use": "Add link",
+        "kind": "Link to",
+        "page": "A page of these docs",
+        "web": "A website",
+        "text": "Text of the link",
+        "textHint": "What readers see and click.",
+        "pageHint": "Find the page by its title. The link keeps working when the page moves or is renamed.",
+        "search": "Search pages",
+        "address": "Web address",
+        "addressHint": "Starts with https://"
+      },
+      "info": {
+        "title": "Page info",
+        "titleOf": "About “{{title}}”",
+        "settings": "Settings",
+        "versions_one": "{{count}} version",
+        "versions_other": "{{count}} versions",
+        "languages": "Languages",
+        "address": "Web address",
+        "addressHint": "The last part of the page's address. Only letters, numbers and dashes. Links between pages follow a change.",
+        "area": "Section of the site",
+        "areaHint": "Readers switch between sections; the menu shows the pages of one at a time.",
+        "everyArea": "In every section",
+        "group": "Heading in the menu",
+        "groupHint": "The heading it is listed under in the menu.",
+        "noGroup": "No heading",
+        "humanOnlyHint": "The docs assistant may read and link it, but never rewrites it. Translations still follow.",
+        "paths": "Code this page explains (for the docs assistant)",
+        "pathsHint": "Files or folders, one per line. When they change, the docs assistant checks whether this page is still right. Leave empty if it explains no code.",
+        "save": "Save settings",
+        "notSaved": "Not saved yet"
+      },
+      "versions": {
+        "intro": "Every save keeps a version. Pick one to see what changed, and bring it back if you need to.",
+        "now": "Current version",
+        "noReason": "No note",
+        "by": "by {{who}}",
+        "whatChanged": "What changed in this version",
+        "first": "The first version",
+        "renamed": "Title:",
+        "noChange": "The text did not change in this version.",
+        "same_one": "… {{count}} line unchanged",
+        "same_other": "… {{count}} lines unchanged",
+        "added": "Added",
+        "removed": "Removed",
+        "restore": "Bring back this version",
+        "confirm": "The page goes back to how it was on {{when}}. Nothing is lost: today's text stays in this list.",
+        "yes": "Yes, bring it back"
+      },
+      "lang": {
+        "none": "This page is only in one language. Further languages are added in the site's settings; the docs assistant then translates every page.",
+        "intro": "The page is written in {{language}}. The docs assistant translates it into these languages:",
+        "now": "Translate what is out of date now",
+        "asked": "Translating …",
+        "open": "Show",
+        "when": "Translated {{when}}.",
+        "state": {
+          "current": "up to date",
+          "outdated": "needs an update",
+          "missing": "not translated yet",
+          "failed": "translation failed"
+        },
+        "hint": {
+          "current": "Matches the page as it is.",
+          "outdated": "The page changed since; it is translated again soon.",
+          "missing": "Until it is, readers see the original.",
+          "failed": "It is tried again by itself."
+        }
+      },
+      "save": {
+        "notSaved": "Not saved yet",
+        "note": "Note for the history (optional), e.g. “New port”",
+        "noteLabel": "Note for the history",
+        "saved": "Saved",
+        "undo": "Undo my changes",
+        "save": "Save"
+      }
     }
   },
   "tokens": {

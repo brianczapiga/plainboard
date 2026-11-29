@@ -14,7 +14,7 @@ const TAGS = new Set([
 ]); // prettier-ignore
 const ATTRS = ["href", "src", "alt", "title", "id", "start"];
 
-const CALLOUTS = {
+export const CALLOUTS = {
   NOTE: { icon: Info, tone: "note" },
   TIP: { icon: Lightbulb, tone: "tip" },
   IMPORTANT: { icon: Sparkles, tone: "important" },
