@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import Job, JobStatus, utcnow
+from ..models import Assignment, Job, JobStatus, utcnow
 from . import agents as agent_service
 from .errors import NotFound
 from .util import truncate
@@ -59,6 +59,10 @@ async def finish(session: AsyncSession, job: Job, status: JobStatus, exit_code: 
     job.status, job.exit_code, job.finished_at = status, exit_code, utcnow()
     await session.commit()
     await agent_service.publish_by_id(session, job.agent_id)
+    if job.assignment_id:  # its ticket's card no longer waits for it, even before the next turn starts
+        from . import board as board_service
+
+        await board_service.publish_task_id(session, await session.scalar(select(Assignment.task_id).where(Assignment.id == job.assignment_id)))
 
 
 def label(job: Job) -> str:
