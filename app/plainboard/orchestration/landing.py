@@ -51,7 +51,7 @@ from plainboard_protocol import Credentials, PromotePushSpec, PullRequestCheck, 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from ..models import ACTIVE_RUN_STATUSES, Agent, agent_repositories, Assignment, AssignmentStatus, Landing, LandingStatus, Project, Promotion, PromotionStatus, Repository, Run, Task, Train, TrainStatus, utcnow
+from ..models import ACTIVE_RUN_STATUSES, Agent, agent_repositories, Assignment, AssignmentStatus, Landing, LandingStatus, Project, Promotion, PromotionStatus, Repository, Run, RunStatus, Task, Train, TrainStatus, utcnow
 from ..services import agents as agent_service
 from ..services import board as board_service
 from ..services import flow_check as flow_check_service
@@ -1232,4 +1232,8 @@ async def give_back(
     await flow_log.record(s, project.id, "landing.back", landing_id=landing.id, task_id=landing.task_id, agent_id=author.id, branch=landing.branch, why=what, failures=landing.failures)
     if not await open_repair(s, landing):  # the repair is an assignment on the ticket: no comment says it again
         await runs.delegate(s, None, author, title, instructions, ticket, landing_id=landing.id)
+    if await s.scalar(select(Run.id).where(Run.agent_id == author.id, Run.status == RunStatus.RUNNING).limit(1)):
+        # Its turn may be waiting for this branch to land or deploy, which will not happen, and the repair starts only after that turn (#202).
+        await inbox.push(s, author.id, prompts.given_back_while_busy(landing.branch, what))
+        await runs.end_job_wait(s, author, f"your branch {landing.branch} {what}")
     return True

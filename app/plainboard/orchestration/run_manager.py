@@ -941,6 +941,26 @@ class RunManager:
         await inbox.push(s, target.id, prompts.message_update(caller, text))
         await self.hold_for_message(s, target, caller.name, text)
         await self.request_wake(s, target.id)
+        await self.end_job_wait(s, target, f"a message from {caller.name} came in")
+
+    async def end_job_wait(self, s: AsyncSession, agent: Agent, reason: str) -> None:
+        """Something for the agent is in its inbox while its turn sits in a wait for a job: end that wait, so
+        the turn reads it now instead of after the job (#202). The wait's result carries the inbox (``news``)."""
+        busy_run = await s.scalar(select(Run.id).where(Run.agent_id == agent.id, Run.status == RunStatus.RUNNING).limit(1))
+        if busy_run and (ended := self._end_waits(busy_run, reason, asks=False)):
+            await flow_log.record(s, agent.project_id, "wait.ended", agent_id=agent.id, run_id=busy_run, waits=ended, by=reason)
+
+    async def news(self, s: AsyncSession, agent_id: int) -> list[str]:
+        """The agent's inbox, taken by its running turn (a wait for a job ended): its next turn does not bring it again."""
+        updates = await inbox.consume(s, agent_id)
+        if updates:
+            self._job_news.discard(agent_id)
+            self._comment_news.pop(agent_id, None)
+        return updates
+
+    def job_waited(self, run_id: int | None) -> float:
+        """Seconds the turn has waited for jobs so far."""
+        return self._job_waits.get(run_id, 0.0) if run_id is not None else 0.0
 
     async def hold_for_message(self, s: AsyncSession, target: Agent, sender: str, text: str) -> list[str]:
         """A member got a message (a teammate's, a question, the user's) while branches it handed over have
