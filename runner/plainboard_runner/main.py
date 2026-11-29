@@ -15,7 +15,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.responses import Response, StreamingResponse
-from plainboard_protocol import ACCOUNT_KEY_PATTERN, DEFAULT_ACCOUNT, BranchRef, CandidatesSpec, CheckResult, CleanupCandidate, CleanupResult, CleanupSpec, CommitRef, CompletionResult, CompletionSpec, Credentials, DeleteSpec, ErrorEvent, GitLogResult, GitLogSpec, GitPresentResult, GitPresentSpec, GitTagsResult, GitTagsSpec, PromotePlan, PromotePushSpec, PromoteResult, PromoteSpec, JobPort, JobTiming, JobSpec, JobState, LeftoverResult, LeftoverSpec, LimitsEvent, MachineUsage, ProjectFiles, ProviderAccount, ProviderInfo, SignInAck, SignInFiles, SignInRefresh, files_digest, PullRequestCheck, PullRequestRef, PullRequestState, RepoSpec, RerunRef, RunSpec, SkillFetch, TidyResult, TidySpec, TrainCheckSpec, TrainLandSpec, TrainResult, TrainSpec, TrimSpec, UnpushedSpec, UnpushedWork, UpstreamRef, UpstreamState
+from plainboard_protocol import ACCOUNT_KEY_PATTERN, DEFAULT_ACCOUNT, BranchRef, CandidatesSpec, CheckResult, CleanupCandidate, CleanupResult, CleanupSpec, CommitRef, CompletionResult, CompletionSpec, Credentials, DeleteSpec, ErrorEvent, NoticesReadEvent, GitLogResult, GitLogSpec, GitPresentResult, GitPresentSpec, GitTagsResult, GitTagsSpec, PromotePlan, PromotePushSpec, PromoteResult, PromoteSpec, JobPort, JobTiming, JobSpec, JobState, LeftoverResult, LeftoverSpec, LimitsEvent, MachineUsage, ProjectFiles, ProviderAccount, ProviderInfo, SignInAck, SignInFiles, SignInRefresh, files_digest, PullRequestCheck, PullRequestRef, PullRequestState, RepoSpec, RerunRef, RunSpec, SkillFetch, TidyResult, TidySpec, TrainCheckSpec, TrainLandSpec, TrainResult, TrainSpec, TrimSpec, UnpushedSpec, UnpushedWork, UpstreamRef, UpstreamState
 from pydantic import BaseModel, Field
 
 from . import cleanup
@@ -259,6 +259,10 @@ async def _execute(spec: RunSpec, queue: asyncio.Queue[str | None]) -> None:
             spec = spec.model_copy(update={"prompt": f"[Workspace notice]\n{notice}\n\n{spec.prompt}"})
         async for event in provider.run(spec, bridge):
             await queue.put(event.model_dump_json())
+            if keys := notices.read(spec.run_id):  # what the agent got after the step this event ended
+                await queue.put(NoticesReadEvent(keys=keys).model_dump_json())
+        if keys := notices.read(spec.run_id):
+            await queue.put(NoticesReadEvent(keys=keys).model_dump_json())
     except asyncio.CancelledError:
         await queue.put(ErrorEvent(message="Run cancelled", cancelled=True).model_dump_json())
         raise
@@ -308,7 +312,7 @@ async def start_run(spec: RunSpec) -> StreamingResponse:
             yield ErrorEvent(message=errors.describe(exc)[:4000]).model_dump_json() + "\n"
         finally:
             _active.pop(spec.run_id, None)
-            notices.drain(spec.run_id)
+            notices.discard(spec.run_id)
             if not task.done():  # client went away -> stop the agent
                 task.cancel()
 
@@ -327,7 +331,7 @@ def _start_kept(spec: RunSpec) -> StreamingResponse:
     def ended(_task: asyncio.Task) -> None:
         if _active.get(spec.run_id) is task:
             del _active[spec.run_id]
-        notices.drain(spec.run_id)
+        notices.discard(spec.run_id)
 
     task.add_done_callback(ended)
     return StreamingResponse(_lines(kept, 0), media_type="application/x-ndjson")
@@ -486,13 +490,14 @@ async def stop_job(job_id: str) -> dict[str, bool]:
 class RunNotice(BaseModel):
     text: str
     urgent: bool = False
+    key: str = ""  # set: the turn reports when the agent got it (NoticesReadEvent)
 
 
 @app.post("/runs/{run_id}/notify")
 async def notify_run(run_id: str, body: RunNotice) -> dict[str, bool]:
     if run_id not in _active:
         return {"delivered": False}
-    notices.push(run_id, body.text, body.urgent)
+    notices.push(run_id, body.text, body.urgent, body.key)
     return {"delivered": True}
 
 

@@ -1549,10 +1549,10 @@ def test_pausing_a_project_does_not_wait_for_the_runner(client, project):
     gate: list[bool] = []
     told = fake.notify_run
 
-    async def slow_notify(run_id: int, text: str, urgent: bool = False) -> bool:
+    async def slow_notify(run_id: int, text: str, urgent: bool = False, key: str = "") -> bool:
         while not gate:
             await asyncio.sleep(0.01)
-        return await told(run_id, text, urgent)
+        return await told(run_id, text, urgent, key)
 
     fake.notify_run = slow_notify
     chat(client, manager["id"], "HOLD\nSAY wrapped up")

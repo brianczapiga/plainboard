@@ -526,12 +526,14 @@ class TurnRunner:
                     self.interrupted = False
                     log.warning("Could not interrupt run %s", run_id, exc_info=True)
             return
-        pending = notices.drain(run_id)
+        pending = notices.take(run_id)
         try:
-            await self.server.request("turn/steer", {"threadId": self.mapper.thread_id, "expectedTurnId": self.turn_id, "input": text_input("\n\n".join(pending))})
+            await self.server.request("turn/steer", {"threadId": self.mapper.thread_id, "expectedTurnId": self.turn_id, "input": text_input("\n\n".join(text for text, _ in pending))})
         except Exception:
-            for text in pending:  # the turn just ended: maybe the next one takes them
-                notices.push(run_id, text)
+            for text, key in pending:  # the turn just ended: maybe the next one takes them
+                notices.push(run_id, text, key=key)
+        else:
+            notices.mark_read(run_id, pending)
 
     def _resume_prompt(self) -> str:
         self.interrupted = False

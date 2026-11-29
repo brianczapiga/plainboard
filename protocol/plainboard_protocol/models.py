@@ -826,6 +826,13 @@ class ResultEvent(BaseModel):
     context_tokens: int = 0
 
 
+class NoticesReadEvent(BaseModel):
+    """The agent got these notices (their ``key``s from the notify call) in its running turn."""
+
+    type: Literal["notices_read"] = "notices_read"
+    keys: list[str] = Field(default_factory=list)
+
+
 class ErrorEvent(BaseModel):
     type: Literal["error"] = "error"
     message: str
@@ -843,6 +850,7 @@ RunEvent = Annotated[
         LimitsEvent,
         CompactionEvent,
         ResultEvent,
+        NoticesReadEvent,
         ErrorEvent,
     ],
     Field(discriminator="type"),

@@ -285,7 +285,7 @@ async def ask_agent(ctx: ToolContext, args: AskArgs) -> str:
     return target.name + (f" (after {round(waited / 60)} min)" if waited >= 90 else "") + f": {answer}"
 
 
-@tool("message_agent", "Tell a teammate something without waiting. It reaches them with their next turn. No answer comes back unless they send one; for a question use ask_agent.", MessageArgs, roles=ALL)
+@tool("message_agent", "Tell a teammate something without waiting. It reaches them after their current step, or with their next turn. No answer comes back unless they send one; for a question use ask_agent.", MessageArgs, roles=ALL)
 async def message_agent(ctx: ToolContext, args: MessageArgs) -> str:
     target = await agent_service.resolve(ctx.session, ctx.project.id, args.agent)
     await ctx.runs.message(ctx.session, ctx.agent, target, args.message)

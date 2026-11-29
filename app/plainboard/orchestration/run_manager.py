@@ -227,6 +227,7 @@ class RunManager:
         self._busy_agents: set[int] = set()
         self._job_news: set[int] = set()  # agents whose open assignment has a job result they have not read yet
         self._comment_news: dict[int, set[int]] = {}  # agent -> its open assignments with a ticket comment it has not read yet
+        self._told: dict[int, set[int]] = {}  # agent -> inbox items its running turn was sent as a notice and has not got yet
         self._job_waits: dict[int, float] = {}  # run id -> seconds its turn spent waiting for jobs
         self._tokens: dict[str, RunContext] = {}
         self._waiters: dict[int, asyncio.Future[str]] = {}
@@ -938,22 +939,50 @@ class RunManager:
             raise ServiceError("You cannot message yourself")
         if not target.enabled:
             raise ServiceError(f"Agent '{target.name}' is disabled")
-        await inbox.push(s, target.id, prompts.message_update(caller, text))
+        first = await inbox.push(s, target.id, prompts.message_update(caller, text))
         await self.hold_for_message(s, target, caller.name, text)
         await self.request_wake(s, target.id)
-        await self.end_job_wait(s, target, f"a message from {caller.name} came in")
+        if not await self.end_job_wait(s, target, f"a message from {caller.name} came in"):  # else the wait's result brings it
+            await self._tell_running(s, target, first)
 
-    async def end_job_wait(self, s: AsyncSession, agent: Agent, reason: str) -> None:
+    async def _tell_running(self, s: AsyncSession, agent: Agent, first_id: int) -> None:
+        """A working agent gets a message (and what came with it) after its current step instead of after its
+        whole turn (#204). It counts as read only once the runner says the agent got it (``_notices_read``);
+        what the turn does not get (it ends first, a runner without notice keys) its next turn brings as before."""
+        busy_run = await s.scalar(select(Run.id).where(Run.agent_id == agent.id, Run.status == RunStatus.RUNNING).limit(1))
+        if not busy_run or not self.runners.notice_keys(self.runners.runner_id(agent.project_id)):
+            return
+        items = [(i, text) for i, text in await inbox.unread_since(s, agent.id, first_id) if i not in self._told.get(agent.id, ())]
+        if not items:
+            return
+        key = "inbox:" + ",".join(str(i) for i, _ in items)
+        if await self.runners.of(agent.project_id).notify_run(busy_run, prompts.message_notice([text for _, text in items]), key=key):
+            self._told.setdefault(agent.id, set()).update(i for i, _ in items)
+
+    async def _notices_read(self, s: AsyncSession, agent_id: int, keys: list[str]) -> None:
+        """The running turn got these notices: their inbox items are read, no later turn brings them again."""
+        ids = {int(i) for key in keys if key.startswith("inbox:") for i in key.removeprefix("inbox:").split(",") if i.isdigit()}
+        if not ids:
+            return
+        self._told.get(agent_id, set()).difference_update(ids)
+        if await inbox.consume(s, agent_id, ids=ids) and not await inbox.pending_count(s, agent_id):
+            self._job_news.discard(agent_id)
+            self._comment_news.pop(agent_id, None)
+
+    async def end_job_wait(self, s: AsyncSession, agent: Agent, reason: str) -> bool:
         """Something for the agent is in its inbox while its turn sits in a wait for a job: end that wait, so
         the turn reads it now instead of after the job (#202). The wait's result carries the inbox (``news``)."""
         busy_run = await s.scalar(select(Run.id).where(Run.agent_id == agent.id, Run.status == RunStatus.RUNNING).limit(1))
         if busy_run and (ended := self._end_waits(busy_run, reason, asks=False)):
             await flow_log.record(s, agent.project_id, "wait.ended", agent_id=agent.id, run_id=busy_run, waits=ended, by=reason)
+            return True
+        return False
 
     async def news(self, s: AsyncSession, agent_id: int) -> list[str]:
-        """The agent's inbox, taken by its running turn (a wait for a job ended): its next turn does not bring it again."""
-        updates = await inbox.consume(s, agent_id)
-        if updates:
+        """The agent's inbox, taken by its running turn (a wait for a job ended): its next turn does not bring it again.
+        Not what was sent to the turn as a notice: that comes after the current step anyway."""
+        updates = await inbox.consume(s, agent_id, exclude=self._told.get(agent_id))
+        if updates and not await inbox.pending_count(s, agent_id):
             self._job_news.discard(agent_id)
             self._comment_news.pop(agent_id, None)
         return updates
@@ -1734,6 +1763,7 @@ class RunManager:
             self._job_waits.pop(run_id, None)
             self._unread.pop(run_id, None)
             self._interrupts.pop(run_id, None)
+            self._told.pop(agent_id, None)  # what it did not get stays in its inbox for the next turn
             self._busy_agents.discard(agent_id)
             self._wake.set()
             try:
@@ -1992,6 +2022,8 @@ class RunManager:
                 elif event.type == "limits" and ctx.account_key:
                     await limits_service.record(s, ctx.account_key, event.windows, complete=event.complete, covers=event.covers)
                     outcome.limited = outcome.limited or any(w.status == "rejected" for w in event.windows)
+                elif event.type == "notices_read":
+                    await self._notices_read(s, ctx.agent_id, event.keys)
                 elif event.type == "compaction":
                     marker = self.context.provider_compacted(conv, event.tokens_before)
                     marker.run_id = ctx.run_id

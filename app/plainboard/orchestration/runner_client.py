@@ -177,10 +177,11 @@ class RunnerClient:
         except (httpx.HTTPError, ValueError) as exc:
             raise RunnerError(unreachable(exc)) from exc
 
-    async def notify_run(self, run_id: int, text: str, urgent: bool = False) -> bool:
-        """Give a running turn a message it sees after the agent's current step. If urgent, a long step gets interrupted."""
+    async def notify_run(self, run_id: int, text: str, urgent: bool = False, key: str = "") -> bool:
+        """Give a running turn a message it sees after the agent's current step. If urgent, a long step gets interrupted.
+        ``key``: the turn reports when the agent got it (a ``notices_read`` event; runners with the "notice_keys" feature)."""
         try:
-            resp = await self._client.post(f"/runs/{run_id}/notify", json={"text": text, "urgent": urgent})
+            resp = await self._client.post(f"/runs/{run_id}/notify", json={"text": text, "urgent": urgent, **({"key": key} if key else {})})
             return bool(resp.json().get("delivered"))
         except (httpx.HTTPError, ValueError):
             return False
