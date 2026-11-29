@@ -12,7 +12,9 @@ WORKDIR /app
 COPY protocol /src/protocol
 COPY app/pyproject.toml /src/app/pyproject.toml
 COPY app/plainboard /src/app/plainboard
-RUN pip install --no-cache-dir /src/protocol "/src/app[dev]"
+# uv instead of pip: the same packages in a few seconds instead of twenty (CI builds this for every test job).
+# Taken from PyPI and removed again: its image on ghcr.io sometimes took 25 s just to be looked up.
+RUN pip install --no-cache-dir uv && uv pip install --system --no-cache /src/protocol "/src/app[dev]" && pip uninstall -y uv
 COPY app/tests /src/app/tests
 # The runner's code of this version: external runners update themselves with it (services/runner_update.py).
 COPY runner/pyproject.toml runner/Dockerfile runner/launcher.py /src/runner/
