@@ -72,6 +72,8 @@ export const qk = {
   secrets: (pid: number | null) => ["secrets", pid ?? "global"] as const,
   stats: (pid: number, days: number) => ["stats", pid, days] as const,
   ideas: (pid: number) => ["ideas", pid] as const,
+  /** Also the closed ones: what came of ideas handed over in the chat (#205). */
+  ideasAll: (pid: number) => ["ideas", pid, "all"] as const,
   ideaQuestions: (pid: number) => ["ideaQuestions", pid] as const,
   ideaVersions: (id: number) => ["ideaVersions", id] as const,
 };
@@ -181,6 +183,7 @@ export const useMcpServers = (pid: number) =>
   useQuery({ queryKey: qk.mcp(pid), queryFn: () => api.get<McpServer[]>(`/projects/${pid}/mcp-servers`) });
 
 export const useIdeas = (pid: number) => useQuery({ queryKey: qk.ideas(pid), queryFn: () => api.get<IdeasData>(`/projects/${pid}/ideas`) });
+export const useAllIdeas = (pid: number) => useQuery({ queryKey: qk.ideasAll(pid), queryFn: () => api.get<IdeasData>(`/projects/${pid}/ideas?closed=true`) });
 /** The AI's open questions about ideas, for "for you". */
 export const useIdeaQuestions = (pid: number, enabled = true) =>
   useQuery({ queryKey: qk.ideaQuestions(pid), queryFn: () => api.get<Idea[]>(`/projects/${pid}/ideas/questions`), enabled });

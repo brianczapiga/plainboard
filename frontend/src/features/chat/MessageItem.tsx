@@ -13,6 +13,7 @@ import { Markdown, TicketText } from "../../components/Markdown";
 import { chatTime, formatDateTime, formatTokens } from "../../lib/format";
 import { CodeLine, useShowCode } from "./ToolCode";
 import { useShell } from "../layout/shell-context";
+import { HandOverMessage, handOverOf } from "./HandOverMessage";
 
 /** Every entry of the chat is a ruled row with the same inset. */
 export const CHAT_ROW = "border-b border-line px-4 py-2.5";
@@ -37,7 +38,7 @@ export const MessageItem = memo(function MessageItem({ message, agent, details, 
         </div>
       );
   }
-  if (message.role === "user") return <UserMessage message={message} details={details} />;
+  if (message.role === "user") return <UserMessage message={message} details={details} manager={agent.name} />;
   if (message.kind === "files")
     return (
       <div data-part="msg" data-role="agent" data-follows={follows ? "" : undefined} className={CHAT_ROW}>
@@ -95,7 +96,7 @@ export function writtenParts(text: string, author: string | null, people: Map<st
   return parts.map((p) => ({ ...p, text: p.text.trim() })).filter((p, i) => p.text || i === 0);
 }
 
-function UserMessage({ message, details }: { message: Message; details: boolean }) {
+function UserMessage({ message, details, manager }: { message: Message; details: boolean; manager: string }) {
   const { t } = useTranslation();
   const { agentById, openTask } = useShell();
   const people = usePeople();
@@ -145,6 +146,17 @@ function UserMessage({ message, details }: { message: Message; details: boolean 
         {parts.map((part, i) => {
           // An older message names nobody: it looks like one's own, as it always did.
           const own = !part.author || part.author.toLowerCase() === me?.name.toLowerCase();
+          const handOver = handOverOf(part.text);
+          if (handOver)
+            return (
+              <HandOverMessage
+                key={i}
+                handOver={handOver}
+                manager={manager}
+                head={<Head name={part.author ?? t("chat.you")} at={part.at} avatar={part.author ? <Avatar name={part.author} person={people.get(part.author.toLowerCase())} /> : undefined} />}
+                note={<UserText text={handOver.note} />}
+              />
+            );
           return (
             <div key={i} data-part="msg" data-role="user" data-own={own ? "" : undefined} data-known={part.author ? "" : undefined} className={clsx(CHAT_ROW, "bg-sunk")}>
               <Head
