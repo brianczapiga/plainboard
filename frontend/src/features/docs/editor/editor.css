@@ -1,0 +1,137 @@
+/* The doc page editor (#203): the text wears the served site's look (doc-preview), as it will be read. */
+@layer components {
+  .pb-paper {
+    padding: 1.25rem 1rem 2rem;
+  }
+  @media (min-width: 640px) {
+    .pb-paper {
+      padding: 1.5rem 2rem 3rem;
+    }
+  }
+  .pb-rich {
+    max-width: 760px;
+    margin: 0 auto;
+    outline: none;
+    min-height: 50vh;
+  }
+  .pb-rich h2 {
+    border-top: 0;
+    padding-top: 0;
+    margin-top: 1.8rem;
+  }
+  .pb-rich p.is-empty::before,
+  .pb-rich :is(h1, h2, h3, h4).is-empty::before {
+    content: attr(data-placeholder);
+    float: left;
+    height: 0;
+    pointer-events: none;
+    color: var(--fg-3);
+  }
+  .pb-rich a {
+    cursor: text;
+  }
+  .pb-rich a[href^="doc-page:"]::before {
+    content: "↗ ";
+    color: var(--fg-3);
+  }
+  .pb-rich table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 0 0 1.15rem;
+    border: 1px solid var(--line);
+    font-size: 0.95em;
+    line-height: 1.5;
+  }
+  .pb-rich :is(th, td) {
+    padding: 0.45rem 0.7rem;
+    border: 1px solid var(--line);
+    vertical-align: top;
+    position: relative;
+  }
+  .pb-rich th {
+    text-align: left;
+    font-weight: 600;
+    color: var(--fg);
+    background: var(--sunk);
+  }
+  .pb-rich :is(th, td) > p {
+    margin: 0;
+  }
+  .pb-rich .selectedCell::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: color-mix(in oklab, var(--accent) 14%, transparent);
+    pointer-events: none;
+  }
+  .pb-rich hr.ProseMirror-selectednode,
+  .pb-rich .ProseMirror-selectednode > .pb-html {
+    outline: 2px solid var(--accent);
+  }
+
+  /* Pictures: the mode they show in is a badge here, never hidden while editing. */
+  .pb-picture {
+    position: relative;
+    margin: 0 0 1.15rem;
+  }
+  .pb-picture img {
+    display: block;
+    max-width: 100%;
+    max-height: 280px;
+    border-radius: calc(14px * var(--doc-rf, 1));
+    border: 1px solid var(--line);
+  }
+  .pb-picture.is-selected img {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .pb-picture-badge {
+    position: absolute;
+    top: 0.5rem;
+    left: 0.5rem;
+    padding: 0.1rem 0.5rem;
+    border-radius: 999px;
+    background: var(--bg);
+    color: var(--fg-2);
+    font-size: 12.5px;
+    border: 1px solid var(--line);
+  }
+  .pb-picture-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.5rem;
+    font-size: 14px;
+  }
+
+  .pb-callout .doc-callout-title {
+    user-select: none;
+  }
+  .pb-callout-kind {
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .pb-callout-body > div > :last-child {
+    margin-bottom: 0;
+  }
+  .pb-code .doc-code-head button {
+    color: inherit;
+  }
+  .pb-code pre code {
+    display: block;
+    white-space: pre-wrap;
+  }
+  .pb-diagram {
+    border-top: 1px solid var(--line);
+    padding: 0.75rem;
+    background: var(--bg);
+  }
+  .pb-html {
+    margin: 0 0 1.15rem;
+    padding: 0.75rem;
+    border: 1px dashed var(--line-2);
+    border-radius: calc(10px * var(--doc-rf, 1));
+    font-size: 14px;
+  }
+}

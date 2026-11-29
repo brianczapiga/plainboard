@@ -19,28 +19,28 @@ import {
   Moon,
   Paperclip,
   RotateCcw,
-  Settings2,
   Sun,
   SunMoon,
   Table,
   Tag,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { api, errorMessage } from "../../api/client";
 import type { Attachment, DocPage, DocSite, DocTranslationItem } from "../../api/types";
-import { Button, ErrorText, Field, FieldRow, IconButton, Input, Modal, Segmented, Select, Spinner, Textarea, Toggle } from "../../components/ui";
+import { Button, ErrorText, Field, IconButton, Input, Modal, Spinner, Textarea } from "../../components/ui";
 import { formatDateTime, timeAgo } from "../../lib/format";
-import { useAutoGrow, useDismiss, useMediaQuery } from "../../lib/hooks";
+import { useAutoGrow, useDismiss } from "../../lib/hooks";
 import { useDraft } from "../../lib/drafts";
 import { diffLines, type Row } from "../chat/ToolCode";
 import { DocMarkdown } from "./DocMarkdown";
 import { findTable, TableEditor, type FoundTable } from "./TableEditor";
-import { base, rel, releaseHref, releaseOf, useDocOutline, useDocPage, useDocsRefresh, useDocTranslation, useDocVersion, useDocVersions, useFindPages, useRelease } from "./queries";
+import { base, rel, releaseHref, releaseOf, useDocPage, useDocsRefresh, useDocTranslation, useDocVersion, useDocVersions, useFindPages, useRelease } from "./queries";
 
-type Mode = "write" | "preview" | "split";
+// The editor for those who write (#203), loaded only for them.
+const RichPage = lazy(() => import("./editor/RichPage").then((m) => ({ default: m.RichPage })));
 
 /** A doc page: its text in Markdown with a preview as the site shows it, files and pictures to drop in, links to
  * other pages, its history with what each version changed, and its translations. Viewers only read it. */
@@ -67,7 +67,6 @@ export function PageEditor({ pid, site, pageId, canWrite, onBack, onOpenPage }: 
 
 function Editor({ pid, site, page, canWrite, onBack, onOpenPage }: { pid: number; site: DocSite; page: DocPage; canWrite: boolean; onBack?: () => void; onOpenPage: (id: number) => void }) {
   const { t } = useTranslation();
-  const wide = useMediaQuery("(min-width: 1280px)");
   const refresh = useDocsRefresh(pid);
   const release = useRelease();
   const version = releaseOf(site, release);
@@ -76,14 +75,11 @@ function Editor({ pid, site, page, canWrite, onBack, onOpenPage }: { pid: number
   const [body, setBody] = useDraft(draftKey, page.body);
   const [reason, setReason] = useState("");
   const [seen, setSeen] = useState(page.updated_at);
-  const [mode, setMode] = useState<Mode>(canWrite ? (wide ? "split" : "write") : "preview");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [history, setHistory] = useState(false);
   const [translation, setTranslation] = useState<string | null>(null);
-  const [details, setDetails] = useState(false);
-  const area = useRef<HTMLTextAreaElement>(null);
   const dirty = title !== page.title || body !== page.body;
   const changedMeanwhile = page.updated_at !== seen && dirty;
 
@@ -96,9 +92,6 @@ function Editor({ pid, site, page, canWrite, onBack, onOpenPage }: { pid: number
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page.updated_at]);
-  useEffect(() => {
-    if (!wide && mode === "split") setMode("write");
-  }, [wide, mode]);
   useEffect(() => {
     if (!dirty) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -124,6 +117,8 @@ function Editor({ pid, site, page, canWrite, onBack, onOpenPage }: { pid: number
   // Ctrl+S saves.
   const saveRef = useRef(save);
   saveRef.current = save;
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && canWrite) {
@@ -134,41 +129,97 @@ function Editor({ pid, site, page, canWrite, onBack, onOpenPage }: { pid: number
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [canWrite]);
-  const dirtyRef = useRef(dirty);
-  dirtyRef.current = dirty;
 
-  const href = `${releaseHref(site, version)}${page.path}`;
-  const preview = <DocMarkdown text={body} onOpenPage={onOpenPage} />;
+  const notices =
+    (version && !version.working) || page.flagged_at || changedMeanwhile ? (
+      <>
+        {version && !version.working && <ReleasedNote site={site} name={version.name} canWrite={canWrite} />}
+        {page.flagged_at && <FlagBanner pid={pid} page={page} canWrite={canWrite} />}
+        {changedMeanwhile && (
+          <p role="status" className="flex flex-wrap items-center gap-2 rounded-sm bg-you-bg px-3 py-2 text-you-fg">
+            <CircleAlert className="size-4 shrink-0" />
+            {t("docs.page.changedMeanwhile", { who: page.edited_by })}
+            <Button
+              size="sm"
+              onClick={() => {
+                setTitle(page.title);
+                setBody(page.body);
+                setSeen(page.updated_at);
+              }}
+            >
+              {t("docs.page.takeTheirs")}
+            </Button>
+          </p>
+        )}
+      </>
+    ) : null;
 
+  if (canWrite) {
+    const saveBar = (dirty || saved || error !== null) && (
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-line px-3 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        {dirty && (
+          <span className="flex items-center gap-1.5 font-medium">
+            <span className="mk mk-you" aria-hidden />
+            {t("docs.ed.save.notSaved")}
+          </span>
+        )}
+        {dirty && <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t("docs.ed.save.note")} aria-label={t("docs.ed.save.noteLabel")} className="min-w-40 flex-1" />}
+        {!dirty && saved && (
+          <span role="status" className="flex flex-1 items-center gap-1 text-ok">
+            <Check className="size-4" /> {t("docs.ed.save.saved")}
+          </span>
+        )}
+        <ErrorText error={error} />
+        {dirty && (
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setTitle(page.title);
+              setBody(page.body);
+            }}
+          >
+            {t("docs.ed.save.undo")}
+          </Button>
+        )}
+        {dirty && (
+          <Button variant="primary" onClick={save} loading={saving} title="Ctrl+S">
+            {t("docs.ed.save.save")}
+          </Button>
+        )}
+      </div>
+    );
+    return (
+      <Suspense
+        fallback={
+          <div className="flex flex-1 items-center justify-center">
+            <Spinner className="size-6" />
+          </div>
+        }
+      >
+        <RichPage pid={pid} site={site} page={page} canWrite={canWrite} title={title} setTitle={setTitle} body={body} setBody={setBody} onBack={onBack} notices={notices} saveBar={saveBar} />
+      </Suspense>
+    );
+  }
+
+  // Readers: the page as the site shows it, its history and its translations.
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {/* Head: back (phones), the title, what to do with the page. */}
       <div className="flex shrink-0 items-center gap-1.5 border-b border-line px-2 py-1.5 sm:px-3">
         {onBack && (
           <IconButton label={t("docs.back")} onClick={onBack} className="md:hidden">
             <ChevronLeft className="size-4" />
           </IconButton>
         )}
-        {canWrite ? (
-          <input
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            aria-label={t("docs.page.title")}
-            className="h-9 min-w-0 flex-1 rounded-sm bg-transparent px-1.5 font-extrabold outline-none hover:bg-sunk focus:bg-sunk"
-          />
-        ) : (
-          <h2 className="min-w-0 flex-1 truncate px-1.5 font-extrabold">{page.title}</h2>
-        )}
+        <h2 className="min-w-0 flex-1 truncate px-1.5 font-extrabold">{page.title}</h2>
         <IconButton label={t("docs.page.history", { count: page.versions })} onClick={() => setHistory(true)}>
           <History className="size-4" />
         </IconButton>
         {site.published && (
-          <a href={href} target="_blank" rel="noreferrer" title={t("docs.page.onSite")} aria-label={t("docs.page.onSite")} className="inline-flex size-7 items-center justify-center rounded-sm text-fg-3 hover:bg-sunk hover:text-fg touch:size-11">
+          <a href={`${releaseHref(site, version)}${page.path}`} target="_blank" rel="noreferrer" title={t("docs.page.onSite")} aria-label={t("docs.page.onSite")} className="inline-flex size-7 items-center justify-center rounded-sm text-fg-3 hover:bg-sunk hover:text-fg touch:size-11">
             <ExternalLink className="size-4" />
           </a>
         )}
       </div>
-
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="space-y-3 px-3 pt-3 sm:px-4">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-fg-3">
@@ -183,89 +234,12 @@ function Editor({ pid, site, page, canWrite, onBack, onOpenPage }: { pid: number
             <button type="button" className="hover:text-fg hover:underline" onClick={() => setHistory(true)}>
               {t("docs.page.versions", { count: page.versions })}
             </button>
-            {canWrite && (
-              <Button size="sm" variant="secondary" icon={<Settings2 className="size-3.5" />} onClick={() => setDetails((d) => !d)} aria-expanded={details} className={clsx(details && "bg-sunk")}>
-                {t("docs.page.settings")}
-              </Button>
-            )}
           </div>
-          {version && !version.working && <ReleasedNote site={site} name={version.name} canWrite={canWrite} />}
-          {page.flagged_at && <FlagBanner pid={pid} page={page} canWrite={canWrite} />}
+          {notices}
           {page.translations.length > 0 && <Translations items={page.translations} onOpen={setTranslation} />}
-          {details && canWrite && <PageDetails pid={pid} page={page} />}
-          {changedMeanwhile && (
-            <p role="status" className="flex flex-wrap items-center gap-2 rounded-sm bg-you-bg px-3 py-2 text-you-fg">
-              <CircleAlert className="size-4 shrink-0" />
-              {t("docs.page.changedMeanwhile", { who: page.edited_by })}
-              <Button
-                size="sm"
-                onClick={() => {
-                  setTitle(page.title);
-                  setBody(page.body);
-                  setSeen(page.updated_at);
-                }}
-              >
-                {t("docs.page.takeTheirs")}
-              </Button>
-            </p>
-          )}
         </div>
-
-        {canWrite && (
-          <div className="sticky top-0 z-10 mt-3 flex items-center gap-2 border-y border-line bg-bg px-2 py-1 sm:px-3">
-            {mode !== "preview" && <Toolbar pid={pid} site={site} area={area} setBody={setBody} />}
-            <div className="flex-1" />
-            <Segmented
-              value={mode}
-              onChange={setMode}
-              aria-label={t("docs.page.mode")}
-              options={[
-                { value: "write", label: t("docs.page.write") },
-                ...(wide ? [{ value: "split" as Mode, label: t("docs.page.split") }] : []),
-                { value: "preview", label: t("docs.page.preview") },
-              ]}
-            />
-          </div>
-        )}
-
-        <div className={clsx("min-h-[50vh]", mode === "split" && "grid grid-cols-2 divide-x divide-line")}>
-          {mode !== "preview" && canWrite && (
-            <MarkdownArea pid={pid} site={site} area={area} value={body} onChange={setBody} />
-          )}
-          {mode !== "write" && <div className="min-w-0 px-4 py-5 sm:px-6">{body.trim() ? preview : <p className="text-fg-3">{t("docs.page.emptyBody")}</p>}</div>}
-        </div>
+        <div className="min-h-[50vh] min-w-0 px-4 py-5 sm:px-6">{page.body.trim() ? <DocMarkdown text={page.body} onOpenPage={onOpenPage} /> : <p className="text-fg-3">{t("docs.page.emptyBody")}</p>}</div>
       </div>
-
-      {canWrite && (dirty || saved || error !== null) && (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-line px-3 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-          {dirty && (
-            <>
-              <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t("docs.page.reason")} aria-label={t("docs.page.reasonLabel")} className="min-w-40 flex-1" />
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  setTitle(page.title);
-                  setBody(page.body);
-                }}
-              >
-                {t("docs.page.discard")}
-              </Button>
-            </>
-          )}
-          {!dirty && saved && (
-            <span role="status" className="flex flex-1 items-center gap-1 text-ok">
-              <Check className="size-4" /> {t("settingsPage.saved")}
-            </span>
-          )}
-          <ErrorText error={error} />
-          {dirty && (
-            <Button variant="primary" onClick={save} loading={saving} title="Ctrl+S">
-              {t("common.save")}
-            </Button>
-          )}
-        </div>
-      )}
-
       {history && <HistoryDialog pid={pid} page={page} canWrite={canWrite} onClose={() => setHistory(false)} />}
       {translation && <TranslationDialog pid={pid} site={site} page={page} lang={translation} canWrite={canWrite} onClose={() => setTranslation(null)} />}
     </div>
@@ -312,7 +286,7 @@ function prefixLines(area: HTMLTextAreaElement, setBody: (v: string) => void, pr
 }
 
 /** ``mode``: a picture shown only in light or dark mode (#125); files are the same in both. */
-function fileMarkdown(file: Attachment, mode?: "light" | "dark"): string {
+export function fileMarkdown(file: Attachment, mode?: "light" | "dark"): string {
   const name = file.filename.replace(/[[\]]/g, "");
   const image = file.content_type.startsWith("image/");
   return `${image ? "!" : ""}[${name}](doc-file:${file.id}${image && mode ? `#${mode}` : ""})`;
@@ -634,110 +608,12 @@ function Translations({ items, onOpen }: { items: DocTranslationItem[]; onOpen: 
   );
 }
 
-function PageDetails({ pid, page }: { pid: number; page: DocPage }) {
-  const { t } = useTranslation();
-  const refresh = useDocsRefresh(pid);
-  const release = useRelease();
-  const [slug, setSlug] = useState(page.slug);
-  const [paths, setPaths] = useState(page.paths.join("\n"));
-  const [error, setError] = useState<unknown>(null);
-  const [busy, setBusy] = useState(false);
-  const outline = useDocOutline(pid, page.site_id);
-  const [area, setArea] = useState(page.area_id ?? null);
-  const [group, setGroup] = useState(page.group_id ?? null);
-  const [humanOnly, setHumanOnly] = useState(!!page.human_only);
-  const areas = outline.data?.areas ?? [];
-  const groups = (outline.data?.groups ?? []).filter((g) => area === null || g.area_id === null || g.area_id === area);
-  const placeable = page.parent_id === null && areas.length + (outline.data?.groups.length ?? 0) > 0;
-  const placed = area !== (page.area_id ?? null) || group !== (page.group_id ?? null);
-  const list = paths.split("\n").map((p) => p.trim()).filter(Boolean);
-  const dirty = slug !== page.slug || list.join("\n") !== page.paths.join("\n") || placed || humanOnly !== !!page.human_only;
-  return (
-    <div className="space-y-3 border-y border-line py-3">
-      <Field label={t("docs.page.slug")} hint={t("docs.page.slugHint")}>
-        <Input value={slug} onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))} />
-      </Field>
-      {placeable && (
-        <FieldRow>
-          <Field label={t("docs.outline.area")} hint={t("docs.page.areaHint")} group>
-            <Select
-              value={area ?? ""}
-              aria-label={t("docs.outline.area")}
-              onChange={(e) => {
-                const next = e.target.value ? Number(e.target.value) : null;
-                setArea(next);
-                const g = outline.data?.groups.find((x) => x.id === group);
-                if (g && g.area_id !== null && g.area_id !== next) setGroup(null);
-              }}
-            >
-              <option value="">{t("docs.outline.noArea")}</option>
-              {areas.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.title}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          <Field label={t("docs.outline.group")} hint={t("docs.page.groupHint")} group>
-            <Select
-              value={group ?? ""}
-              aria-label={t("docs.outline.group")}
-              onChange={(e) => {
-                const next = e.target.value ? Number(e.target.value) : null;
-                setGroup(next);
-                const g = outline.data?.groups.find((x) => x.id === next);
-                if (g?.area_id != null) setArea(g.area_id);
-              }}
-            >
-              <option value="">{t("docs.outline.noGroup")}</option>
-              {groups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.title}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </FieldRow>
-      )}
-      <Field label={t("docs.page.paths")} hint={t("docs.page.pathsHint")}>
-        <Textarea rows={3} value={paths} onChange={(e) => setPaths(e.target.value)} placeholder="app/plainboard/services/docs.py" className="font-mono" />
-      </Field>
-      <div className="space-y-1">
-        <Toggle checked={humanOnly} onChange={setHumanOnly} label={t("docs.page.humanOnly")} />
-        <p className="text-fg-3">{t("docs.page.humanOnlyHint")}</p>
-      </div>
-      <div className="flex items-center gap-2">
-        <Button
-          variant="primary"
-          disabled={!dirty}
-          loading={busy}
-          onClick={async () => {
-            setBusy(true);
-            setError(null);
-            try {
-              await api.patch(rel(`${base(pid)}/pages/${page.id}`, release), { ...(slug !== page.slug ? { slug } : {}), ...(placed ? { area_id: area, group_id: group } : {}), ...(humanOnly !== !!page.human_only ? { human_only: humanOnly } : {}), paths: list });
-              await refresh();
-            } catch (e) {
-              setError(e);
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          {t("common.save")}
-        </Button>
-        <ErrorText error={error} />
-      </div>
-    </div>
-  );
-}
-
 // --- history --------------------------------------------------------------------------------------------------
 
 const CONTEXT = 3;
 
 /** Unchanged runs longer than a few lines fold to a marker, as a diff reads best. */
-function folded(rows: Row[]): (Row | { k: "fold"; count: number })[] {
+export function folded(rows: Row[]): (Row | { k: "fold"; count: number })[] {
   const out: (Row | { k: "fold"; count: number })[] = [];
   let i = 0;
   while (i < rows.length) {
@@ -862,7 +738,7 @@ function HistoryDialog({ pid, page, canWrite, onClose }: { pid: number; page: Do
 
 // --- a translation --------------------------------------------------------------------------------------------
 
-function TranslationDialog({ pid, site, page, lang, canWrite, onClose }: { pid: number; site: DocSite; page: DocPage; lang: string; canWrite: boolean; onClose: () => void }) {
+export function TranslationDialog({ pid, site, page, lang, canWrite, onClose }: { pid: number; site: DocSite; page: DocPage; lang: string; canWrite: boolean; onClose: () => void }) {
   const { t } = useTranslation();
   const tr = useDocTranslation(pid, page.id, lang);
   const refresh = useDocsRefresh(pid);
