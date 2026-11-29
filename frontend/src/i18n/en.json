@@ -1596,7 +1596,8 @@
       "emergency": "{{when}}: near full, PlainBoard deleted {{freed}} by itself ({{free}} were free).",
       "trim": "{{when}}: above the target, PlainBoard trimmed shared tool caches by {{freed}} ({{free}} were free).",
       "routine": "{{when}}: regular cleanup, PlainBoard deleted {{freed}} of what is made again when needed ({{free}} were free).",
-      "after": "{{when}}: after an assignment of {{by}} ({{project}}), PlainBoard deleted its extra work folders without own work, {{freed}}."
+      "after": "{{when}}: after an assignment of {{by}} ({{project}}), PlainBoard deleted its extra work folders without own work, {{freed}}.",
+      "builds": "{{when}}: PlainBoard deleted build outputs no process used, {{freed}} ({{free}} were free)."
     },
     "lastServers": "Servers stopped last",
     "stoppedSummary_one": "{{when}}: {{count}} server stopped, memory was short.",

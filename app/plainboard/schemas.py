@@ -254,7 +254,7 @@ class CleanupOut(BaseModel):
     """A cleanup (services/cleanup.py): by the manager, in an emergency by itself, or servers stopped for memory."""
 
     at: UTCDateTime
-    level: str  # manager | emergency | trim | routine | after | memory
+    level: str  # manager | emergency | trim | routine | after | builds | memory
     freed: int = 0
     free_before: int = 0
     total: int = 0

@@ -511,7 +511,7 @@ class FakeRunner:
             c = found.get(path)
             if c is None:
                 result.skipped.append(f"{path}: gone already")
-            elif c.safety == "keep" or (c.safety != "safe" and not spec.force):
+            elif c.safety == "keep" or (spec.unused and not (c.what == "build" and c.unused)) or (c.safety != "safe" and not spec.force and not spec.unused):
                 result.skipped.append(f"{path}: {c.safety}")
             else:
                 result.items.append(CleanedItem(path=path, what=c.what, bytes=c.bytes))

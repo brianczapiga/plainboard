@@ -10,6 +10,9 @@ goes otherwise, except at the emergency level: then what is made again when need
 hears exactly what. Above the target the big shared tool caches are trimmed,
 oldest entries first, and the managers of the projects that use them hear it. Memory: servers nobody opened for long are stopped.
 
+Build outputs no process uses go also while their agents work (``_sweep``): hourly those untouched for a few hours; above the
+target, before any notice, also younger ones and installed dependencies, the biggest first, until the disk is well below it.
+
 The target is a ceiling, not a budget: a regular cleanup keeps the disk small whatever its level (``_regular``). Daily: old
 job logs, cache files unused for a month, temp leftovers untouched for days, the big shared tool caches trimmed, and of each
 project what is safe and untouched for a while (build outputs of idle agents, extra work folders without own work, removed
@@ -75,6 +78,7 @@ class CleanupWatcher:
         self._regulars: dict[int | None, asyncio.Task[None]] = {}  # the regular cleanup per runner, in the background
         self._ended_since: dict[int | None, datetime] = {}  # assignments ended after this were cleaned up after
         self._named: dict[int, set[str]] = {}  # project -> unsure paths its manager heard of from the daily cleanup
+        self._sweep_at: dict[int | None, datetime] = {}  # the last sweep of unused build outputs per runner
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._loop(), name="cleanup")
@@ -198,6 +202,11 @@ class CleanupWatcher:
             self._trim_at[runner_id] = now
             if freed := await self._trim(runner_id, client, f, machine, settings, now):
                 f = storage.Forecast(f.total, max(0, f.used - freed), f.rate)
+        at = self._sweep_at.get(runner_id)
+        if settings["cleanup"] and f.percent >= target and (at is None or now - at >= storage.BUILD_HIGH_AGAIN):
+            self._sweep_at[runner_id] = now
+            if freed := await self._sweep(runner_id, client, f, settings, now):
+                f = storage.Forecast(f.total, max(0, f.used - freed), f.rate)
         last = storage.last_notice(settings["storage_notices"], runner_id)
         if storage.closes(f, settings, last):
             async with self._sm() as s:
@@ -260,7 +269,7 @@ class CleanupWatcher:
         high = f.percent >= storage.limit(settings, "storage_notify_percent")
         head = f"Disk space: {storage.forecast_text(f, settings)}."
         if items:
-            self.cleanups.start(Order(project.id, items, head, need(f, settings), found.busy, unsure, high, context, growing, asks[:10], found.machine))
+            self.cleanups.start(Order(project.id, items, head, need(f, settings), found.busy, unsure, high, context, growing, asks[:10], found.machine, found))
         elif first:
             lines = [f"{before}\n" if before else "", f"{head} Nothing of your project can go now by the safety rules: no cleanup run.", context, growing]
             lines += storage.grouped(visible, project.id, found.busy, ("unsure", "keep"))
@@ -292,11 +301,17 @@ class CleanupWatcher:
                 done = dict((await settings_service.get(s, "storage_routine_at")) or {})
                 await settings_service.update(s, {"storage_routine_at": {**done, key: now.isoformat()}}, managed=True)
         self._ended_since[runner_id] = now
-        if daily or ended:
-            self._regulars[runner_id] = asyncio.create_task(self._regular_run(runner_id, client, daily, ended, now), name=f"cleanup-regular-{key}")
+        at = self._sweep_at.get(runner_id)
+        sweep = at is None or now - at >= storage.BUILD_EVERY
+        if sweep:
+            self._sweep_at[runner_id] = now
+        if daily or ended or sweep:
+            self._regulars[runner_id] = asyncio.create_task(self._regular_run(runner_id, client, daily, ended, now, settings if sweep else None), name=f"cleanup-regular-{key}")
 
-    async def _regular_run(self, runner_id: int | None, client: Any, daily: bool, ended: set[int], now: datetime) -> None:
+    async def _regular_run(self, runner_id: int | None, client: Any, daily: bool, ended: set[int], now: datetime, sweep: dict | None = None) -> None:
         try:
+            if sweep is not None:
+                await self._sweep(runner_id, client, None, sweep, now)
             if ended:
                 await self._after(runner_id, client, ended, now)
             if daily:
@@ -396,6 +411,44 @@ class CleanupWatcher:
             if whole.freed:
                 await storage.remember(s, "storage_cleanups", cleanup_service.record("routine", now, total, free, whole))
         log.info("Regular cleanup on runner %s freed %d bytes", runner_id, whole.freed)
+
+    async def _sweep(self, runner_id: int | None, client: Any, f: storage.Forecast | None, settings: dict, now: datetime) -> int:
+        """Build outputs no process uses right now go, also of members at work (``storage.sweep_items``): untouched for a few
+        hours; with ``f`` (above the target) also younger ones, the biggest first, until ``BUILD_BELOW`` points below the target.
+        The runner looks at each again right before. Each manager hears what of his project went, without a turn; the
+        storage view keeps the whole. The bytes freed."""
+        need = 0
+        if f is not None:
+            need = max(1, cleanup_service.need(f.total, f.total - f.used, storage.limit(settings, "storage_notify_percent") - storage.BUILD_BELOW))
+        try:
+            async with self._sm() as s:
+                found = await storage.listing(s, client, runner_id=runner_id)
+            items = storage.sweep_items(found, cleanup_service._unix(now), need)
+            if not items:
+                return 0
+            result = await client.cleanup_delete(DeleteSpec(paths=[i.candidate.path for i in items], folders=found.folders, unused=True))
+        except RunnerError as exc:
+            log.warning("Build outputs not swept on runner %s: %s", runner_id, exc)
+            return 0
+        if not result.items:
+            return 0
+        owner = {i.candidate.path: i.project_id for i in items}
+        went: dict[int, list[CleanedItem]] = defaultdict(list)
+        for item in result.items:
+            if (pid := owner.get(item.path)) is not None:
+                went[pid].append(item)
+        volume = cleanup_service.workspace_volume(found.machine, get_config().workspaces_root)
+        async with self._sm() as s:
+            for project in found.projects:
+                if mine := went.get(project.id):
+                    freed = sum(i.bytes for i in mine)
+                    await flow_log.record(s, project.id, "storage.cleaned", level="builds", freed=freed, items=[i.model_dump() for i in mine[:40]])
+                    manager = await s.scalar(select(Agent).where(Agent.project_id == project.id, Agent.is_manager))
+                    if manager is not None and freed >= storage.SMALL:
+                        await inbox.push(s, manager.id, storage.sweep_text(mine, f.percent if f is not None else None, settings))
+            await storage.remember(s, "storage_cleanups", cleanup_service.record("builds", now, volume.total if volume else 0, volume.free if volume else 0, result))
+        log.info("Swept unused build outputs on runner %s: %d bytes", runner_id, result.freed)
+        return result.freed
 
     async def _emergency(self, runner_id: int | None, client: Any, f: storage.Forecast, machine: MachineUsage, settings: dict, now: datetime) -> None:
         """Nearly full: delete what is made again when needed (idle agents' folders only), and say exactly what."""
