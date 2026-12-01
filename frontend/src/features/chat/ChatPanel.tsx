@@ -96,6 +96,19 @@ export function ChatPanel({
   // What the agent writes in one go reads as one answer: the name stands on its first part only.
   const said = (m: (typeof messages)[number] | null) => !!m && m.role !== "user" && (m.kind === "text" || m.kind === "files");
   const shown = timeline.filter(({ message }) => !message || details || (message.kind !== "tool" && message.kind !== "summary"));
+  // What the agent writes before it still uses a tool in the same turn is a step on the way, not its
+  // answer (#208): it stays readable, but set apart from the answer that ends the turn.
+  const interim = useMemo(() => {
+    const ids = new Set<number>();
+    const toolLater = new Set<number>();
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.run_id == null) continue;
+      if (m.kind === "tool") toolLater.add(m.run_id);
+      else if (m.kind === "text" && m.role === "assistant" && toolLater.has(m.run_id)) ids.add(m.id);
+    }
+    return ids;
+  }, [messages]);
   const follows = new Set(
     shown.filter((item, i) => i > 0 && said(item.message) && said(shown[i - 1].message) && item.at - shown[i - 1].at < GROUP_MS).map((item) => item.message!.id),
   );
@@ -288,7 +301,7 @@ export function ChatPanel({
           <ChatIntro isManager={agent.is_manager} onPick={canWrite && agent.enabled ? (text) => setSeed((last) => ({ text, n: (last?.n ?? 0) + 1 })) : undefined} />
         )}
         {timeline.map(({ message, run: r }) =>
-          message ? <MessageItem key={message.id} message={message} agent={agent} details={details} follows={follows.has(message.id)} /> : r && waitingRow(r),
+          message ? <MessageItem key={message.id} message={message} agent={agent} details={details} follows={follows.has(message.id)} interim={interim.has(message.id)} /> : r && waitingRow(r),
         )}
         {running && streaming && (
           <div data-part="msg" data-role="agent" data-follows={said(shown[shown.length - 1]?.message ?? null) ? "" : undefined} className={CHAT_ROW}>
