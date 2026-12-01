@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Check, CornerDownLeft, Lightbulb, Loader2, MessageSquare, Paperclip, PencilRuler, RotateCcw, Send, Settings, Shuffle, TriangleAlert, Undo2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, CornerDownLeft, Lightbulb, Loader2, MessageSquare, Paperclip, PencilRuler, RotateCcw, Send, Settings, Shuffle, TriangleAlert, Undo2, X } from "lucide-react";
 import {
   useEffect,
   useLayoutEffect,
@@ -24,10 +24,10 @@ import { Button, IconButton, Input, PageHead, Spinner } from "../../components/u
 import { sendsOnEnter, useIsDesktop } from "../../lib/hooks";
 import { useDraft, useDraftFiles } from "../../lib/drafts";
 import { useShell } from "../layout/shell-context";
-import { IdeaCard, ideaTitle, ReadingLine } from "./IdeaCard";
+import { IdeaCard, ideaTitle } from "./IdeaCard";
 import { IdeaDialog } from "./IdeaDialog";
 import { HandOverBar } from "./HandOverBar";
-import { Outbox, type Outgoing } from "./outbox";
+import { Outbox } from "./outbox";
 import "./ideas.css";
 
 const DRAG_TYPE = "application/x-plainboard-idea";
@@ -61,6 +61,7 @@ export function IdeasView({ focus }: { focus?: { id: number; n: number } }) {
   const data = ideas.data;
   const isDesktop = useIsDesktop();
   const [openId, setOpenId] = useState<number | null>(null);
+  const [showStuck, setShowStuck] = useState(false);
   const [text, setText] = useDraft(`idea:${pid}`);
   const [files, setFiles] = useDraftFiles(`idea:${pid}`);
   const outbox = useOutbox(pid, qc);
@@ -74,7 +75,6 @@ export function IdeasView({ focus }: { focus?: { id: number; n: number } }) {
   const byId = useMemo(() => new Map((data?.ideas ?? []).map((i) => [i.id, i])), [data]);
   const open = (data?.ideas ?? []).filter((i) => i.status === "open");
   const notHanded = open.filter((i) => !i.handed_over_at);
-  const reading = [...outgoing.filter((o) => o.state === "sending").map((o) => o.text), ...(data?.ideas ?? []).filter((i) => i.status === "reading").map((i) => i.text)];
   const shown = data?.ideas ?? [];
   const known = useRef<Set<number> | null>(null);
   if (data && known.current === null) known.current = new Set(data.ideas.map((i) => i.id));
@@ -186,10 +186,25 @@ export function IdeasView({ focus }: { focus?: { id: number; n: number } }) {
   const topics = [...data.topics].sort((a, b) => a.id - b.id);
   const topicIds = new Set(topics.map((tp) => tp.id));
   const islands = topics.map((topic) => ({ topic, ideas: shown.filter((i) => i.topic_id === topic.id) })).filter((x) => x.ideas.length);
-  const loose = shown.filter((i) => i.topic_id === null || !topicIds.has(i.topic_id));
-  const empty = shown.length === 0 && outgoing.length === 0;
+  // An idea joins the board once it has its topic (#210): until then it waits at a fixed place by the input, so
+  // the board does not shift. Those the AI can't sort in stay reachable there.
+  const loose = open.filter((i) => i.topic_id === null || !topicIds.has(i.topic_id));
+  const sortingIn = loose.filter((i) => i.sort_state === "pending" && !data.model_blocked);
+  const stuck = loose.filter((i) => !sortingIn.includes(i));
+  const queue = [
+    ...outgoing.filter((o) => o.state === "sending").map((o) => o.text || o.files.map(fileName).join(", ")),
+    ...shown.filter((i) => i.status === "reading").map((i) => i.text),
+    ...sortingIn.map(ideaTitle),
+  ];
+  const failedOut = outgoing.filter((o) => o.state === "failed");
+  const empty = islands.length === 0;
   const opened = openId !== null ? byId.get(openId) : undefined;
   const drag = canWrite && isDesktop;
+  const stuckToggle = (
+    <Button size="sm" variant="ghost" aria-expanded={showStuck} icon={showStuck ? <ChevronDown className="size-3.5" /> : <ChevronUp className="size-3.5" />} onClick={() => setShowStuck(!showStuck)}>
+      {showStuck ? t("ideas.stuckHide") : t("ideas.stuckShow")}
+    </Button>
+  );
 
   return (
     <div
@@ -251,19 +266,6 @@ export function IdeasView({ focus }: { focus?: { id: number; n: number } }) {
             />
           ) : (
             <div className={clsx("flex flex-wrap items-start justify-center gap-8 px-4 pt-6 sm:px-6 sm:pt-10", canWrite ? "pb-44" : "pb-16")}>
-              {(loose.length > 0 || outgoing.length > 0) && (
-                <Island
-                  name={loose.some((i) => i.sort_state === "failed") ? t("ideas.notSorted") : t("ideas.unsorted")}
-                  hint={loose.some((i) => i.sort_state === "pending") || outgoing.length ? t("ideas.unsortedHint") : ""}
-                  color={null}
-                  ideas={loose}
-                  onDrop={drag ? (id) => move(id, null) : undefined}
-                  card={(idea) => card(idea)}
-                  extra={outgoing.map((item) => (
-                    <OutgoingCard key={`out-${item.key}`} item={item} onRetry={() => void outbox.retry(item.key)} onRemove={() => outbox.remove(item.key)} />
-                  ))}
-                />
-              )}
               {islands.map(({ topic, ideas: list }, n) => (
                 <Island
                   key={topic.id}
@@ -285,7 +287,29 @@ export function IdeasView({ focus }: { focus?: { id: number; n: number } }) {
           <>
             <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-bg to-transparent" />
             <div className="pointer-events-none absolute inset-x-0 bottom-3 flex flex-col items-center gap-2 px-3 sm:bottom-5">
-              {data.model_blocked && <ModelBlocked blocked={data.model_blocked} />}
+              {showStuck && stuck.length > 0 && <StuckList ideas={stuck} onOpen={setOpenId} />}
+              {data.model_blocked ? (
+                <ModelBlocked blocked={data.model_blocked}>{stuck.length > 0 && stuckToggle}</ModelBlocked>
+              ) : (
+                stuck.length > 0 && (
+                  <div data-part="idea-stuck" className="pointer-events-auto flex max-w-full items-center gap-2 rounded-sm bg-bg py-1 pr-1 pl-3 shadow-lg ring-1 ring-line-2">
+                    <span className="min-w-0 text-fg-2">{t("ideas.stuck", { count: stuck.length })}</span>
+                    {stuckToggle}
+                  </div>
+                )
+              )}
+              {failedOut.map((item) => (
+                <div key={item.key} role="alert" data-part="idea-outgoing" className="pointer-events-auto flex max-w-full items-center gap-2 rounded-sm bg-bg py-1 pr-1 pl-3 shadow-lg ring-1 ring-line-2">
+                  <span className="min-w-0 truncate">„{item.text || item.files.map(fileName).join(", ")}“</span>
+                  <span className="shrink-0 text-you-fg max-sm:hidden">{t("ideas.sendFailed", { error: item.error })}</span>
+                  <Button size="sm" variant="ghost" icon={<RotateCcw className="size-3.5" />} onClick={() => void outbox.retry(item.key)}>
+                    {t("ideas.retry")}
+                  </Button>
+                  <IconButton label={t("ideas.discard")} onClick={() => outbox.remove(item.key)}>
+                    <X className="size-3.5" />
+                  </IconButton>
+                </div>
+              ))}
               <Notice error={error} onDismissError={() => setError("")} byId={byId} />
               {handed > 0 && manager && (
                 <div role="status" data-part="idea-handover-sent" className="pointer-events-auto flex max-w-full items-center gap-2 rounded-sm bg-bg py-1 pr-1 pl-3 shadow-lg ring-1 ring-line-2">
@@ -299,12 +323,12 @@ export function IdeasView({ focus }: { focus?: { id: number; n: number } }) {
                   </IconButton>
                 </div>
               )}
-              {(reading.length > 0 || data.sorting) && (
-                <div role="status" className="idea-sorting pointer-events-auto flex max-w-full items-center gap-2 rounded-full bg-bg px-3 py-1 text-fg-2 shadow-lg ring-1 ring-line">
+              {(queue.length > 0 || data.sorting) && (
+                <div role="status" data-part="idea-sorting-in" className="idea-sorting pointer-events-auto flex max-w-full items-center gap-2 rounded-full bg-bg px-3 py-1 text-fg-2 shadow-lg ring-1 ring-line">
                   <Loader2 className="size-3.5 shrink-0 animate-spin" />
-                  {reading.length === 1 && <span className="min-w-0 truncate">„{reading[0]}“</span>}
+                  {queue.length === 1 && <span className="min-w-0 truncate">„{queue[0]}“</span>}
                   <span className="shrink-0 text-fg-3">
-                    {reading.length === 1 ? t("ideas.readingInput") : reading.length > 1 ? t("ideas.readingInputs", { count: reading.length }) : t("ideas.sorting")}
+                    {queue.length === 1 ? t("ideas.sortingIn") : queue.length > 1 ? t("ideas.sortingInMany", { count: queue.length }) : t("ideas.sorting")}
                   </span>
                 </div>
               )}
@@ -435,47 +459,6 @@ function useOutbox(pid: number, qc: QueryClient): Outbox<File> {
   return box;
 }
 
-/** An input on its way to the server, or one that did not get there: with "try again". */
-function OutgoingCard({ item, onRetry, onRemove }: { item: Outgoing<File>; onRetry: () => void; onRemove: () => void }) {
-  const { t } = useTranslation();
-  const failed = item.state === "failed";
-  const title = item.text || item.files.map(fileName).join(", ");
-  return (
-    <div data-part="idea-outgoing" className="relative idea-enter">
-      <div
-        className={clsx(
-          "flex flex-col gap-1.5 rounded-md bg-[var(--card,var(--bg))] px-3 py-2.5 shadow-[var(--shadow-card,0_0_#0000)] ring-1",
-          failed ? "ring-you-fg/60" : "ring-line",
-        )}
-      >
-        <div className="leading-snug font-medium whitespace-pre-line text-fg">{title.length > 200 ? `${title.slice(0, 200)}…` : title}</div>
-        {item.files.length > 0 && (
-          <span title={t("ideas.files", { count: item.files.length })} className="inline-flex items-center gap-1 self-start text-[0.92em] text-fg-3">
-            <Paperclip aria-hidden className="size-3.5" />
-            <span className="sr-only">{t("ideas.files", { count: item.files.length })}</span>
-            <span aria-hidden>{item.files.length}</span>
-          </span>
-        )}
-        {failed ? (
-          <div role="alert" className="flex flex-col gap-1">
-            <span className="text-[0.92em] text-you-fg">{t("ideas.sendFailed", { error: item.error })}</span>
-            <div className="-mx-2 flex items-center justify-between gap-1">
-              <Button size="sm" variant="ghost" icon={<RotateCcw className="size-3.5" />} onClick={onRetry}>
-                {t("ideas.retry")}
-              </Button>
-              <IconButton label={t("ideas.discard")} onClick={onRemove}>
-                <X className="size-3.5" />
-              </IconButton>
-            </div>
-          </div>
-        ) : (
-          <ReadingLine />
-        )}
-      </div>
-    </div>
-  );
-}
-
 /** A topic: a soft outline in its colour around its cards; ideas dropped on it are pinned there. */
 function Island({
   name,
@@ -486,25 +469,22 @@ function Island({
   onRename,
   onDrop,
   card,
-  extra,
 }: {
   name: string;
   hint: string;
-  color: number | null;
+  color: number;
   ideas: Idea[];
   offset?: boolean;
   onRename?: (name: string) => void;
   onDrop?: (id: number) => void;
   card: (idea: Idea) => React.ReactNode;
-  /** Inputs not on the server yet, after its cards. */
-  extra?: ReactNode[];
 }) {
   const { t } = useTranslation();
   const [over, setOver] = useState(false);
   const [editing, setEditing] = useState(false);
-  const count = ideas.length + (extra?.length ?? 0);
+  const count = ideas.length;
   const wide = count >= 5;
-  const style = { "--c": color === null ? "var(--fg-3)" : `var(--chart-${(color % 10) + 1})` } as CSSProperties;
+  const style = { "--c": `var(--chart-${(color % 10) + 1})` } as CSSProperties;
   return (
     <section
       data-part="idea-topic"
@@ -533,7 +513,6 @@ function Island({
         "idea-island relative isolate w-full px-5 py-5 sm:px-8 sm:py-7",
         wide ? "sm:w-[520px]" : "sm:w-[300px]",
         offset && "sm:mt-10",
-        color === null && "idea-island-loose",
         over && "idea-island-over",
       )}
     >
@@ -573,14 +552,35 @@ function Island({
         )}
       >
         {ideas.map(card)}
-        {extra}
       </div>
     </section>
   );
 }
 
+/** Ideas without a topic the AI can't sort in now (sorting failed, placed nowhere by a person, the idea model
+ * blocked): above the input, each opens to choose its topic. */
+function StuckList({ ideas, onOpen }: { ideas: Idea[]; onOpen: (id: number) => void }) {
+  const { t } = useTranslation();
+  return (
+    <div data-part="idea-stuck-list" className="pointer-events-auto flex max-h-[40vh] w-full max-w-2xl flex-col rounded-sm bg-bg shadow-lg ring-1 ring-line-2">
+      <p className="px-3 pt-2 pb-1 text-[0.92em] text-fg-3">{t("ideas.stuckHint")}</p>
+      <ul className="scroll-thin min-h-0 overflow-y-auto px-1 pb-1">
+        {ideas.map((idea) => (
+          <li key={idea.id}>
+            <button type="button" onClick={() => onOpen(idea.id)} className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-sunk touch:min-h-11">
+              <Lightbulb className="size-3.5 shrink-0 text-fg-3" />
+              <span className="min-w-0 flex-1 truncate">{ideaTitle(idea)}</span>
+              {idea.sort_state === "failed" && <span className="shrink-0 text-[0.92em] text-you-fg">{t("ideas.notSorted")}</span>}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** The idea model set can't be used in this project: no other one sorts instead, so ideas wait unsorted. */
-function ModelBlocked({ blocked }: { blocked: NonNullable<IdeasData["model_blocked"]> }) {
+function ModelBlocked({ blocked, children }: { blocked: NonNullable<IdeasData["model_blocked"]>; children?: ReactNode }) {
   const { t } = useTranslation();
   const { isOwner, openProjectSettings } = useShell();
   return (
@@ -597,6 +597,7 @@ function ModelBlocked({ blocked }: { blocked: NonNullable<IdeasData["model_block
           {t("ideas.modelBlockedChange")}
         </Button>
       )}
+      {children}
     </div>
   );
 }

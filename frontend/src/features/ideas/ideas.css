@@ -26,12 +26,6 @@
 .idea-island:nth-child(3n)::before {
   border-radius: 40% 60% 48% 52% / 58% 44% 56% 42%;
 }
-.idea-island-loose::before {
-  background: color-mix(in oklab, var(--fg) 4%, transparent);
-  box-shadow: none;
-  outline: 1.5px dashed color-mix(in oklab, var(--fg) 18%, transparent);
-  outline-offset: -1.5px;
-}
 .idea-island-over::before {
   background: color-mix(in oklab, var(--c) 20%, transparent);
   box-shadow:
