@@ -283,6 +283,9 @@ class User(Timestamps, Base):
     avatar_type: Mapped[str | None] = mapped_column(String(30))
     avatar_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # 0: none
     show_mentions: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())  # the @ list and browser notifications; mentions are recorded either way
+    # is_admin was granted by the identity provider's groups (services/oidc.py), not by an admin here:
+    # it follows those groups at each OIDC sign-in and refresh, and holds only in OIDC browser sessions.
+    admin_from_oidc: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class PersonalToken(Base):
@@ -325,6 +328,38 @@ class UserSession(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    oidc: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())  # an OidcSession goes with it
+
+
+class OidcIdentity(Base):
+    __tablename__ = "oidc_identities"
+
+    issuer: Mapped[str] = mapped_column(String(512), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(255), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+
+
+class OidcTransaction(Base):
+    __tablename__ = "oidc_transactions"
+
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    browser_hash: Mapped[str] = mapped_column(String(64))
+    verifier: Mapped[str] = mapped_column(String(128))
+    nonce: Mapped[str] = mapped_column(String(128))
+    link_session_id: Mapped[str | None] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+class OidcSession(Base):
+    __tablename__ = "oidc_sessions"
+
+    session_id: Mapped[str] = mapped_column(ForeignKey("user_sessions.id", ondelete="CASCADE"), primary_key=True)
+    issuer: Mapped[str] = mapped_column(String(512))
+    subject: Mapped[str] = mapped_column(String(255))
+    refresh_token: Mapped[str | None] = mapped_column(Text)
+    refresh_at: Mapped[datetime] = mapped_column(DateTime)
+    refresh_lease_until: Mapped[datetime | None] = mapped_column(DateTime)
+    id_token: Mapped[str | None] = mapped_column(Text)  # encrypted; the hint for the provider's logout
 
 
 class ProjectRole(StrEnum):

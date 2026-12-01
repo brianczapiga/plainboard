@@ -19,6 +19,27 @@
   "auth": {
     "password": "Password",
     "signIn": "Sign in",
+    "signInOidc": "Sign in with your identity provider",
+    "localAdminSignIn": "Local admin sign-in",
+    "linkOidc": "Link identity provider account",
+    "oidcLinked": "Linked to your identity provider account.",
+    "unlinkOidc": "Unlink",
+    "confirmUnlinkOidc": "Unlink your identity provider account? Browsers signed in with it are signed out.",
+    "oidcError": {
+      "cancelled": "Sign-in at the identity provider was cancelled.",
+      "expired": "The sign-in took too long or was started in another browser. Please try again.",
+      "groups": "Your identity provider groups do not permit sign-in to PlainBoard.",
+      "already_linked": "This identity provider account is already linked to another PlainBoard account.",
+      "wrong_account": "Sign in to the PlainBoard account you want to link, then try again.",
+      "not_linked": "This identity provider account is not linked to a PlainBoard account. Sign in with your password and link it under Account first.",
+      "no_account": "This identity provider account has no PlainBoard account. Ask an admin.",
+      "disabled": "This PlainBoard account is switched off.",
+      "retry": "The account changed during sign-in. Please try again.",
+      "no_refresh_token": "The identity provider issued no refresh token, which PlainBoard needs to keep checking your groups. Ask an admin to enable offline access or refresh tokens for PlainBoard.",
+      "unavailable": "The identity provider cannot be reached right now. Please try again later.",
+      "rejected": "The identity provider did not accept the sign-in.",
+      "failed": "Sign-in with the identity provider failed."
+    },
     "username": "User name",
     "usernameHint": "What you sign in with. Letters, digits, dot, dash or underscore.",
     "name": "Name",
@@ -1143,7 +1164,11 @@
     "newPassword": "Set a new password",
     "newPasswordPlaceholder": "New password, at least 8 characters",
     "delete": "Delete",
-    "confirmDelete": "Delete {{name}}? What they wrote stays."
+    "confirmDelete": "Delete {{name}}? What they wrote stays.",
+    "oidcLinked": "Identity provider",
+    "oidcAdmin": "Admin through their identity provider groups: it follows those groups at their next sign-in.",
+    "unlinkOidc": "Unlink identity provider account",
+    "confirmUnlinkOidc": "Unlink {{name}}'s identity provider account? Their browsers signed in with it are signed out."
   },
   "members": {
     "role": "Role",

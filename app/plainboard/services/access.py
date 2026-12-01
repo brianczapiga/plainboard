@@ -33,6 +33,7 @@ from . import personal_tokens as token_service
 from . import sessions as session_service
 from . import users as user_service
 from .errors import NotFound, ServiceError
+from .oidc_policy import masked
 
 
 class Need(StrEnum):
@@ -100,6 +101,7 @@ RULES: tuple[Rule, ...] = (
     Rule("/api/runners/connect", Need.PUBLIC),  # an external runner's socket: its own token
     # --- the installation
     Rule("/api/auth/me", Need.USER),
+    Rule("/api/auth/oidc/link", Need.USER),
     Rule("/api/meta", Need.USER),
     Rule("/api/limits", Need.USER),
     Rule("/api/pause", Need.USER, Need.ADMIN),  # everyone sees that everything is paused; an admin does it
@@ -185,6 +187,7 @@ async def principal(session: AsyncSession, cookie: str | None, authorization: st
     if scheme.lower() != "bearer" or not secret:
         return None
     if found := await token_service.authenticate(session, secret):
+        masked(found[0])  # admin rights from the provider's groups hold in OIDC browser sessions only
         return Principal(user=found[0], token_id=found[1].id, read_only=found[1].read_only)
     if await access_key_service.valid(session, secret):
         return Principal(read_key=True)

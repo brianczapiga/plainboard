@@ -82,6 +82,8 @@ export interface AuthStatus {
   /** No user yet: the first admin is created in the browser. */
   setup_required: boolean;
   setup_password_required: boolean;
+  oidc_mode?: "linked" | "native";
+  local_admin_fallback?: boolean;
   user: User | null;
 }
 

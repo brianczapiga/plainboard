@@ -7,6 +7,7 @@ from fastapi import Depends, Request
 from starlette.requests import HTTPConnection
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..config import get_config
 from ..db import sessionmaker
 from ..orchestration.run_manager import RunManager
 from ..orchestration.runner_client import RunnerClient
@@ -14,6 +15,7 @@ from ..security import SESSION_COOKIE
 from ..services import access
 from ..services.access import Need, Principal
 from ..services.errors import ServiceError
+from ..services.oidc_provider import ProviderUnavailable
 from .guard import origin_ok
 
 
@@ -38,8 +40,20 @@ async def who_is(conn: HTTPConnection) -> Principal | None:
 
 async def authorize(request: Request) -> None:
     """In front of every route: who asks, and whether the route's rule (services/access.py) lets them."""
+    if request.scope["route"].path in ("/api/auth/login", "/api/auth/logout"):
+        # Starting and ending local sessions must work when the provider is unreachable.
+        return
     async with sessionmaker()() as session:
-        who = request.state.principal = await access.principal(session, request.cookies.get(SESSION_COOKIE), request.headers.get("authorization"))
+        try:
+            who = await access.principal(session, request.cookies.get(SESSION_COOKIE), request.headers.get("authorization"))
+        except ProviderUnavailable:
+            config = get_config()
+            password_login = config.oidc_mode == "linked" or bool(config.oidc_local_admin_fallback_users)
+            if request.scope["route"].path != "/api/auth/status" or not password_login:
+                raise
+            # The provider cannot confirm this browser's OIDC session: show the password login instead.
+            who = None
+        request.state.principal = who
         await access.check(session, who, request.method, request.scope["route"].path, request.path_params)
 
 
@@ -49,7 +63,10 @@ async def socket_role(conn: HTTPConnection, project_id: int, need: Need) -> bool
     if not origin_ok(conn.headers):
         return False
     async with sessionmaker()() as session:
-        who = await access.principal(session, conn.cookies.get(SESSION_COOKIE))
+        try:
+            who = await access.principal(session, conn.cookies.get(SESSION_COOKIE))
+        except ProviderUnavailable:
+            return False  # a socket cannot show a 503: it is refused, and the page asks again over HTTP
         if who is None or who.user is None:
             return False
         try:

@@ -1,8 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { oidcError } from "./api/client";
 import { qk, useAuth, useSettings } from "./api/queries";
 import { Spinner } from "./components/ui";
-import { CreateAdmin, Login } from "./features/auth/Login";
+import { CreateAdmin, Login, OidcErrorText } from "./features/auth/Login";
 import { Shell } from "./features/layout/Shell";
 
 const SetupWizard = lazy(() => import("./features/onboarding/SetupWizard").then((m) => ({ default: m.SetupWizard })));
@@ -25,7 +26,7 @@ export default function App() {
     );
   }
   if (auth.data?.setup_required) return <CreateAdmin status={auth.data} />;
-  if (auth.data && !auth.data.user) return <Login />;
+  if (auth.data && !auth.data.user) return <Login oidcMode={auth.data.oidc_mode} localAdminFallback={auth.data.local_admin_fallback} />;
   return <SignedIn admin={!!auth.data?.user?.is_admin} />;
 }
 
@@ -37,5 +38,23 @@ function SignedIn({ admin }: { admin: boolean }) {
         <SetupWizard />
       </Suspense>
     );
-  return <Shell />;
+  return (
+    <>
+      <LinkFailed />
+      <Shell />
+    </>
+  );
+}
+
+/** Linking an identity happens signed in: when it failed, the reason stands above the board until closed. */
+function LinkFailed() {
+  const [open, setOpen] = useState(true);
+  if (!open || !oidcError) return null;
+  return (
+    <div className="fixed inset-x-0 top-0 z-50 flex justify-center p-2">
+      <button type="button" className="rounded-sm bg-bg px-3 py-2 shadow ring-1 ring-line" onClick={() => setOpen(false)}>
+        <OidcErrorText />
+      </button>
+    </div>
+  );
 }

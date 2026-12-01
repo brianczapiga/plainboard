@@ -2,8 +2,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { LogOut } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api } from "../../api/client";
-import { qk, useMe } from "../../api/queries";
+import { api, signOut as endSession } from "../../api/client";
+import { qk, useAuth } from "../../api/queries";
 import { squarePicture } from "../../components/Avatar";
 import { askToNotify } from "../../components/Mentions";
 import { PictureField } from "../../components/PictureField";
@@ -14,7 +14,9 @@ import { clearDrafts } from "../../lib/drafts";
 export function AccountEditor() {
   const { t } = useTranslation();
   const qc = useQueryClient();
-  const me = useMe();
+  const auth = useAuth().data;
+  const me = auth?.user;
+  const passwordEnabled = auth?.oidc_mode !== "native";
   const [name, setName] = useState(me?.name ?? "");
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -59,9 +61,18 @@ export function AccountEditor() {
     }
   };
   const signOut = async () => {
-    await api.post("/auth/logout");
     clearDrafts();
-    window.location.reload(); // nothing of this user stays in memory
+    await endSession();
+  };
+  const unlink = async () => {
+    if (!confirm(t("auth.confirmUnlinkOidc"))) return;
+    setError(null);
+    try {
+      await api.del("/auth/oidc/link");
+      await qc.invalidateQueries({ queryKey: qk.auth });
+    } catch (err) {
+      setError(err);
+    }
   };
 
   return (
@@ -92,7 +103,7 @@ export function AccountEditor() {
         />
         <p className="mt-1 text-fg-3">{t("account.showMentionsHint")}</p>
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
+      {passwordEnabled && <div className="grid gap-3 sm:grid-cols-2">
         <Field label={t("account.currentPassword")}>
           <Input
             type="password"
@@ -109,7 +120,18 @@ export function AccountEditor() {
             onChange={(e) => setNext(e.target.value)}
           />
         </Field>
-      </div>
+      </div>}
+      {auth?.oidc_mode === "linked" && !me.oidc_linked && (
+        <form method="post" action="/api/auth/oidc/link">
+          <Button type="submit" size="sm">{t("auth.linkOidc")}</Button>
+        </form>
+      )}
+      {auth?.oidc_mode === "linked" && me.oidc_linked && (
+        <div className="flex items-center gap-2">
+          <span className="text-fg-3">{t("auth.oidcLinked")}</span>
+          <Button size="sm" onClick={() => void unlink()}>{t("auth.unlinkOidc")}</Button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <Button
           size="sm"

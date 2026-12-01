@@ -48,6 +48,8 @@ class UserOut(ORM):
     avatar_version: int = 0  # 0: no picture; otherwise part of its address (/api/avatars/{id}?v=...)
     show_mentions: bool = True
     created_at: UTCDateTime
+    oidc_linked: bool = False  # an identity of the configured OIDC provider is linked (services/oidc.py)
+    admin_from_oidc: bool = False  # is_admin comes from the provider's groups, not from here
 
 
 class PersonOut(ORM):

@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from fastapi import APIRouter, File, Response, UploadFile
 
+from ..config import get_config
 from ..models import ProjectRole
 from ..schemas import MemberIn, MemberOut, OwnerChangeOut, MentionsOut, MentionsRead, PersonOut, UserCreate, UserOut, UserUpdate
 from ..services import accounts as account_service
 from ..services import mentions as mention_service
-from ..services import ownership
+from ..services import oidc, ownership
 from ..services import permissions
 from ..services import projects as project_service
 from ..services import users as user_service
@@ -18,7 +19,9 @@ router = APIRouter(prefix="/api", tags=["users"])
 
 @router.get("/users", response_model=list[UserOut])
 async def list_users(session: Session) -> list[UserOut]:
-    return [UserOut.model_validate(u) for u in await user_service.list_all(session)]
+    found = await user_service.list_all(session)
+    linked = await oidc.linked_ids(session, get_config(), [u.id for u in found])
+    return [UserOut.model_validate(u).model_copy(update={"oidc_linked": u.id in linked}) for u in found]
 
 
 @router.get("/users/directory", response_model=list[PersonOut])
@@ -64,6 +67,12 @@ async def set_user_avatar(user_id: int, session: Session, file: UploadFile = Fil
 @router.delete("/users/{user_id}/avatar", response_model=UserOut)
 async def remove_user_avatar(user_id: int, session: Session) -> UserOut:
     return UserOut.model_validate(await user_service.set_avatar(session, await user_service.get(session, user_id), None))
+
+
+@router.delete("/users/{user_id}/oidc", status_code=204)
+async def unlink_user(user_id: int, session: Session) -> None:
+    """Forgets a person's link to the identity provider, e.g. to link another identity. Admins only."""
+    await oidc.unlink(session, get_config(), await user_service.get(session, user_id))
 
 
 @router.delete("/users/{user_id}", status_code=204)

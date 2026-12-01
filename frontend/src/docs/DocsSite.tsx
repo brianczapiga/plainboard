@@ -451,7 +451,12 @@ export function DocsSite({ site, initial, initialCustom = null }: { site: SiteVi
               <button
                 type="button"
                 className="doc-link-btn"
-                onClick={() => void fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).finally(() => location.reload())}
+                onClick={() =>
+                  void fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" })
+                    .then((r) => (r.status === 200 ? r.json() : null))
+                    .then((out: { end_session_url?: string } | null) => (out?.end_session_url ? location.assign(out.end_session_url) : location.reload()))
+                    .catch(() => location.reload())
+                }
               >
                 <LogOut className="size-3.5" /> {t("docsSite.signOut")}
               </button>
