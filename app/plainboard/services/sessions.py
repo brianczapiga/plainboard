@@ -73,9 +73,14 @@ async def _refresh(session: AsyncSession, config: Config, oidc: OidcSession, use
         async with httpx.AsyncClient(timeout=5) as client:
             metadata = await provider.discover(client, config)
             result = await provider.tokens(client, config, metadata, {"grant_type": "refresh_token", "refresh_token": token})
-            claims = await provider.verified_claims(client, config, metadata, result.get("id_token", ""))
-        admission = evaluate(config, subject, claims)
-        if claims["sub"] != subject or not admission.admitted:
+            # A refresh may come without an ID token (OIDC Core 12.2). Without group rules the accepted
+            # refresh token is enough; with them the groups must be read again from a new ID token.
+            if result.get("id_token") or config.oidc_login_groups or config.oidc_admin_groups:
+                claims = await provider.verified_claims(client, config, metadata, result.get("id_token", ""))
+            else:
+                claims = None
+        admission = evaluate(config, subject, claims) if claims else None
+        if claims and (claims["sub"] != subject or not admission.admitted):
             raise provider.InvalidCredentials()
     except provider.InvalidCredentials:
         removed = await session.execute(delete(OidcSession).where(*owned).returning(OidcSession.session_id))
@@ -96,7 +101,7 @@ async def _refresh(session: AsyncSession, config: Config, oidc: OidcSession, use
         refresh_at=utcnow() + timedelta(seconds=config.oidc_refresh_interval_seconds), refresh_lease_until=None,
     ).returning(OidcSession.session_id))
     persisted = fresh.scalar_one_or_none() is not None
-    if persisted and (user := await session.get(User, user_id, populate_existing=True)) is not None:
+    if persisted and admission and (user := await session.get(User, user_id, populate_existing=True)) is not None:
         apply_admin(user, admission.admin)
     await session.commit()
     return await session.get(OidcSession, session_id, populate_existing=True) if persisted else None

@@ -157,6 +157,28 @@ def test_without_a_refresh_token_the_session_lasts_without_asking_again(client, 
     assert len(provider.exchanges) == 1  # the code only: no refresh was tried
 
 
+def test_a_refresh_without_an_id_token_keeps_the_session_without_group_rules(client, monkeypatch, oidc_env, provider):
+    from datetime import timedelta
+
+    from plainboard.services import oidc_provider, sessions
+
+    oidc_env("native", REFRESH_INTERVAL_SECONDS="5")
+    provider.issued = {"id_token": "first", "refresh_token": "a-refresh-token"}
+    clock = [sessions.utcnow()]
+    monkeypatch.setattr(sessions, "utcnow", lambda: clock[0])
+    client.cookies.clear()
+    assert _complete(client, _state(client)["state"][0]).headers["location"] == "/"
+    provider.issued = {"refresh_token": "rotated"}  # OIDC Core 12.2: no ID token on refresh
+
+    async def claims(client, config, metadata, token, *, nonce=None):
+        raise oidc_provider.InvalidCredentials()
+
+    monkeypatch.setattr(oidc_provider, "verified_claims", claims)
+    clock[0] += timedelta(seconds=10)
+    assert client.get(ORIGIN + "/api/auth/status").json()["user"]["name"] == "Test user"
+    assert provider.exchanges[-1] == {"grant_type": "refresh_token", "refresh_token": "a-refresh-token"}
+
+
 def test_group_rules_need_a_refresh_token(client, oidc_env, provider):
     oidc_env("native", LOGIN_GROUPS='["/users"]')
     provider.claims["groups"] = ["/users"]
