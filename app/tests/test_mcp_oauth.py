@@ -38,7 +38,8 @@ def oauth(oidc_env, monkeypatch, signer):
     return issue
 
 
-def test_oauth_discovery_and_ticket_permissions(client, project, oauth):
+@pytest.mark.parametrize("scope", ["openid mcp", "openid mcp offline_access"])
+def test_oauth_discovery_and_ticket_permissions(client, project, oauth, scope):
     response = client.get(METADATA)
     assert response.json() == {"resource": RESOURCE, "authorization_servers": [ISSUER], "scopes_supported": ["mcp"]}
     assert "resource_metadata=" in mcp(client, None, "tools/list").headers["WWW-Authenticate"]
@@ -53,7 +54,7 @@ def test_oauth_discovery_and_ticket_permissions(client, project, oauth):
         await session.commit()
 
     db(link)
-    token = oauth()
+    token = oauth(scope=scope)
     assert call(client, token, "list_projects")[0]
     assert not call(client, token, "create_ticket", project="demo-project", title="Blocked")[0]
     assert client.put(path, json={"role": "member"}).status_code == 200
@@ -78,6 +79,7 @@ def test_oauth_discovery_and_ticket_permissions(client, project, oauth):
     {"aud": [RESOURCE, "different-service"]},
     {"iss": "https://wrong.test"},
     {"scope": "openid"},
+    {"scope": "openid offline_access"},
     {"exp": 0},
     {"sub": "unlinked-user"},
 ])
