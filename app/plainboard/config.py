@@ -28,6 +28,8 @@ class Config(BaseSettings):
     oidc_issuer: str = ""
     mcp_oauth_resource: str = ""
     mcp_oauth_simplified: bool = False
+    # How long an approved MCP connection may last, on its own OIDC session (not the browser's).
+    mcp_oauth_max_age_seconds: int = Field(default=2592000, gt=0, le=7776000)
     oidc_client_id: str = ""
     oidc_client_secret: SecretStr = SecretStr("")
     oidc_redirect_uri: str = ""
