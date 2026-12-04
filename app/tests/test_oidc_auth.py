@@ -296,3 +296,17 @@ def test_native_recovery_requires_an_allowlisted_local_admin(client, monkeypatch
     get_config.cache_clear()
     assert client.get("/api/auth/status").json()["user"] is None
     assert client.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PASSWORD}).status_code == 403
+
+
+@pytest.mark.parametrize(("mode", "opt_in", "redirect"), [
+    ("local", "true", False),
+    ("linked", "true", True),
+    ("native", "true", True),
+    ("native", "false", False),
+])
+def test_oidc_auto_redirect_is_opt_in_and_requires_a_provider(client, oidc_env, mode, opt_in, redirect):
+    client.cookies.clear()
+    oidc_env(mode, AUTO_REDIRECT=opt_in)
+    response = client.get("/api/auth/status")
+    assert response.status_code == 200
+    assert response.json().get("oidc_auto_redirect", False) is redirect
