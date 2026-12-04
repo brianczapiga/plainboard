@@ -26,6 +26,7 @@ PREFIX = "/mcp/oauth"
 METADATA_PATH = "/.well-known/oauth-authorization-server" + PREFIX
 CONSENT_PATH = PREFIX + "/consent"
 START_PATH = PREFIX + "/sign-in"
+CONSENT_COOKIE = "__Host-pb_mcp_consent"  # the MCP connection's own session, for the consent page only
 SCOPE = "mcp"
 REDIRECT_HOST = re.compile(r"(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])")
 ACCESS_SECONDS = 600
@@ -72,8 +73,18 @@ async def decide(session: AsyncSession, grant: McpOAuthGrant, decision: str) -> 
             expires_at=utcnow() + timedelta(seconds=CODE_SECONDS),
         )
     result = await session.execute(statement.returning(McpOAuthGrant.id))
+    if result.scalar_one_or_none() is None:
+        await session.rollback()
+        return None
+    # The connection's own session: ended on deny, else it lasts as long as an MCP connection may.
+    connection = UserSession.id == grant.session_id
+    if decision == "deny":
+        await session.execute(delete(UserSession).where(connection))
+    else:
+        await session.execute(update(UserSession).where(connection).values(
+            expires_at=utcnow() + timedelta(seconds=get_config().mcp_oauth_max_age_seconds)))
     await session.commit()
-    return code if result.scalar_one_or_none() is not None else None
+    return code
 
 
 async def grant_user(session: AsyncSession, grant: McpOAuthGrant, config: Config) -> User | None:

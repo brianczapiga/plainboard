@@ -16,7 +16,7 @@ from mcp.server.auth.settings import ClientRegistrationOptions, RevocationOption
 from pydantic import AnyHttpUrl
 
 from ..config import get_config
-from ..security import SESSION_COOKIE, read_session_cookie
+from ..security import read_session_cookie
 from ..services import mcp_oauth, personal_tokens
 from .auth import _oidc_start
 from .deps import Session
@@ -147,7 +147,7 @@ async def start(request: Request, session: Session):
 async def consent(request: Request, session: Session):
     config = get_config()
     request_id = request.query_params.get("request", "")
-    cookie = read_session_cookie(request.cookies.get(SESSION_COOKIE))
+    cookie = read_session_cookie(request.cookies.get(mcp_oauth.CONSENT_COOKIE))
     if not cookie or not await _enabled(session):
         return _expired()
     user_id, version, session_id = cookie
@@ -193,8 +193,10 @@ async def consent(request: Request, session: Session):
     if code is None:
         return _expired()
     fields = {"error": "access_denied"} if decision == "deny" else {"code": code}
-    return RedirectResponse(construct_redirect_uri(redirect_uri, state=grant.authorization["state"], **fields),
-                            status_code=303, headers=PRIVATE)
+    reply = RedirectResponse(construct_redirect_uri(redirect_uri, state=grant.authorization["state"], **fields),
+                             status_code=303, headers=PRIVATE)
+    reply.delete_cookie(mcp_oauth.CONSENT_COOKIE, path="/", secure=True, httponly=True)
+    return reply
 
 
 @router.post(mcp_oauth.PREFIX + "/{operation}")

@@ -226,3 +226,41 @@ def test_registration_is_rate_limited_and_unused_clients_are_bounded(client, con
         return set(await session.scalars(select(McpOAuthClient.id)))
 
     assert db(ids) == {used, *newest[1:]}
+
+
+def test_connection_has_its_own_long_session_and_leaves_the_browser_alone(client, configure):
+    from plainboard.security import SESSION_COOKIE
+
+    configure()
+    client.cookies.clear()
+    client_id = register(client)
+    location = start(client, client_id)
+    assert SESSION_COOKIE not in client.cookies  # the browser was not signed in by the MCP sign-in
+    assert client.get(ORIGIN + "/api/auth/me").status_code == 401
+    tokens = approve(client, location, client_id, "full")
+
+    async def connection_days(session):
+        from sqlalchemy import select
+
+        from plainboard.models import McpOAuthGrant, UserSession, utcnow
+
+        grant = await session.scalar(select(McpOAuthGrant).where(McpOAuthGrant.client_id == client_id))
+        row = await session.get(UserSession, grant.session_id)
+        return (row.expires_at - utcnow()).days, (grant.expires_at - utcnow()).days
+
+    session_days, grant_days = db(connection_days)
+    assert session_days >= 29 and grant_days >= 29
+    assert mcp(client, tokens["access_token"], "tools/list").status_code == 200
+
+    denied_location = start(client, client_id)
+
+    async def sessions(session):
+        from sqlalchemy import func, select
+
+        from plainboard.models import UserSession
+
+        return await session.scalar(select(func.count()).select_from(UserSession))
+
+    before = db(sessions)
+    client.post(ORIGIN + denied_location, data={"decision": "deny"}, follow_redirects=False)
+    assert db(sessions) == before - 1
