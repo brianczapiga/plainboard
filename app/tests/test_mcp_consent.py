@@ -51,21 +51,30 @@ def start(client, client_id, *, offline=False):
     provider_query = query(sign_in)
     assert ("offline_access" in provider_query["scope"].split()) == offline
     signed_in = _complete(client, provider_query["state"])
-    assert signed_in.headers["location"].startswith("/mcp/oauth/consent?")
-    return signed_in.headers["location"]
+    assert signed_in.headers["location"].startswith("/?mcp_consent=")  # the app's consent page, translated
+    return query(signed_in)["mcp_consent"]
+
+
+CONSENT = ORIGIN + "/api/auth/mcp/consent"
+
+
+def shown(client, request):
+    return client.get(CONSENT, params={"request": request})
+
+
+def answer(client, request, decision, permission=None, **kwargs):
+    return client.post(CONSENT, json={"request": request, "decision": decision, "permission": permission}, **kwargs)
 
 
 def exchange(client, client_id, **fields):
     return client.post(ROOT + "/token", data={"client_id": client_id, "resource": RESOURCE} | fields)
 
 
-def approve(client, location, client_id, decision):
-    form = {"decision": "approve"}
-    if decision:
-        form["permission"] = decision
-    response = client.post(ORIGIN + location, data=form, follow_redirects=False)
-    assert response.status_code == 303, response.text
-    callback = query(response)
+def approve(client, request, client_id, decision):
+    response = answer(client, request, "approve", decision)
+    assert response.status_code == 200, response.text
+    callback = parse_qs(urlsplit(response.json()["redirect"]).query)
+    callback = {key: values[0] for key, values in callback.items()}
     assert callback["state"] == "client-state"
     fields = dict(grant_type="authorization_code", redirect_uri=REDIRECT, code=callback["code"])
     assert exchange(client, client_id, **fields, code_verifier="w" * 64).status_code == 400
@@ -85,9 +94,9 @@ def test_permission_choice_survives_refresh(client, project, configure, offline,
     assert "none" in metadata["token_endpoint_auth_methods_supported"]
     client_id = register(client)
     location = start(client, client_id, offline=offline)
-    consent = client.get(ORIGIN + location)
-    assert "form-action 'self' http://127.0.0.1:43127" in consent.headers["Content-Security-Policy"]
-    assert "Read only" in consent.text and "Use my PlainBoard permissions" in consent.text
+    consent = shown(client, location)
+    assert consent.json() == {"client": "Test client", "destination": "127.0.0.1:43127", "user": consent.json()["user"], "simplified": False}
+    assert consent.headers["cache-control"] == "no-store"
     readonly = approve(client, location, client_id, "read")
     full = approve(client, start(client, client_id, offline=offline), client_id, "full")
     assert call(client, readonly["access_token"], "list_projects")[0]
@@ -125,10 +134,8 @@ def test_simplified_consent_skips_permission_picker(client, project, configure):
     client.cookies.clear()
     client_id = register(client)
     location = start(client, client_id)
-    consent = client.get(ORIGIN + location)
-    assert "Read only" not in consent.text
-    assert "current PlainBoard permissions" in consent.text
-    tokens = approve(client, location, client_id, None)
+    assert shown(client, location).json()["simplified"] is True
+    tokens = approve(client, location, client_id, "read")  # simplified: the user's permissions, whatever is sent
     assert call(client, tokens["access_token"], "create_ticket", project="demo-project", title="Allowed")[0]
 
 
@@ -139,16 +146,18 @@ def test_consent_requires_the_browser_session_and_can_be_denied(client, configur
     location = start(client, client_id)
     cookies = list(client.cookies.jar)
     client.cookies.clear()
-    response = client.post(ORIGIN + location, data={"decision": "approve", "permission": "full"}, follow_redirects=False)
-    assert response.status_code == 400
+    response = answer(client, location, "approve", "full")
+    assert response.status_code == 400 and response.json()["detail"] == "mcp_expired"
+    assert shown(client, location).status_code == 400
     for cookie in cookies:
         client.cookies.jar.set_cookie(cookie)
-    assert client.post(ORIGIN + location, data={"decision": "approve"}, follow_redirects=False).status_code == 400
-    assert client.post(ORIGIN + location, headers={"Origin": "https://other.test"},
-                       data={"decision": "approve", "permission": "full"}, follow_redirects=False).status_code == 403
-    denied = client.post(ORIGIN + location, data={"decision": "deny"}, follow_redirects=False)
-    assert query(denied) == {"error": "access_denied", "state": "client-state"}
-    assert client.get(ORIGIN + location).status_code == 400
+    assert answer(client, location, "approve").status_code == 422
+    assert answer(client, location, "approve", "full", headers={"Origin": "https://other.test"}).status_code == 403
+    denied = answer(client, location, "deny")
+    assert denied.status_code == 200
+    callback = parse_qs(urlsplit(denied.json()["redirect"]).query)
+    assert {key: values[0] for key, values in callback.items()} == {"error": "access_denied", "state": "client-state"}
+    assert shown(client, location).status_code == 400
 
 
 def test_grant_is_bound_to_client_and_resource_and_follows_current_permissions(client, project, configure):
@@ -195,13 +204,13 @@ def test_registration_rejects_unsafe_callbacks(client, configure, redirect):
     assert response.json()["error"] == "invalid_redirect_uri"
 
 
-def test_consent_page_keeps_its_origin_for_its_own_form(client, configure):
-    # Under no-referrer a browser posts the form with Origin: null, which the Guard refuses.
+def test_broken_mcp_sign_in_goes_to_the_translated_app_page(client, configure):
     configure()
     client.cookies.clear()
-    consent = client.get(ORIGIN + start(client, register(client)))
-    assert consent.status_code == 200
-    assert consent.headers["referrer-policy"] == "same-origin"
+    bad = client.get(ROOT + "/authorize", params={"client_id": "nobody", "response_type": "code"}, follow_redirects=False)
+    assert bad.status_code == 303 and query(bad) == {"oidc_error": "mcp_invalid"}
+    gone = client.get(ROOT + "/sign-in", params={"request": "x" * 43}, follow_redirects=False)
+    assert gone.status_code == 303 and query(gone) == {"oidc_error": "mcp_expired"}
 
 
 def test_registration_is_rate_limited_and_unused_clients_are_bounded(client, configure, monkeypatch):
@@ -262,5 +271,5 @@ def test_connection_has_its_own_long_session_and_leaves_the_browser_alone(client
         return await session.scalar(select(func.count()).select_from(UserSession))
 
     before = db(sessions)
-    client.post(ORIGIN + denied_location, data={"decision": "deny"}, follow_redirects=False)
+    answer(client, denied_location, "deny")
     assert db(sessions) == before - 1

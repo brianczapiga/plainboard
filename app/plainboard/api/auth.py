@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import secrets
 from typing import Literal
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, File, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -176,11 +176,11 @@ async def oidc_callback(
                                                       max_age=mcp_oauth.REQUEST_SECONDS)
             identity = read_session_cookie(cookie)
             if identity and await mcp_oauth.bind(session, mcp_request, *identity):
-                redirect.headers["Location"] = mcp_oauth.CONSENT_PATH + "?" + urlencode({"request": mcp_request})
+                redirect.headers["Location"] = mcp_oauth.CONSENT_PAGE + quote(mcp_request)
                 redirect.set_cookie(mcp_oauth.CONSENT_COOKIE, cookie, max_age=mcp_oauth.REQUEST_SECONDS, secure=True,
                                     httponly=True, samesite="lax", path="/")
             else:
-                redirect = _signed_in_elsewhere("expired")
+                redirect = _signed_in_elsewhere("mcp_expired")
         elif not linking:
             cookie = await session_service.start_oidc(session, user, config, subject, token, id_token)
             redirect.set_cookie(SESSION_COOKIE, cookie, max_age=config.oidc_session_max_age_seconds,

@@ -1,10 +1,10 @@
 """Browser consent and MCP OAuth protocol endpoints."""
 
-from html import escape
-from urllib.parse import urlencode, urlsplit
+from typing import Literal
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi import APIRouter, Query, Request, Response
+from fastapi.responses import JSONResponse, RedirectResponse
 from mcp.server.auth.handlers.authorize import AuthorizationHandler
 from mcp.server.auth.handlers.metadata import MetadataHandler
 from mcp.server.auth.handlers.register import RegistrationHandler
@@ -13,12 +13,13 @@ from mcp.server.auth.middleware.client_auth import AuthenticationError, ClientAu
 from mcp.server.auth.provider import construct_redirect_uri
 from mcp.server.auth.routes import build_metadata
 from mcp.server.auth.settings import ClientRegistrationOptions, RevocationOptions
-from pydantic import AnyHttpUrl
+from pydantic import AnyHttpUrl, BaseModel, Field
 
 from ..config import get_config
 from ..security import read_session_cookie
 from ..services import mcp_oauth, personal_tokens
-from .auth import _oidc_start
+from ..services.errors import ServiceError
+from .auth import _oidc_start, _signed_in_elsewhere
 from .deps import Session
 
 router = APIRouter(include_in_schema=False)
@@ -32,9 +33,6 @@ handlers = {
 }
 registrations = personal_tokens.RateLimit(rate=30, window=60)  # anyone may register: bounded for all together
 PRIVATE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
-# A page's own form posts carry Origin: null under no-referrer, which the Guard refuses as another site's.
-PAGE_HEADERS = PRIVATE | {"Referrer-Policy": "same-origin"}
-PAGE_POLICY = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
 
 
 async def _enabled(session: Session) -> bool:
@@ -87,7 +85,7 @@ async def _protocol(operation: str, request: Request, session: Session):
     if operation == "authorize":
         names = [name for name, _ in request.query_params.multi_items()]
         if len(names) != len(set(names)) or request.query_params.get("code_challenge_method") != "S256":
-            return _page("<h1>MCP authorization could not start</h1><p>Restart sign-in from your client.</p>", 400)
+            return _failed("mcp_invalid")
     try:
         reply = await handlers[operation](request)
     except mcp_oauth.ProviderUnavailable:
@@ -99,104 +97,99 @@ async def _protocol(operation: str, request: Request, session: Session):
 PKCE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
 
 
+def _failed(key: str) -> RedirectResponse:
+    """A browser step of MCP sign-in that cannot go on: the app says why, in the user's language (auth.oidcError)."""
+    return _signed_in_elsewhere(key)
+
+
 @router.get(mcp_oauth.PREFIX + "/authorize")
 async def authorize(request: Request, session: Session):
     reply = await _protocol("authorize", request, session)
-    if reply.status_code == 400 and not isinstance(reply, HTMLResponse):
-        return _page("<h1>MCP authorization could not start</h1><p>Restart sign-in from your client.</p>", 400)
+    if reply.status_code == 400:
+        return _failed("mcp_invalid")
     return reply
-
-
-def _page(content: str, status: int = 200, *, callback_origin: str = "") -> HTMLResponse:
-    # Some browsers check form-action against the callback reached by the form's redirect too.
-    policy = f"{PAGE_POLICY}; form-action 'self' {callback_origin}".rstrip()
-    return HTMLResponse(f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MCP access · PlainBoard</title>
-<style>
-:root {{color-scheme: light dark}}
-body {{font: 1rem/1.5 system-ui, sans-serif; padding: 1.25rem; margin: 0}}
-main {{max-width: 31rem; margin: 8vh auto; border-top: 2px solid; padding-top: 1rem}}
-h1 {{font-size: 1.25rem; margin: 0}}
-fieldset {{border: 0; padding: 0; margin: 1.5rem 0}}
-legend {{font-weight: 600; padding: 0}}
-label {{display: block; padding: .65rem 0; border-bottom: 1px solid GrayText}}
-small {{display: block; margin-left: 1.75rem}}
-button {{min-height: 44px; padding: .4rem .85rem; margin-right: .5rem; font: inherit; cursor: pointer}}
-</style></head><body><main>{content}</main></body></html>""", status_code=status, headers=PAGE_HEADERS | {"Content-Security-Policy": policy})
-
-
-def _expired() -> HTMLResponse:
-    return _page("<h1>This MCP sign-in has expired</h1><p>Start a new sign-in from your client.</p>", 400)
 
 
 @router.get(mcp_oauth.START_PATH)
 async def start(request: Request, session: Session):
     request_id = request.query_params.get("request", "")
     if not await _enabled(session):
-        return _expired()
+        return _failed("mcp_expired")
     grant = await mcp_oauth.pending(session, request_id, get_config())
     if grant is None or grant.session_id is not None:
-        return _expired()
+        return _failed("mcp_expired")
     result = await _oidc_start(session, request, mcp_request=request_id)
     result.headers.update(PRIVATE)
     return result
 
 
-@router.api_route(mcp_oauth.CONSENT_PATH, methods=["GET", "POST"])
-async def consent(request: Request, session: Session):
+class ConsentOut(BaseModel):
+    client: str  # empty: the client gave no name
+    destination: str  # host[:port] the browser returns to
+    user: str
+    simplified: bool  # no choice of permissions: the user's own
+
+
+class ConsentIn(BaseModel):
+    request: str = Field(max_length=64)
+    decision: Literal["approve", "deny"]
+    permission: Literal["read", "full"] | None = None
+
+
+class ConsentDone(BaseModel):
+    redirect: str  # the client's callback, with a code or access_denied
+
+
+async def _consenting(request: Request, session: Session, request_id: str):
+    """The pending authorization this browser signed in for, its user and client; None: expired."""
     config = get_config()
-    request_id = request.query_params.get("request", "")
     cookie = read_session_cookie(request.cookies.get(mcp_oauth.CONSENT_COOKIE))
     if not cookie or not await _enabled(session):
-        return _expired()
+        return None
     user_id, version, session_id = cookie
     grant = await mcp_oauth.pending(session, request_id, config)
     if grant is None or (grant.user_id, grant.session_version, grant.session_id) != (user_id, version, session_id):
-        return _expired()
+        return None
     user = await mcp_oauth.grant_user(session, grant, config)
     client = await provider.get_client(grant.client_id)
     if user is None or client is None:
-        return _expired()
+        return None
+    return grant, user, client
 
-    redirect_uri = grant.authorization["redirect_uri"]
-    action = mcp_oauth.CONSENT_PATH + "?" + urlencode({"request": request_id})
-    if request.method == "GET":
-        name = escape(client.client_name or "This MCP client")
-        callback = urlsplit(redirect_uri)
-        destination = escape(callback.netloc)
-        callback_origin = f"{callback.scheme}://{callback.netloc}"
-        if config.mcp_oauth_simplified:
-            permissions = "<p>The client will use your current PlainBoard permissions.</p>"
-        else:
-            permissions = """<fieldset><legend>Permissions</legend>
-<label><input type="radio" name="permission" value="read" checked> Read only
-<small>View the projects and content you can access.</small></label>
-<label><input type="radio" name="permission" value="full"> Use my PlainBoard permissions
-<small>View and make changes wherever your role allows it.</small></label></fieldset>"""
-        return _page(f"""<h1>Allow MCP access?</h1>
-<p><strong>{name}</strong> ({destination}) is requesting access as <strong>{escape(user.name)}</strong>.</p>
-<form method="post" action="{escape(action)}">{permissions}
-<button name="decision" value="approve">Allow access</button>
-<button name="decision" value="deny">Cancel</button></form>""", callback_origin=callback_origin)
 
-    async with request.form() as form:
-        decision = form.get("decision")
-        if decision == "approve":
-            permission = form.get("permission")
-            decision = "full" if config.mcp_oauth_simplified else permission
-        elif decision != "deny":
-            decision = None
-    if decision not in ("read", "full", "deny"):
-        return _page(f'<h1>Choose MCP permissions</h1><p><a href="{escape(action)}">Return to consent</a></p>', 400)
+# The consent page is the app's (/?mcp_consent=<request>), translated like every page; these are its data.
+@router.get(mcp_oauth.CONSENT_API, response_model=ConsentOut)
+async def consent(request: Request, session: Session, response: Response, request_id: str = Query("", alias="request", max_length=64)):
+    found = await _consenting(request, session, request_id)
+    if found is None:
+        raise ServiceError("mcp_expired", 400)
+    response.headers.update(PRIVATE)
+    grant, user, client = found
+    return ConsentOut(client=client.client_name or "", destination=urlsplit(grant.authorization["redirect_uri"]).netloc,
+                      user=user.name, simplified=get_config().mcp_oauth_simplified)
+
+
+@router.post(mcp_oauth.CONSENT_API, response_model=ConsentDone)
+async def decide(body: ConsentIn, request: Request, session: Session, response: Response):
+    found = await _consenting(request, session, body.request)
+    if found is None:
+        raise ServiceError("mcp_expired", 400)
+    grant = found[0]
+    if body.decision == "deny":
+        decision = "deny"
+    elif get_config().mcp_oauth_simplified:
+        decision = "full"
+    elif body.permission is None:
+        raise ServiceError("Choose the permissions.", 422)
+    else:
+        decision = body.permission
     code = await mcp_oauth.decide(session, grant, decision)
     if code is None:
-        return _expired()
+        raise ServiceError("mcp_expired", 400)
     fields = {"error": "access_denied"} if decision == "deny" else {"code": code}
-    reply = RedirectResponse(construct_redirect_uri(redirect_uri, state=grant.authorization["state"], **fields),
-                             status_code=303, headers=PRIVATE)
-    reply.delete_cookie(mcp_oauth.CONSENT_COOKIE, path="/", secure=True, httponly=True)
-    return reply
+    response.headers.update(PRIVATE)
+    response.delete_cookie(mcp_oauth.CONSENT_COOKIE, path="/", secure=True, httponly=True)
+    return ConsentDone(redirect=construct_redirect_uri(grant.authorization["redirect_uri"], state=grant.authorization["state"], **fields))
 
 
 @router.post(mcp_oauth.PREFIX + "/{operation}")
