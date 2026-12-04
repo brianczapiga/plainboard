@@ -55,7 +55,7 @@ export function McpAccessEditor({ enabled, admin, onToggle }: { enabled: boolean
 
   return (
     <div className="space-y-6">
-      <p className="text-fg-3">{t("mcp.intro")}</p>
+      <p className="text-fg-3">{t(oauthUrl ? "mcp.oauthIntro" : "mcp.intro")}</p>
       {admin && (
         <div className="space-y-1">
           <Toggle checked={enabled} onChange={(on) => change(() => onToggle(on))} label={t("mcp.enabled")} />
@@ -75,6 +75,7 @@ export function McpAccessEditor({ enabled, admin, onToggle }: { enabled: boolean
           )}
           <section className="space-y-2">
             <h3 className="caps rule-b pb-1.5">{t("mcp.tokens")}</h3>
+            {oauthUrl && <p className="text-fg-3">{t("mcp.tokenAlternative")}</p>}
             {(tokens.data?.length ?? 0) > 0 && (
               <ul className="divide-y divide-line rounded-sm ring-1 ring-line">
                 {tokens.data!.map((token) => (
@@ -117,7 +118,7 @@ export function McpAccessEditor({ enabled, admin, onToggle }: { enabled: boolean
             <ErrorText error={error} />
           </section>
           <section className="space-y-3">
-            <h3 className="caps rule-b pb-1.5">{t("mcp.clients")}</h3>
+            <h3 className="caps rule-b pb-1.5">{t(oauthUrl ? "mcp.tokenClients" : "mcp.clients")}</h3>
             {snippets.map(([name, text]) => (
               <Field key={name} label={name}>
                 <Textarea readOnly value={text} rows={text.split("\n").length} onFocus={(e) => e.target.select()} className="font-mono" />

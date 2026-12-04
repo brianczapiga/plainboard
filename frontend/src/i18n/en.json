@@ -1123,6 +1123,9 @@
   "mcp": {
     "title": "MCP / API access",
     "oauthTitle": "Connect with OAuth",
+    "oauthIntro": "Connect an MCP client using your identity provider or create a personal token.",
+    "tokenAlternative": "Use a personal token for scripts and clients that need a fixed credential. Copy it when you create it.",
+    "tokenClients": "Set up a client with a personal token",
     "oauthHint": "Add this URL to an OAuth-capable MCP client and sign in with your identity provider. Your identity must already be linked to PlainBoard.",
     "serverUrl": "MCP server URL",
     "description": "Use PlainBoard from your own AI client: Claude Desktop, Claude Code, Cursor and others.",

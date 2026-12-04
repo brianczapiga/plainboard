@@ -623,15 +623,66 @@ section.
 
 ### MCP sign-in with OAuth
 
-With browser OIDC configured, set `PLAINBOARD_MCP_OAUTH_RESOURCE` to the public HTTPS
-MCP URL (for example, `https://board.example.com/mcp`). PlainBoard advertises its OIDC
-issuer to MCP clients. Configure an OAuth client at that issuer with Authorization Code
-and PKCE and register the client's callback URL. Configure the issuer to send signed
-JWT access tokens with the MCP URL as the sole audience and the `mcp` scope.
-The user must first connect their identity through browser OIDC. MCP uses their current
-PlainBoard project roles and evaluates OIDC admission and admin rules against the access
-token. If those rules use groups, include the group claim in access tokens.
-Personal tokens remain available for integrations that send a Bearer header.
+[Set up browser OIDC](#openid-connect-browser-sign-in) and sign in once so PlainBoard
+knows your identity. Then set `PLAINBOARD_MCP_OAUTH_RESOURCE` to its public HTTPS MCP URL,
+such as `https://board.example.com/mcp`. The **MCP / API access** page shows the URL.
+Personal tokens remain available for scripts and clients that use a fixed credential.
+
+Register a public native client at the same issuer for each MCP application. Enable
+Authorization Code with S256 PKCE and register the application's loopback callback.
+Configure the issuer to include these claims in signed JWT **access tokens**:
+
+- The browser identity's stable `sub`. In Keycloak, include the `basic` scope or its subject mapper.
+- The MCP URL as the sole `aud`. In Keycloak, use an audience mapper on the `mcp` client scope
+  and omit audience mappers for other services.
+- The `mcp` scope. Allow `offline_access` as an optional scope if the client needs offline refresh.
+  PlainBoard accepts access tokens with or without it.
+- The configured group claim, if groups control admission or administrator access.
+
+**Codex** supports a pre-registered OAuth client. Choose a fixed port and allow
+`http://127.0.0.1:43127/callback` and its callback suffix
+`http://127.0.0.1:43127/callback/*` on the client.
+
+```toml
+[mcp_servers.plainboard]
+url = "https://board.example.com/mcp"
+scopes = ["openid", "mcp", "offline_access"]
+
+[mcp_servers.plainboard.oauth]
+client_id = "plainboard-mcp-codex"
+callback_port = 43127
+```
+
+Run `codex mcp login plainboard`. Remove `offline_access` from the scopes if you want
+a regular refresh token. Codex discovers the resource URL from PlainBoard.
+
+**Claude Code** uses `http://localhost:43128/callback` with the example port:
+
+```sh
+claude mcp add --transport http --client-id plainboard-mcp-claude --callback-port 43128 plainboard https://board.example.com/mcp
+claude mcp login plainboard
+```
+
+**Claude Desktop** can use a local `mcp-remote` adapter for a private PlainBoard instance.
+Register a public client with `http://localhost:43129/oauth/callback` and add an MCP
+server entry to `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "plainboard": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://board.example.com/mcp", "43129",
+        "--host", "localhost", "--callback-path", "/oauth/callback",
+        "--static-oauth-client-info", "{\"client_id\":\"plainboard-mcp-desktop\"}",
+        "--static-oauth-client-metadata", "{\"scope\":\"openid mcp offline_access\"}"]
+    }
+  }
+}
+```
+
+Claude Desktop's account-level remote connector uses Anthropic's network. Use the local
+adapter when PlainBoard is reachable only from your own network.
 
 ## How work flows
 
