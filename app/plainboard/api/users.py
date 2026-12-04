@@ -11,7 +11,7 @@ from ..services import oidc, ownership
 from ..services import permissions
 from ..services import projects as project_service
 from ..services import users as user_service
-from ..services.errors import NotFound
+from ..services.errors import NotFound, ServiceError
 from .deps import Runs, Session, Who
 
 router = APIRouter(prefix="/api", tags=["users"])
@@ -72,7 +72,10 @@ async def remove_user_avatar(user_id: int, session: Session) -> UserOut:
 @router.delete("/users/{user_id}/oidc", status_code=204)
 async def unlink_user(user_id: int, session: Session) -> None:
     """Forgets a person's link to the identity provider, e.g. to link another identity. Admins only."""
-    await oidc.unlink(session, get_config(), await user_service.get(session, user_id))
+    config = get_config()
+    if config.oidc_mode != "linked":
+        raise ServiceError("Unlinking is possible in linked mode only.", 403)
+    await oidc.unlink(session, config, await user_service.get(session, user_id))
 
 
 @router.delete("/users/{user_id}", status_code=204)
