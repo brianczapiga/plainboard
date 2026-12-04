@@ -640,7 +640,8 @@ Each approved MCP connection has an OIDC session of its own, apart from the brow
 out in the browser does not end it, and the MCP sign-in does not change who the browser is signed
 in as. It lasts `PLAINBOARD_MCP_OAUTH_MAX_AGE_SECONDS` (default 30 days, at most 90), while
 PlainBoard keeps checking the account and groups with the provider every
-`PLAINBOARD_OIDC_REFRESH_INTERVAL_SECONDS`. **Sign out everywhere**, or an account that is switched
+`PLAINBOARD_OIDC_REFRESH_INTERVAL_SECONDS` when the provider issues a refresh token. Group rules
+require a provider refresh token. **Sign out everywhere**, or an account that is switched
 off or no longer admitted, ends it. For connections that outlast the provider's SSO session, set
 `PLAINBOARD_OIDC_OFFLINE_ACCESS=true` and allow that scope on the **browser** OIDC client; the
 provider's offline session limit (in Keycloak, *Offline Session Max*) must be at least as long. Personal tokens remain available for scripts

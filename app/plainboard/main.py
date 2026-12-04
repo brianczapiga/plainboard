@@ -30,6 +30,7 @@ from .orchestration.limit_pause import LimitPauseWatcher
 from .orchestration.standstill import StandstillWatcher
 from .models import utcnow
 from .security import init_security
+from .services import mcp_oauth
 from .services import preview as preview_service
 from .services import version as version_service
 from .services.errors import ServiceError
@@ -159,7 +160,7 @@ def _mount_spa(app: FastAPI, static_dir: Path) -> None:
         app.mount("/assets", StaticFiles(directory=static_dir / "assets"), name="assets")
 
     @app.get("/{path:path}", include_in_schema=False)
-    async def spa(path: str) -> FileResponse:
+    async def spa(path: str, request: Request) -> FileResponse:
         if path.startswith("api/"):
             raise ServiceError("Not found", 404)
         # Revalidate: an installed app must pick up a new build, and must notice when the server is gone.
@@ -167,6 +168,12 @@ def _mount_spa(app: FastAPI, static_dir: Path) -> None:
         candidate = (static_dir / path).resolve()
         if path and candidate.is_file() and static_dir.resolve() in candidate.parents:
             return FileResponse(candidate, headers=headers)
+        if mcp_oauth.CONSENT_QUERY in request.query_params:
+            headers.update({
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": "frame-ancestors 'none'",
+                "Referrer-Policy": "no-referrer",
+            })
         return FileResponse(index, headers=headers)
 
 
