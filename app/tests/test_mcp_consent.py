@@ -193,3 +193,36 @@ def test_registration_rejects_unsafe_callbacks(client, configure, redirect):
     })
     assert response.status_code == 400
     assert response.json()["error"] == "invalid_redirect_uri"
+
+
+def test_consent_page_keeps_its_origin_for_its_own_form(client, configure):
+    # Under no-referrer a browser posts the form with Origin: null, which the Guard refuses.
+    configure()
+    client.cookies.clear()
+    consent = client.get(ORIGIN + start(client, register(client)))
+    assert consent.status_code == 200
+    assert consent.headers["referrer-policy"] == "same-origin"
+
+
+def test_registration_is_rate_limited_and_unused_clients_are_bounded(client, configure, monkeypatch):
+    from plainboard.api import mcp_consent
+    from plainboard.services import mcp_oauth, personal_tokens
+
+    configure()
+    client.cookies.clear()
+    monkeypatch.setattr(mcp_consent, "registrations", personal_tokens.RateLimit(rate=4, window=60))
+    monkeypatch.setattr(mcp_oauth, "UNUSED_CLIENTS", 2)
+    used = register(client)
+    start(client, used)  # a pending authorization: this client is kept
+    newest = [register(client) for _ in range(3)]
+    assert client.post(ROOT + "/register", json={"client_name": "x", "redirect_uris": [REDIRECT],
+                                                 "token_endpoint_auth_method": "none"}).status_code == 429
+
+    async def ids(session):
+        from sqlalchemy import select
+
+        from plainboard.models import McpOAuthClient
+
+        return set(await session.scalars(select(McpOAuthClient.id)))
+
+    assert db(ids) == {used, *newest[1:]}
