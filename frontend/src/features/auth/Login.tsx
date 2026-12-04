@@ -24,6 +24,16 @@ export function AuthPage({ title, intro, children }: { title: string; intro?: Re
   );
 }
 
+export function BrowserLinkError({ code }: { code: string }) {
+  const { t } = useTranslation();
+  return (
+    <AuthPage title={t("auth.browserLinkTitle")}>
+      <p className="text-fg-2">{t(`auth.browserLinkErrors.${code}`, { defaultValue: t("auth.browserLinkErrors.unavailable") })}</p>
+      <a className="underline underline-offset-4" href="/">{t("auth.backToPlainBoard")}</a>
+    </AuthPage>
+  );
+}
+
 export function Login({ oidcMode, localAdminFallback, autoRedirect }: {
   oidcMode?: AuthStatus["oidc_mode"];
   localAdminFallback?: boolean;
