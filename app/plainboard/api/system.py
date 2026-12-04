@@ -61,6 +61,7 @@ async def meta(runner: Runner, session: Session) -> dict[str, Any]:
         # Providers that are an endpoint, set up or not: what an account can be added for.
         "endpoints": [p.model_dump() for p in every if p.endpoint is not None],
         "runner_ok": runner_ok,
+        "mcp_oauth_resource": get_config().mcp_oauth_resource,
         "statuses": [s.value for s in TaskStatus],
         "pinned_note_budget_chars": PINNED_BUDGET_CHARS,
         # Semantic search can exist here (PostgreSQL with pgvector): the project settings show its switch.
