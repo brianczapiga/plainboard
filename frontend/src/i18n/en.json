@@ -1084,6 +1084,7 @@
   },
   "shell": {
     "runningNow": "Running now",
+    "runnerDisconnected": "Not connected",
     "nobodyWorking": "Nobody is working",
     "idleMore_one": "+{{count}} idle",
     "idleMore_other": "+{{count}} idle",

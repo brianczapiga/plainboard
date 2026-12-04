@@ -547,6 +547,7 @@ export interface Meta {
   /** All providers that are an endpoint, set up or not. */
   endpoints: ProviderInfo[];
   runner_ok: boolean;
+  runnerless: boolean;
   statuses: TaskStatus[];
   pinned_note_budget_chars: number;
   /** Semantic search can exist here: PostgreSQL with pgvector. */

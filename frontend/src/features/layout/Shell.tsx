@@ -258,7 +258,8 @@ function StatusHints({
   const meta = useMeta();
   const accounts = useAccounts();
   const admin = !!useMe()?.is_admin;
-  const runnerDown = meta.data && !meta.data.runner_ok;
+  if (!meta.data || meta.data.runnerless) return null;
+  const runnerDown = !meta.data.runner_ok;
   const noCredentials =
     !runnerDown && accounts.data && !accounts.data.some((a) => a.enabled);
   if (!runnerDown && !noCredentials) return null;

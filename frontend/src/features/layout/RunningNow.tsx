@@ -1,8 +1,10 @@
+import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useAgents, useRuns, useTasks } from "../../api/queries";
-import type { Run } from "../../api/types";
+import { api } from "../../api/client";
+import { useAgents, useMeta, useRuns, useTasks } from "../../api/queries";
+import type { ProjectRunner, Run } from "../../api/types";
 import { AgentDot } from "../../components/ui";
 import { useSince } from "../../lib/time";
 import { useShell } from "./shell-context";
@@ -15,6 +17,16 @@ export function useRunningRuns(projectId: number): Map<number, Run> {
 
 function useRows() {
   const { project, agents: team } = useShell();
+  const meta = useMeta().data;
+  const external = useQuery({
+    queryKey: ["project-runner", project.id],
+    queryFn: () => api.get<ProjectRunner>(`/projects/${project.id}/runner`),
+    enabled: project.runner_id != null,
+    refetchInterval: 30_000,
+  }).data;
+  const disconnected = project.runner_id == null
+    ? meta?.runner_ok === false
+    : external?.runners.some((runner) => runner.id === project.runner_id && !runner.connected) === true;
   // A doc site's agent is listed while it works only (it is not part of the team).
   const all = useAgents(project.id).data ?? team;
   const agents = all.filter((a) => !a.doc_site_id || a.status !== "idle");
@@ -24,7 +36,8 @@ function useRows() {
   return agents.map((agent) => {
     const run = running.get(agent.id);
     const task = tasks.find((x) => (run?.task_id ? x.id === run.task_id : agent.is_manager ? x.manager_active : x.active_agent_ids.includes(agent.id)));
-    return { agent, ticket: agent.status !== "idle" && task ? `#${task.number}` : "", time: run ? since(run.started_at ?? run.created_at) : "" };
+    const busy = !disconnected && agent.status !== "idle";
+    return { agent, busy, disconnected, ticket: busy && task ? `#${task.number}` : "", time: busy && run ? since(run.started_at ?? run.created_at) : "" };
   });
 }
 
@@ -36,7 +49,7 @@ export function RunningNow({ variant, onTight }: { variant: "table" | "strip"; o
   const rows = useRows();
 
   if (variant === "strip") {
-    const busy = rows.filter((row) => row.agent.status !== "idle");
+    const busy = rows.filter((row) => row.busy);
     if (!busy.length) return null;
     return (
       <div className="flex shrink-0 items-center gap-4 overflow-x-auto px-4 pb-2.5 whitespace-nowrap text-fg-2 [scrollbar-width:none]">
@@ -66,8 +79,8 @@ function RunningTable({ rows, onTight }: { rows: Row[]; onTight?: (tier: number)
   const probe = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState(Infinity);
   const [tier, setTier] = useState(0);
-  const sorted = [...rows].sort((a, b) => Number(a.agent.status === "idle") - Number(b.agent.status === "idle"));
-  const busy = sorted.filter((row) => row.agent.status !== "idle");
+  const sorted = [...rows].sort((a, b) => Number(b.busy) - Number(a.busy));
+  const busy = sorted.filter((row) => row.busy);
 
   useLayoutEffect(() => {
     const me = section.current;
@@ -116,7 +129,7 @@ function RunningTable({ rows, onTight }: { rows: Row[]; onTight?: (tier: number)
   if (fit < total) {
     if (busy.length + (total > busy.length ? 1 : 0) <= fit) {
       shown = busy;
-      note = t("shell.idleMore", { count: total - busy.length });
+      note = t(sorted.some((row) => row.disconnected) ? "shell.moreRows" : "shell.idleMore", { count: total - busy.length });
     } else if (fit >= 2) {
       shown = busy.slice(0, fit - 1);
       note = t("shell.moreRows", { count: total - shown.length });
@@ -145,20 +158,21 @@ function RunningTable({ rows, onTight }: { rows: Row[]; onTight?: (tier: number)
   );
 }
 
-function RowLine({ row: { agent, ticket, time }, onOpen }: { row: Row; onOpen?: () => void }) {
+function RowLine({ row: { agent, ticket, time, disconnected, busy }, onOpen }: { row: Row; onOpen?: () => void }) {
   const { t } = useTranslation();
-  const idle = agent.status === "idle";
+  const idle = !busy;
+  const statusText = disconnected ? t("shell.runnerDisconnected") : t(`agentStatus.${agent.status}`);
   const cls = "grid w-full grid-cols-[9px_minmax(0,1fr)_auto_auto] items-center gap-x-2 border-b border-line py-[7px] text-left hover:bg-sunk";
   const cells = (
     <>
-      <AgentDot status={agent.status} />
+      <AgentDot status={disconnected ? "idle" : agent.status} />
       <span className={clsx("truncate", idle && "text-fg-3")}>{agent.name}</span>
       <span className="text-fg-2">{ticket}</span>
-      <span className={clsx("min-w-7 text-right", idle ? "text-fg-3" : "text-fg-2")}>{idle ? t("agentStatus.idle").toLowerCase() : time}</span>
+      <span className={clsx("min-w-7 text-right", idle ? "text-fg-3" : "text-fg-2")}>{idle ? statusText.toLowerCase() : time}</span>
     </>
   );
   return onOpen ? (
-    <button type="button" onClick={onOpen} title={[t("shell.openChat", { name: agent.name }), t(`agentStatus.${agent.status}`), ...agent.job_commands].join("\n")} className={cls}>
+    <button type="button" onClick={onOpen} title={[t("shell.openChat", { name: agent.name }), statusText, ...agent.job_commands].join("\n")} className={cls}>
       {cells}
     </button>
   ) : (

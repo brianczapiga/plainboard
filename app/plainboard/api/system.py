@@ -47,20 +47,24 @@ _runner_seen: dict[str, Any] = {"providers": [], "failing_since": None}
 
 @router.get("/meta")
 async def meta(runner: Runner, session: Session) -> dict[str, Any]:
-    try:
-        every = await runner.providers()
-        _runner_seen.update(providers=every, failing_since=None)
-        runner_ok = True
-    except RunnerError:
-        since = _runner_seen["failing_since"] = _runner_seen["failing_since"] or time.monotonic()
-        runner_ok = time.monotonic() - since < RUNNER_DOWN_AFTER_SECONDS
-        every = _runner_seen["providers"] if runner_ok else []
+    runnerless = get_config().runnerless
+    every, runner_ok = [], False
+    if not runnerless:
+        try:
+            every = await runner.providers()
+            _runner_seen.update(providers=every, failing_since=None)
+            runner_ok = True
+        except RunnerError:
+            since = _runner_seen["failing_since"] = _runner_seen["failing_since"] or time.monotonic()
+            runner_ok = time.monotonic() - since < RUNNER_DOWN_AFTER_SECONDS
+            every = _runner_seen["providers"] if runner_ok else []
     providers = [p.model_dump() for p in await account_service.catalog(session, every)] if every else []
     return {
         "providers": providers,
         # Providers that are an endpoint, set up or not: what an account can be added for.
         "endpoints": [p.model_dump() for p in every if p.endpoint is not None],
         "runner_ok": runner_ok,
+        "runnerless": runnerless,
         "statuses": [s.value for s in TaskStatus],
         "pinned_note_budget_chars": PINNED_BUDGET_CHARS,
         # Semantic search can exist here (PostgreSQL with pgvector): the project settings show its switch.

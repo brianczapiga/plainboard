@@ -19,6 +19,7 @@ class Config(BaseSettings):
     database: str = ""
     uploads_dir: Path = Path("/uploads")
     static_dir: Path = Path("/app/static")
+    runnerless: bool = False
     runner_url: str = "http://runner:8090"
     # How the runner reaches this app (tool calls from agents).
     internal_url: str = "http://app:8080"
