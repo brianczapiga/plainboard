@@ -1220,6 +1220,52 @@ class Job(Base):
     status: Mapped[str] = mapped_column(String(20), default=JobStatus.RUNNING, index=True)
     exit_code: Mapped[int | None] = mapped_column(Integer)
     log_path: Mapped[str] = mapped_column(String(500), default="")
+    action_run_id: Mapped[int | None] = mapped_column(Integer, index=True)  # it is the run of an action (#213): no agent waits for it
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class Action(Timestamps, Base):
+    """A saved script that people start with one click (#213): it runs as a job, without a model or a turn."""
+
+    __tablename__ = "actions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    # Whose workspace (and so runner) it runs in; None (that agent is gone): the manager's.
+    agent_id: Mapped[int | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"))
+    name: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text, default="")
+    command: Mapped[str] = mapped_column(Text)
+    repository: Mapped[str] = mapped_column(String(100), default="")  # a repository folder in that workspace to run in; empty: the workspace
+    # What is set before it runs: [{key, label, type: text|choice|switch, choices, default}]. Each reaches the
+    # script as the environment variable ``key``, never inside the command.
+    options: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    # Its history: [{at, by, what, command?}], with the command it had before an agent changed it.
+    changes: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    created_by_agent_id: Mapped[int | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"))
+
+
+class ActionNext(Base):
+    """A chain: ``next_id`` starts when a run of ``action_id`` succeeded."""
+
+    __tablename__ = "action_next"
+    action_id: Mapped[int] = mapped_column(ForeignKey("actions.id", ondelete="CASCADE"), primary_key=True)
+    next_id: Mapped[int] = mapped_column(ForeignKey("actions.id", ondelete="CASCADE"), primary_key=True, index=True)
+
+
+class ActionRun(Base):
+    """One run of an action: a job in the runner plus who started it, with which values, and how it ended."""
+
+    __tablename__ = "action_runs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    action_id: Mapped[int] = mapped_column(ForeignKey("actions.id", ondelete="CASCADE"), index=True)
+    after_run_id: Mapped[int | None] = mapped_column(ForeignKey("action_runs.id", ondelete="SET NULL"))  # the run whose success started it
+    status: Mapped[str] = mapped_column(String(20), default=JobStatus.RUNNING, index=True)
+    exit_code: Mapped[int | None] = mapped_column(Integer)
+    values: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    started_by: Mapped[str] = mapped_column(String(200), default="")
+    output: Mapped[str] = mapped_column(Text, default="")  # the end of its output once it ended, secrets taken out
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
 

@@ -141,6 +141,7 @@ RULES: tuple[Rule, ...] = (
     _project("/docs/sites/{site_id}/api-keys", read=Need.MEMBER, write=Need.MEMBER),  # a site's API keys (#131): who writes the site
     _project("/docs/sites/{site_id}/translator-keys", write=Need.OWNER),  # DeepL and Google keys: the owner's  # collecting and planning starts nothing (services/ideas.py)
     _project("/schedules", write=Need.MEMBER),
+    _project("/actions", write=Need.MEMBER),  # actions (#213): viewers see them and their commands, members run them
     _project("/browser", read=Need.MEMBER),  # the browser window is driven, not only watched
     _project("/previews", write=Need.MEMBER),  # which servers run; a member stops one
     _project("/export", read=Need.OWNER),  # the whole project as a file; its credentials only for its owner or an admin (ownership.holds)

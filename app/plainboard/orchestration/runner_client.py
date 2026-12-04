@@ -165,6 +165,10 @@ class RunnerClient:
         """Every port these jobs listen on, web server or not (who may open a preview): job id -> ports."""
         return (await self._post_job("/jobs/listening", ids)).json()
 
+    async def job_output(self, runner_id: str) -> str | None:
+        """The end of a job's output so far; None: the runner no longer knows the job."""
+        return (await self._post_job(f"/jobs/{runner_id}/output", {})).json()["text"]
+
     async def stop_job(self, runner_id: str) -> bool:
         return (await self._post_job(f"/jobs/{runner_id}/stop", {})).json()["stopped"]
 

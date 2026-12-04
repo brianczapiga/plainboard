@@ -104,6 +104,19 @@ def _tail(path: Path) -> str:
         return ""
 
 
+def output(job_id: str, limit: int) -> str | None:
+    """The end of a job's output so far, while the runner knows the job (``None``: it does not)."""
+    job = _jobs.get(job_id)
+    if job is None:
+        return None
+    try:
+        with job.log_path.open("rb") as fh:
+            fh.seek(max(0, job.log_path.stat().st_size - limit))
+            return fh.read().decode(errors="replace")
+    except OSError:
+        return ""
+
+
 def _state(job: Job) -> JobState:
     running = job.finished_at is None
     return JobState(running=running, exit_code=job.proc.returncode, log_path=str(job.log_path), tail="" if running else _tail(job.log_path))

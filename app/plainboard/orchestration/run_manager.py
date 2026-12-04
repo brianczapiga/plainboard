@@ -91,6 +91,7 @@ from ..services import settings as settings_service
 from ..services.errors import NotFound, ServiceError, WaitEnded
 from ..services.util import truncate
 from ..tools import registry
+from . import actions as action_flow
 from . import inbox, prompts, tool_code
 from .context import ContextManager, workspace_path
 from .runner_client import RunnerClient, RunnerError, RunnerStreamBroken, RunnerUnavailable
@@ -2315,15 +2316,27 @@ class RunManager:
 
     # ------------------------------------------------------------------ background jobs
 
-    async def start_job(self, s: AsyncSession, project: Project, agent: Agent, command: str, assignment_id: int | None = None) -> Job:
-        """``assignment_id``: the assignment that needs this job's result and stays open until it ends."""
+    async def start_job(
+        self,
+        s: AsyncSession,
+        project: Project,
+        agent: Agent,
+        command: str,
+        assignment_id: int | None = None,
+        env: dict[str, str] | None = None,
+        folder: str = "",
+        action_run_id: int | None = None,
+    ) -> Job:
+        """``assignment_id``: the assignment that needs this job's result and stays open until it ends.
+        ``env``: more environment variables (an action's options); ``folder``: a folder in the workspace to run in;
+        ``action_run_id``: the action run it is (#213)."""
         values = await settings_service.get_all(s)
         spec = JobSpec(
             id=secrets.token_hex(8),
             command=command,
-            workspace=workspace_path(project, agent),
+            workspace=workspace_path(project, agent) + (f"/{folder}" if folder else ""),
             credentials=await permissions.credentials(s, project, values),
-            env={"PLAINBOARD_AGENT": str(agent.id)},
+            env={**(env or {}), "PLAINBOARD_AGENT": str(agent.id)},
         )
         if not self.runners.ready(project.id):  # at once, not after the connect timeout
             raise ServiceError("Could not start the job: the runner this project runs on is not connected")
@@ -2334,7 +2347,7 @@ class RunManager:
         except RunnerError as exc:
             raise ServiceError(f"Could not start the job: {exc}") from exc
         # Only now, so that the watcher never looks for a job the runner has not accepted yet.
-        return await job_service.add(s, project.id, agent.id, spec.id, command, state.log_path, assignment_id)
+        return await job_service.add(s, project.id, agent.id, spec.id, command, state.log_path, assignment_id, action_run_id)
 
     async def stop_job(self, s: AsyncSession, job: Job, *, settle: bool = True, by: str = "") -> bool:
         """``by``: a person stopped it in the UI. Its agent reads that with its next turn, so it does not
@@ -2396,6 +2409,8 @@ class RunManager:
 
     async def job_ended(self, s: AsyncSession, job: Job, state: JobState | None) -> None:
         """Record the end of a job and tell the agent that started it. ``state`` None = job lost."""
+        if await action_flow.ended(s, self, job, state):
+            return  # an action's run: nobody's turn waits for it (orchestration/actions.py)
         project = await s.get(Project, job.project_id)
         if state is None:
             await job_service.finish(s, job, JobStatus.LOST)

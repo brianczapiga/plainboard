@@ -70,7 +70,8 @@
     "views": "Views",
     "project": "Project settings",
     "flow": "Flow",
-    "docs": "Docs"
+    "docs": "Docs",
+    "actions": "Actions"
   },
   "browser": {
     "address": "Address, e.g. localhost:5173",
@@ -2852,5 +2853,41 @@
     "cacheRead": "Cache read",
     "cacheWrite": "Cache write",
     "detailsHint": "Cache tokens are read again from the provider's prompt cache or written to it; they are cheaper and not counted in the tokens above."
+  },
+  "actions": {
+    "title": "Actions",
+    "subtitle": "Scripts the agents saved for you: they run with one click, without an AI model, so they cost no tokens. Options are passed to the script as environment variables.",
+    "empty": "No actions yet",
+    "emptyHint": "Ask the manager to save a procedure that always goes the same way (a release, a deploy) as an action.",
+    "run": "Run",
+    "stop": "Stop",
+    "runs": "Latest runs",
+    "command": "Command",
+    "commandAndHistory": "Command and history",
+    "workspaceOf": "Runs in the workspace of {{name}}",
+    "options": "Options: {{list}}",
+    "then": "Then: {{list}}",
+    "before": "Command before",
+    "change": {
+      "created": "Created by {{by}}",
+      "command": "Command changed by {{by}}",
+      "changed": "Changed by {{by}}: {{fields}}"
+    },
+    "status": {
+      "running": "Running",
+      "succeeded": "Succeeded",
+      "failed": "Failed",
+      "stopped": "Stopped",
+      "lost": "Lost"
+    },
+    "runNumber": "Run #{{id}}",
+    "noOutputYet": "Waiting for output…",
+    "noOutput": "No output.",
+    "exitCode": "Exit code {{code}}",
+    "chained": "after run #{{id}}",
+    "deleted": "Deleted action",
+    "missing": "This action no longer exists",
+    "viewerHint": "Only members who may change the project can run actions",
+    "confirmDelete": "Delete the action \"{{name}}\"?"
   }
 }

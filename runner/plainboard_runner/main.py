@@ -482,6 +482,12 @@ async def find_leftovers(spec: LeftoverSpec) -> LeftoverResult:
     return await leftovers.leftovers(spec, set(_active))
 
 
+@app.post("/jobs/{job_id}/output")
+async def job_output(job_id: str, limit: int = 65536) -> dict[str, str | None]:
+    """The end of a running or recent job's output, for watching it live (actions, #213)."""
+    return {"text": jobs.output(job_id, max(1, min(limit, 262144)))}
+
+
 @app.post("/jobs/{job_id}/stop")
 async def stop_job(job_id: str) -> dict[str, bool]:
     return {"stopped": jobs.stop(job_id)}

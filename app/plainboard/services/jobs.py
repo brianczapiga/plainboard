@@ -5,7 +5,8 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import Assignment, Job, JobStatus, utcnow
+from ..events import bus
+from ..models import ActionRun, Assignment, Job, JobStatus, utcnow
 from . import agents as agent_service
 from .errors import NotFound
 from .util import truncate
@@ -13,8 +14,10 @@ from .util import truncate
 RECENT_JOBS = 10
 
 
-async def add(session: AsyncSession, project_id: int, agent_id: int, runner_id: str, command: str, log_path: str, assignment_id: int | None = None) -> Job:
-    job = Job(project_id=project_id, agent_id=agent_id, runner_id=runner_id, command=command, log_path=log_path, assignment_id=assignment_id)
+async def add(
+    session: AsyncSession, project_id: int, agent_id: int, runner_id: str, command: str, log_path: str, assignment_id: int | None = None, action_run_id: int | None = None
+) -> Job:
+    job = Job(project_id=project_id, agent_id=agent_id, runner_id=runner_id, command=command, log_path=log_path, assignment_id=assignment_id, action_run_id=action_run_id)
     session.add(job)
     await session.commit()
     await agent_service.publish_by_id(session, agent_id)
@@ -32,7 +35,7 @@ async def running_for_assignment(session: AsyncSession, assignment_id: int) -> l
 
 
 async def recent_for_agent(session: AsyncSession, agent_id: int) -> list[Job]:
-    q = select(Job).where(Job.agent_id == agent_id).order_by(Job.id.desc()).limit(RECENT_JOBS)
+    q = select(Job).where(Job.agent_id == agent_id, Job.action_run_id.is_(None)).order_by(Job.id.desc()).limit(RECENT_JOBS)  # actions' runs are not its own
     return list((await session.scalars(q)).all())
 
 
@@ -57,7 +60,13 @@ async def get_for_project(session: AsyncSession, project_id: int, job_id: int) -
 
 async def finish(session: AsyncSession, job: Job, status: JobStatus, exit_code: int | None = None) -> None:
     job.status, job.exit_code, job.finished_at = status, exit_code, utcnow()
+    if job.action_run_id:  # however it ended (stopped, a pause, the watcher): its action's run ends with it
+        run = await session.get(ActionRun, job.action_run_id)
+        if run is not None and run.status == JobStatus.RUNNING:
+            run.status, run.exit_code, run.finished_at = status, exit_code, job.finished_at
     await session.commit()
+    if job.action_run_id:
+        bus.publish(job.project_id, "actions.changed")
     await agent_service.publish_by_id(session, job.agent_id)
     if job.assignment_id:  # its ticket's card no longer waits for it, even before the next turn starts
         from . import board as board_service
