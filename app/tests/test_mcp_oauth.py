@@ -90,3 +90,16 @@ def test_oauth_rejects_unusable_tokens(client, oauth, claims):
 
     db(link)
     assert mcp(client, oauth(**claims), "tools/list").status_code == 401
+
+
+def test_browser_navigation_redirects_while_mcp_get_keeps_its_challenge(client, oauth):
+    browser = client.get("/mcp", headers={"Accept": "text/html", "Sec-Fetch-Mode": "navigate"}, follow_redirects=False)
+    assert browser.status_code == 303
+    assert browser.headers["Location"] == "/"
+    assert browser.headers["Cache-Control"] == "no-store"
+
+    for headers in ({}, {"Accept": "text/event-stream"}, {"Accept": "text/html", "Sec-Fetch-Mode": "cors"}):
+        response = client.get("/mcp", headers=headers, follow_redirects=False)
+        assert response.status_code == 401
+        assert "resource_metadata=" in response.headers["WWW-Authenticate"]
+        assert response.json()["detail"]
