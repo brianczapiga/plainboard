@@ -144,7 +144,7 @@ async def _body_limit(scope: Scope, conn: HTTPConnection) -> int | JSONResponse:
         return files if RUN_UPLOADS.match(path) else _mb(config.max_upload_mb)
     if path == "/mcp/oauth/register":
         return 16 * 1024
-    if path in MCP_OAUTH_PATHS or path == "/mcp/oauth/consent":
+    if path in MCP_OAUTH_PATHS:
         return 64 * 1024
     if path.startswith(KEY_FIRST):
         return files

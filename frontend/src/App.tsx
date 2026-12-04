@@ -6,6 +6,7 @@ import { qk, useAuth, useSettings } from "./api/queries";
 import { Spinner } from "./components/ui";
 import { BrowserLinkError, CreateAdmin, Login, OidcErrorText } from "./features/auth/Login";
 import { Shell } from "./features/layout/Shell";
+import { MCP_CONSENT_PARAM, McpConsent } from "./features/auth/McpConsent";
 
 const SetupWizard = lazy(() => import("./features/onboarding/SetupWizard").then((m) => ({ default: m.SetupWizard })));
 
@@ -24,6 +25,8 @@ export default function App() {
     if (signedIn) allowFutureAutomaticSignIn();
   }, [signedIn]);
 
+  const mcpConsent = new URLSearchParams(window.location.search).get(MCP_CONSENT_PARAM);
+  if (mcpConsent) return <McpConsent request={mcpConsent} />;
   const browserError = new URLSearchParams(window.location.search).get("browser_error");
   if (browserError) return <BrowserLinkError code={browserError} />;
   if (auth.isLoading) {
