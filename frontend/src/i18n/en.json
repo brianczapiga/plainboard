@@ -21,6 +21,14 @@
     "signIn": "Sign in",
     "signInOidc": "Sign in with your identity provider",
     "redirectingOidc": "Redirecting to your identity provider…",
+    "browserLinkTitle": "Link unavailable",
+    "browserLinkErrors": {
+      "forbidden": "Your account does not have access to this link.",
+      "not_found": "This link may have changed or the item may have been removed.",
+      "gone": "This item is no longer available.",
+      "unavailable": "PlainBoard could not open this link. Please try again."
+    },
+    "backToPlainBoard": "Back to PlainBoard",
     "localAdminSignIn": "Local admin sign-in",
     "linkOidc": "Link identity provider account",
     "oidcLinked": "Linked to your identity provider account.",

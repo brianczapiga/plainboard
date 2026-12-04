@@ -50,7 +50,7 @@ from ..services.util import truncate
 from ..tools import board as board_tools
 from ..tools import team as team_tools
 from ..tools.registry import ToolError as AgentToolError
-from .guard import is_https
+from .guard import browser_navigation, is_https
 
 PATH = "/mcp"
 METADATA_PATH = "/.well-known/oauth-protected-resource" + PATH
@@ -646,8 +646,7 @@ class Endpoint:
                     allowed = self.oauth_limit.allow(principal.user.id)
         if principal is None:
             # A browser opened /mcp as a page. The MCP client handshake still needs the 401 below.
-            if (conn.scope["method"] == "GET" and conn.headers.get("sec-fetch-mode") == "navigate"
-                    and "text/html" in conn.headers.get("accept", "").lower()):
+            if browser_navigation(conn):
                 await RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})(scope, receive, send)
                 return
             detail = "A personal token is needed (Your account → MCP / API access)."

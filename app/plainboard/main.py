@@ -6,12 +6,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .api import accounts, actions, auth, browser, chat, docs, docs_api, docs_public, ideas, internal, knowledge, mcp_server, preview, projects, public, questions, repositories, runners, secrets, system, tasks, todos, tokens, users, ws
 from .api.deps import authorize
-from .api.guard import Guard
+from .api.guard import Guard, browser_navigation
 from .config import get_config
 from .db import dispose_engine, init_engine, sessionmaker
 from .migrate import upgrade
@@ -36,6 +36,16 @@ from .services.errors import ServiceError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("plainboard")
+
+# These URLs are opened directly by links or provider redirects, as well as by clients.
+BROWSER_LINKS = {
+    "/api/attachments/{attachment_id}",
+    "/api/projects/{project_id}/work-report",
+    "/api/projects/{project_id}/work-log",
+    "/api/auth/oidc/start",
+    "/api/auth/oidc/callback",
+}
+BROWSER_ERRORS = {403: "forbidden", 404: "not_found", 410: "gone"}
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -115,7 +125,11 @@ def create_app() -> FastAPI:
         return await call_next(request)
 
     @app.exception_handler(ServiceError)
-    async def service_error(_request: Request, exc: ServiceError) -> JSONResponse:
+    async def service_error(request: Request, exc: ServiceError) -> Response:
+        route = getattr(request.scope.get("route"), "path", None)
+        if route in BROWSER_LINKS and browser_navigation(request):
+            destination = "/" if exc.status_code == 401 else "/?browser_error=" + BROWSER_ERRORS.get(exc.status_code, "unavailable")
+            return RedirectResponse(destination, status_code=303, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
         return JSONResponse({"detail": str(exc)}, status_code=exc.status_code, headers=exc.headers)
 
     for module in API_MODULES:

@@ -4,7 +4,7 @@ import { oidcError } from "./api/client";
 import { allowFutureAutomaticSignIn } from "./lib/automaticSignIn";
 import { qk, useAuth, useSettings } from "./api/queries";
 import { Spinner } from "./components/ui";
-import { CreateAdmin, Login, OidcErrorText } from "./features/auth/Login";
+import { BrowserLinkError, CreateAdmin, Login, OidcErrorText } from "./features/auth/Login";
 import { Shell } from "./features/layout/Shell";
 
 const SetupWizard = lazy(() => import("./features/onboarding/SetupWizard").then((m) => ({ default: m.SetupWizard })));
@@ -24,6 +24,8 @@ export default function App() {
     if (signedIn) allowFutureAutomaticSignIn();
   }, [signedIn]);
 
+  const browserError = new URLSearchParams(window.location.search).get("browser_error");
+  if (browserError) return <BrowserLinkError code={browserError} />;
   if (auth.isLoading) {
     return (
       <div className="flex h-full items-center justify-center">
