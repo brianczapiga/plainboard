@@ -182,6 +182,9 @@ class Project(Timestamps, Base):
     continue_with_backlog: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     # PlainBoard measures the check runs and has slow ones made faster (landing._checks_slow); off: none of it.
     fast_checks: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    # When the manager was last told that members wait more for builds than they work (landing._builds_slow), and the share then (waiting/work x 100).
+    builds_told_at: Mapped[datetime | None] = mapped_column(DateTime)
+    builds_told_share: Mapped[int | None] = mapped_column(Integer)
     # Its history is searchable for its agents (services/search): only with PostgreSQL and pgvector, and while the setting is on.
     semantic_search: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     # Members of this project working at the same time. Unset: the number from the settings (`max_parallel_runs`).

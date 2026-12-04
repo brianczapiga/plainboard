@@ -208,3 +208,22 @@ def test_an_update_that_did_not_come_up_is_told_once_and_not_tried_again(client,
         assert runner.staged == [] and runs.runners.accepts(project["id"])
     notes = _notes(client, manager["id"])
     assert len(notes) == 1 and "could not update itself" in notes[0]
+
+
+def test_the_end_of_a_runners_connection_is_written_also_when_the_socket_is_cut_off(client, project, monkeypatch):
+    """Leaving the socket cancels its handler (the app stopping does too). Its cleanup was cancelled in the middle of its
+    commit: the database connection stayed in a transaction, and a later test hung on SQLite's lock for two minutes."""
+    runner = Updatee()
+    created, rid, runs = _setup(client, project, monkeypatch, runner)
+    ended = []
+    gone = runs.runner_gone
+
+    async def recorded(*args) -> None:
+        await gone(*args)
+        ended.append(args[0])
+
+    monkeypatch.setattr(runs, "runner_gone", recorded)
+    with client.websocket_connect("/api/runners/connect", headers={"authorization": f"Bearer {created['token']}"}) as ws:
+        ws.send_text(json.dumps({"t": "hello", "version": OLD, "protocol": 1, "instance": "i3"}))
+        wait_for(lambda: runs.runners.connected(rid))
+    assert ended == [rid] and not runs.runners.connected(rid)

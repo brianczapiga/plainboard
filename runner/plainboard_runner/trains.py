@@ -71,6 +71,26 @@ async def branch_head(credentials: Credentials, remote: RepoSpec, branch: str) -
 
 
 CONFLICT_FILES_NAMED = 20
+WARM_DAYS = 7  # a build folder of a train's clone is kept this long, then built anew (it only grows)
+
+
+def warm_builds(where: Path, now: float | None = None) -> list[str]:
+    """The build folders at the top of a train's clone that stay between trains: those their tool marked as its cache
+    (``CACHEDIR.TAG``: cargo's target), so the check run builds incrementally instead of everything anew. The tool keeps
+    them right itself. One older than ``WARM_DAYS`` goes with the clean, so it does not grow without end."""
+    now = time.time() if now is None else now
+    keep = []
+    try:
+        children = [p for p in where.iterdir() if p.is_dir() and not p.is_symlink()]
+    except OSError:
+        return []
+    for child in children:
+        try:
+            if now - (child / "CACHEDIR.TAG").stat().st_mtime < WARM_DAYS * 86400:
+                keep.append(child.name)
+        except OSError:
+            continue
+    return sorted(keep)
 
 
 def _files(listing: str) -> list[str]:
@@ -106,7 +126,7 @@ async def assemble(spec: TrainSpec) -> TrainResult:
         await git("fetch", "-q", "--no-tags", "origin", *refs)
         await git.ok("merge", "--abort")  # a half-finished merge of an earlier attempt
         await git("checkout", "-q", "-f", "-B", spec.branch, f"refs/remotes/origin/{base}")
-        await git("clean", "-q", "-fdx")
+        await git("clean", "-q", "-fdx", *[f"--exclude=/{name}" for name in warm_builds(where)])
         base_sha = await git("rev-parse", "HEAD")
         busy = set(spec.busy_files)
         for branch in members:

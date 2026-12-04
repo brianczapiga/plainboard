@@ -8,6 +8,7 @@ import contextlib
 import json
 import logging
 
+import anyio
 from fastapi import APIRouter, Request, WebSocket
 from plainboard_protocol.tunnel import CLOSE_PROTOCOL, CLOSE_REFUSED, DEAD_SECONDS, PING_SECONDS, PROTOCOL
 from starlette.websockets import WebSocketDisconnect
@@ -166,6 +167,9 @@ async def connect(websocket: WebSocket) -> None:
                 task.cancel()
         code = tunnel.close_code
         tunnel.close()
-        await runs.runner_gone(runner.id, tunnel)
+        # Also when the handler is cancelled (the app stops, a test leaves the socket): cut off in its commit, the
+        # database connection stayed in a transaction and held SQLite's write lock (seen: a test hung for 2 min).
+        with anyio.CancelScope(shield=True):
+            await runs.runner_gone(runner.id, tunnel)
         with contextlib.suppress(RuntimeError):
             await websocket.close(code=code)

@@ -1152,6 +1152,7 @@ class LandingWatcher:
         so whoever works on it knows where the time goes."""
         if not r.project.fast_checks:
             return
+        await self._builds_slow(s, r, now)
         finding, seconds = await flow_check_service.slow_checks(s, r.repo, now)
         if finding is None or not await flow_check_service.slow_checks_due(s, r.repo, seconds, now):
             return
@@ -1166,6 +1167,26 @@ class LandingWatcher:
         manager = await agent_service.get_manager(s, r.project.id)
         await inbox.push(s, manager.id, prompts.checks_slow(r.repo.name, finding.title, finding.detail, timings))
         await flow_log.record(s, r.project.id, "checks.slow_told", repository=r.repo.name, finding=finding.title, median_seconds=seconds, jobs=[[j.name, j.seconds] for j in timings])
+
+
+    async def _builds_slow(self, s: AsyncSession, r: Repo, now: datetime) -> None:
+        """Members waited more for builds and tests than they worked in the last 24 h, or the quick check is slow: the manager
+        reads it with its next turn, with the numbers and what helps for the tools the project builds with, and may have one
+        ticket made of it unasked (``flow_check.build_time``). Not every day the same: again only when it got clearly worse
+        (``flow_check.builds_due``). Seen in production: 24.5 h of waiting against 8.5 h of work in 12 h, every member
+        compiling the same crates cold."""
+        project = r.project
+        agents = {a.id: a for a in await s.scalars(select(Agent).where(Agent.project_id == project.id))}
+        repos = list(await s.scalars(select(Repository).where(Repository.project_id == project.id)))
+        b = await flow_check_service.build_time(s, project.id, repos, agents, now - timedelta(hours=24))
+        if b is None or not await flow_check_service.builds_due(s, project, b, now):
+            return
+        finding = flow_check_service.build_finding(b, project.name)
+        project.builds_told_at, project.builds_told_share = now, int(b.share * 100)
+        await s.commit()
+        manager = await agent_service.get_manager(s, project.id)
+        await inbox.push(s, manager.id, prompts.builds_slow(flow_check_service.BUILD_TICKET + project.name, finding.title, finding.detail, finding.action))
+        await flow_log.record(s, project.id, "builds.slow_told", finding=finding.title, waiting=b.waiting, work=b.work, tools=b.tools)
 
 
 def can_repair(agent: Agent) -> bool:

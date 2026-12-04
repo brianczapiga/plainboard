@@ -609,12 +609,13 @@ def test_the_quick_check_runs_at_hand_over_and_a_failure_never_reaches_a_train(c
     # PlainBoard runs it in the member's clone, on exactly the commit that is handed over.
     result = hand_over_and_end_with(1, "Diff in src/home.rs at line 12")
     # On exactly the commit that is handed over: where the member has it checked out (its clone or a worktree
-    # of its own, with a warm build cache), else in a worktree that is thrown away afterwards.
+    # of its own, with a warm build cache), else in a worktree of its own for the quick check that stays, so its build stays warm too.
     command = fake.job_specs[-1].command
-    assert command.startswith("# PlainBoard quick check: api" + chr(10) + "cd api || exit 97" + chr(10) + "where=$(git worktree list --porcelain") and '= "abc1234def" ] && git -C "$tree" diff --quiet HEAD' in command
+    assert command.startswith("# PlainBoard quick check: api" + chr(10) + 'kept="$PWD/".quick-check/api' + chr(10) + "cd api || exit 97" + chr(10) + "where=$(git worktree list --porcelain")
+    assert '= "abc1234def" ] && git -C "$tree" diff --quiet HEAD' in command
     assert '(' + chr(10) + 'cd "$where" || exit 97' + chr(10) + 'cargo fmt --check' + chr(10) + ')' in command
-    assert 'git worktree add -q --detach "$tmp/tree" abc1234def || exit 97' in command and '(' + chr(10) + 'cd "$tmp/tree" || exit 97' + chr(10) + 'cargo fmt --check' + chr(10) + ')' in command
-    assert "git fetch -q origin feat-a" in command and command.endswith('git worktree remove --force "$tmp/tree" >/dev/null 2>&1; rm -rf "$tmp"' + chr(10) + 'exit $rc')
+    assert 'git -C "$kept" checkout -q -f --detach abc1234def' in command and 'git worktree add -q -f --detach "$kept" abc1234def || exit 97' in command
+    assert "git fetch -q origin feat-a" in command and command.endswith('(' + chr(10) + 'cd "$kept" || exit 97' + chr(10) + 'cargo fmt --check' + chr(10) + ')' + chr(10) + 'exit $?')
     assert "Not handed over: the quick check of api failed" in result and "Diff in src/home.rs at line 12" in result
     land_tick(client)
     assert not fake.train_specs  # the member fixes it in the same turn; no check run was spent on it
@@ -636,6 +637,43 @@ def test_the_quick_check_runs_at_hand_over_and_a_failure_never_reaches_a_train(c
     chat(client, manager_of(client, pid)["id"], "TOOL merge_when_green " + json.dumps({"repository": "api", "branch": "feat-b"}))
     wait_for(lambda: idle(client, pid))
     assert len(fake.job_specs) == jobs and "is with PlainBoard now" in tool_results(client, manager_of(client, pid)["id"])[-1]
+
+
+def test_a_message_ends_only_the_wait_for_the_quick_check_never_the_check_or_the_hand_over(client, project):
+    pid = project["id"]
+    body = {"url": "https://gitlab.com/acme/api.git", "check_command": "./ci.sh", "quick_check_command": "cargo clippy"}
+    assert client.post(f"/api/projects/{pid}/repositories", json=body).status_code == 201
+    fake = runner(client)
+    dev = make_member(client, pid)
+    fake.branches["feat-a"] = "abc1234def"
+    waiting = lambda: bool(client.app_ref.state.runs._job_waiters)  # noqa: E731
+
+    def hand_over_and_get_a_message(text: str) -> str:
+        chat(client, dev["id"], handed("feat-a"))
+        wait_for(lambda: len(fake.job_specs) == 1 and waiting())
+        chat(client, manager_of(client, pid)["id"], message("dev", text))
+        wait_for(lambda: idle(client, pid))
+        return tool_results(client, dev["id"])[-1]
+
+    result = hand_over_and_get_a_message("For #7: which endpoint?")
+    assert "Not handed over yet, and nothing failed" in result and "goes on as job #" in result and "For #7: which endpoint?" in result
+    (spec,) = fake.job_specs
+    assert fake.jobs[spec.id].running  # not stopped
+    # Handed over again while it runs: the same check, waited for again, not started anew; another message ends only that wait.
+    assert "goes on as job #" in hand_over_and_get_a_message("And the docs?")
+    land_tick(client)
+    assert not fake.train_specs and fake.jobs[spec.id].running
+    # It ends while nobody waits; the next hand-over takes its result.
+    fake.jobs[spec.id] = JobState(running=False, exit_code=0, log_path="/jobs/quick.log", tail="ok")
+    job_tick(client)
+    wait_for(lambda: idle(client, pid))
+    chat(client, dev["id"], handed("feat-a"))
+    wait_for(lambda: idle(client, pid))
+    assert "is with PlainBoard now. The quick check passed." in tool_results(client, dev["id"])[-1] and len(fake.job_specs) == 1
+    land_tick(client)
+    assert [t.members for t in fake.train_specs] == [["feat-a"]]
+    kinds = [e["kind"] for e in flow_events(client, pid) if e["kind"].startswith("landing.")]
+    assert kinds == ["landing.quick_check_goes_on", "landing.quick_check_goes_on", "landing.handed_over"]
 
 
 def test_branches_can_only_be_handed_over_where_plainboard_can_check_them(client, project):
