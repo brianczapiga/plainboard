@@ -58,7 +58,7 @@ export function SetupWizard() {
     setValues((v) => ({ ...v, ...recommended(found) }));
   }, [meta.data, values]);
 
-  if (!settings.data || values === null) {
+  if (!settings.data || values === null || meta.isPending) {
     return (
       <div className="flex h-full items-center justify-center">
         <Spinner className="size-6" />
@@ -238,5 +238,8 @@ export function SetupWizard() {
     },
   ];
 
-  return <Wizard heading={t("setup.heading")} steps={steps} doneLabel={t("setup.finish")} onDone={() => save([], { setup_done: true })} />;
+  const visibleSteps = meta.data?.runnerless
+    ? steps.filter(({ id }) => id !== "subscriptions" && id !== "models")
+    : steps;
+  return <Wizard heading={t("setup.heading")} steps={visibleSteps} doneLabel={t("setup.finish")} onDone={() => save([], { setup_done: true })} />;
 }
