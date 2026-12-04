@@ -16,7 +16,9 @@ def upgrade() -> None:
         sa.Column("id", sa.String(64), primary_key=True),
         sa.Column("metadata_json", sa.JSON(), nullable=False),
         sa.Column("secret", sa.Text()),
+        sa.Column("created_at", sa.DateTime(), nullable=False),
     )
+    op.create_index("ix_mcp_oauth_clients_created_at", "mcp_oauth_clients", ["created_at"])
     op.create_table(
         "mcp_oauth_grants",
         sa.Column("id", sa.String(64), primary_key=True),
@@ -35,8 +37,6 @@ def upgrade() -> None:
     )
     for column in ("client_id", "session_id", "user_id", "expires_at"):
         op.create_index(f"ix_mcp_oauth_grants_{column}", "mcp_oauth_grants", [column])
-
-
     op.create_table(
         "mcp_oauth_spent_refresh",
         sa.Column("token_hash", sa.String(64), primary_key=True),

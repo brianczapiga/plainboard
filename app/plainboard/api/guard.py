@@ -142,6 +142,8 @@ async def _body_limit(scope: Scope, conn: HTTPConnection) -> int | JSONResponse:
         if not token or runs is None or runs.context_for_token(token, int(run[1])) is None:
             return JSONResponse({"detail": "Invalid or expired run token"}, status_code=401)
         return files if RUN_UPLOADS.match(path) else _mb(config.max_upload_mb)
+    if path == "/mcp/oauth/register":
+        return 16 * 1024
     if path in MCP_OAUTH_PATHS or path == "/mcp/oauth/consent":
         return 64 * 1024
     if path.startswith(KEY_FIRST):

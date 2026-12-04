@@ -30,7 +30,10 @@ handlers = {
     "register": RegistrationHandler(provider, registration).handle,
     "token": TokenHandler(provider, clients).handle,
 }
+registrations = personal_tokens.RateLimit(rate=30, window=60)  # anyone may register: bounded for all together
 PRIVATE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+# A page's own form posts carry Origin: null under no-referrer, which the Guard refuses as another site's.
+PAGE_HEADERS = PRIVATE | {"Referrer-Policy": "same-origin"}
 PAGE_POLICY = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
 
 
@@ -56,6 +59,8 @@ async def _protocol(operation: str, request: Request, session: Session):
     config = get_config()
     if not await _enabled(session):
         return _oauth_error("not_found", 404)
+    if operation == "register" and not registrations.allow(0):
+        return _oauth_error("temporarily_unavailable", 429)
     if operation in ("token", "revoke"):
         if request.headers.get("content-type", "").partition(";")[0] != "application/x-www-form-urlencoded":
             return _oauth_error("invalid_request")
@@ -118,7 +123,7 @@ legend {{font-weight: 600; padding: 0}}
 label {{display: block; padding: .65rem 0; border-bottom: 1px solid GrayText}}
 small {{display: block; margin-left: 1.75rem}}
 button {{min-height: 44px; padding: .4rem .85rem; margin-right: .5rem; font: inherit; cursor: pointer}}
-</style></head><body><main>{content}</main></body></html>""", status_code=status, headers=PRIVATE | {"Content-Security-Policy": policy})
+</style></head><body><main>{content}</main></body></html>""", status_code=status, headers=PAGE_HEADERS | {"Content-Security-Policy": policy})
 
 
 def _expired() -> HTMLResponse:
@@ -179,9 +184,7 @@ async def consent(request: Request, session: Session):
         decision = form.get("decision")
         if decision == "approve":
             permission = form.get("permission")
-            decision = ("full" if permission is None else None) if config.mcp_oauth_simplified else permission
-            if decision not in ("read", "full"):
-                decision = None
+            decision = "full" if config.mcp_oauth_simplified else permission
         elif decision != "deny":
             decision = None
     if decision not in ("read", "full", "deny"):
