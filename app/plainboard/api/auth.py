@@ -168,13 +168,21 @@ async def oidc_callback(
         redirect = _signed_in_elsewhere(oidc.error_key(failure))
     else:
         redirect = RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
-        if not linking:
+        if mcp_request and not linking:
+            # The MCP connection gets an OIDC session of its own, not the browser's login: signing out
+            # in the browser does not end it, and the browser stays signed in as it was. Until consent
+            # it lasts as long as the request (mcp_oauth.decide extends it); only the consent page sees it.
+            cookie = await session_service.start_oidc(session, user, config, subject, token, id_token,
+                                                      max_age=mcp_oauth.REQUEST_SECONDS)
+            identity = read_session_cookie(cookie)
+            if identity and await mcp_oauth.bind(session, mcp_request, *identity):
+                redirect.headers["Location"] = mcp_oauth.CONSENT_PATH + "?" + urlencode({"request": mcp_request})
+                redirect.set_cookie(mcp_oauth.CONSENT_COOKIE, cookie, max_age=mcp_oauth.REQUEST_SECONDS, secure=True,
+                                    httponly=True, samesite="lax", path="/")
+            else:
+                redirect = _signed_in_elsewhere("expired")
+        elif not linking:
             cookie = await session_service.start_oidc(session, user, config, subject, token, id_token)
-            if mcp_request and (identity := read_session_cookie(cookie)):
-                if await mcp_oauth.bind(session, mcp_request, *identity):
-                    redirect.headers["Location"] = mcp_oauth.CONSENT_PATH + "?" + urlencode({"request": mcp_request})
-                else:
-                    redirect = _signed_in_elsewhere("expired")
             redirect.set_cookie(SESSION_COOKIE, cookie, max_age=config.oidc_session_max_age_seconds,
                                 httponly=True, samesite="lax", secure=secure_cookies(request))
     redirect.delete_cookie(oidc.BROWSER_COOKIE, path="/", secure=True, httponly=True)

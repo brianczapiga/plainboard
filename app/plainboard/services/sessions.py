@@ -28,9 +28,10 @@ async def start(session: AsyncSession, user: User) -> str:
 
 async def start_oidc(
     session: AsyncSession, user: User, config: Config, subject: str, token: str | None, id_token: str | None,
+    max_age: int | None = None,
 ) -> str:
     now = utcnow()
-    expires = now + timedelta(seconds=config.oidc_session_max_age_seconds)
+    expires = now + timedelta(seconds=max_age or config.oidc_session_max_age_seconds)
     row = UserSession(id=secrets.token_urlsafe(32), user_id=user.id, created_at=now, expires_at=expires, oidc=True)
     await session.execute(delete(UserSession).where(UserSession.expires_at <= now))
     session.add(row)
