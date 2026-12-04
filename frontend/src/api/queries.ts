@@ -96,6 +96,7 @@ export interface AuthStatus {
   setup_password_required: boolean;
   oidc_mode?: "linked" | "native";
   oidc_auto_redirect?: boolean;
+  oidc_signed_in?: boolean;
   local_admin_fallback?: boolean;
   user: User | null;
 }
