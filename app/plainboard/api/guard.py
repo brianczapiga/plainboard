@@ -101,6 +101,8 @@ def origin_ok(headers: Headers, *extra: str) -> bool:
 
 def _body_limit(path: str) -> int:
     config = get_config()
+    if path == "/mcp/oauth/register":
+        return 16 * 1024
     if path in MCP_OAUTH_PATHS or path == "/mcp/oauth/consent":
         return 64 * 1024
     return (config.max_import_mb if path == IMPORT_PATH else config.max_upload_mb * 10 + 1) * 1024 * 1024

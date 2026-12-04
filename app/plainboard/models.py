@@ -360,6 +360,7 @@ class McpOAuthClient(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     metadata_json: Mapped[dict] = mapped_column(JSON)
     secret: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
 class McpOAuthGrant(Base):

@@ -627,7 +627,8 @@ section.
 `PLAINBOARD_MCP_OAUTH_RESOURCE=https://board.example.com/mcp`. Use the same HTTPS origin
 as the browser OIDC callback. In linked mode, link the account in PlainBoard first.
 PlainBoard registers compatible MCP clients automatically and uses your identity provider
-for sign-in. The **MCP / API access** page shows the URL.
+for sign-in. Registration is open to any client, at most 30 a minute
+in all; PlainBoard keeps the 500 newest clients that hold no authorization. The **MCP / API access** page shows the URL.
 
 After sign-in, choose **Read only** or **Use my PlainBoard permissions** for this client
 connection. The choice belongs to that authorization and carries forward when the client
@@ -803,8 +804,8 @@ Login groups govern OIDC admission. Admin subjects and groups grant installation
 login exception is off by default. Turning it on lets an admin **group** satisfy login admission. A named admin still
 needs a required login group. Group changes are picked up at the next sign-in and whenever the browser session
 refreshes. Admin rights from the provider are shown in **Settings → People** like any other, but hold only in OIDC
-browser sessions and with MCP OAuth access tokens, whose groups are read again on every request: the same person's
-password sessions and personal MCP/API tokens work without them. Rights an admin grants in PlainBoard are never taken
+browser sessions and in MCP OAuth connections, which are checked with the OIDC session they were approved in: the
+same person's password sessions and personal MCP/API tokens work without them. Rights an admin grants in PlainBoard are never taken
 away by the provider. Project roles always come from PlainBoard.
 
 PlainBoard refreshes the browser session every `PLAINBOARD_OIDC_REFRESH_INTERVAL_SECONDS` and checks the groups

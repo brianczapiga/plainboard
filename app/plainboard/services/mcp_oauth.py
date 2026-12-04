@@ -12,6 +12,7 @@ from mcp.server.auth.provider import (
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from ..config import Config, get_config
 from ..db import sessionmaker
@@ -30,6 +31,7 @@ REDIRECT_HOST = re.compile(r"(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])")
 ACCESS_SECONDS = 600
 REQUEST_SECONDS = 600
 CODE_SECONDS = 90
+UNUSED_CLIENTS = 500  # registered clients without a grant that are kept; older ones go first
 
 
 def issuer(config: Config) -> str:
@@ -122,6 +124,12 @@ class Provider:
         metadata = client.model_dump(mode="json", exclude={"client_secret"})
         async with sessionmaker()() as session:
             session.add(McpOAuthClient(id=client.client_id, metadata_json=metadata, secret=encrypt(client.client_secret)))
+            await session.flush()
+            kept = aliased(McpOAuthClient)
+            unused = (select(kept.id)
+                      .where(~select(McpOAuthGrant.id).where(McpOAuthGrant.client_id == kept.id).exists())
+                      .order_by(kept.created_at.desc(), kept.id).offset(UNUSED_CLIENTS))
+            await session.execute(delete(McpOAuthClient).where(McpOAuthClient.id.in_(unused)))
             await session.commit()
 
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
