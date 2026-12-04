@@ -24,7 +24,8 @@ from .oidc_provider import ProviderUnavailable as ProviderUnavailable
 
 PREFIX = "/mcp/oauth"
 METADATA_PATH = "/.well-known/oauth-authorization-server" + PREFIX
-CONSENT_PATH = PREFIX + "/consent"
+CONSENT_PAGE = "/?mcp_consent="  # the app shows it, translated; it reads and answers CONSENT_API
+CONSENT_API = "/api/auth/mcp/consent"
 START_PATH = PREFIX + "/sign-in"
 CONSENT_COOKIE = "__Host-pb_mcp_consent"  # the MCP connection's own session, for the consent page only
 SCOPE = "mcp"

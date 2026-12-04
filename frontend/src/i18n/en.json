@@ -29,6 +29,19 @@
       "unavailable": "PlainBoard could not open this link. Please try again."
     },
     "backToPlainBoard": "Back to PlainBoard",
+    "mcpConsent": {
+      "title": "Allow MCP access?",
+      "request": "{{client}} ({{destination}}) is requesting access to PlainBoard as {{user}}.",
+      "unnamedClient": "An MCP client",
+      "permissions": "Permissions",
+      "readOnly": "Read only",
+      "readOnlyHint": "View the projects and content you can access.",
+      "full": "Use my PlainBoard permissions",
+      "fullHint": "View and make changes wherever your role allows it.",
+      "simplified": "The client will use your current PlainBoard permissions.",
+      "allow": "Allow access",
+      "cancel": "Cancel"
+    },
     "localAdminSignIn": "Local admin sign-in",
     "linkOidc": "Link identity provider account",
     "oidcLinked": "Linked to your identity provider account.",
@@ -47,7 +60,9 @@
       "no_refresh_token": "The identity provider issued no refresh token, which PlainBoard needs to keep checking your groups. Ask an admin to enable offline access or refresh tokens for PlainBoard.",
       "unavailable": "The identity provider cannot be reached right now. Please try again later.",
       "rejected": "The identity provider did not accept the sign-in.",
-      "failed": "Sign-in with the identity provider failed."
+      "failed": "Sign-in with the identity provider failed.",
+      "mcp_expired": "This MCP sign-in has expired. Start a new sign-in from your MCP client.",
+      "mcp_invalid": "This MCP sign-in could not start. Restart the sign-in from your MCP client."
     },
     "username": "User name",
     "usernameHint": "What you sign in with. Letters, digits, dot, dash or underscore.",
