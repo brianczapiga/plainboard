@@ -304,3 +304,90 @@ def test_slow_checks_count_only_the_runs_after_the_verdict(client, project):
     assert check()[:2] == (None, 150)  # within 30 % of the verdict: no notice
     seed_trains(client, repo_id, [400] * 5, days_ago=0)
     assert check()[0] == "Check runs of api take 5 min at the median, up from 2 min (its baseline)" and check()[2] is True  # grown beyond the verdict after it
+
+
+def test_members_who_wait_more_for_builds_than_they_work_get_the_manager_told_once_with_hints_for_their_tools(client, project):
+    from plainboard.db import sessionmaker
+    from plainboard.models import Job, Run, utcnow
+    from plainboard.tools.flow import quick_check_script
+
+    pid = project["id"]
+    fake = team_with_branches(client, pid, ["feat-a"], url="https://github.com/acme/api.git", check_command="cargo test --workspace")
+    members = [make_member(client, pid, f"Builder{n}") for n in range(3)]
+    quick = quick_check_script("api", "feat-a", "abc1234", "bash scripts/quick-check.sh")
+
+    async def cold_builds(rounds: int) -> None:
+        async with sessionmaker()() as s:
+            now = utcnow()
+            for m in members:
+                s.add(Run(project_id=pid, agent_id=m["id"], trigger="assignment", status="done", created_at=now - timedelta(hours=3), started_at=now - timedelta(hours=3), finished_at=now - timedelta(hours=2)))
+                for n in range(rounds):  # each member builds the same, from scratch: 20 min a time
+                    s.add(Job(project_id=pid, agent_id=m["id"], runner_id=f"b{m['id']}-{rounds}-{n}", command="cd /w/api && cargo test --workspace", status="succeeded", created_at=now - timedelta(minutes=30), finished_at=now - timedelta(minutes=10)))
+                s.add(Job(project_id=pid, agent_id=m["id"], runner_id=f"q{m['id']}-{rounds}", command=quick, status="stopped", created_at=now - timedelta(minutes=20), finished_at=now - timedelta(minutes=10)))
+            await s.commit()
+
+    client.portal.call(cold_builds, 6)
+    builds = found(client, pid)["build_waste"]
+    assert builds["title"] == "Members waited 6 h 30 min for builds and tests against 3 h of work"
+    assert "`cargo test --workspace` 18 runs by 3 members, 6 h in all" in builds["detail"] and "Several members build the same" in builds["detail"]
+    assert "The quick check of api: 10 min at the median in 3 runs, 3 stopped after 10 min and skipped." in builds["detail"]
+    assert 'one ticket "Speed up builds in Demo Project"' in builds["action"] and "Rust: a compile cache shared by all members (sccache" in builds["action"]
+    assert "Node:" not in builds["action"] and "Tests: in parallel" in builds["action"]
+    assert "job_waiting" not in found(client, pid)  # the same wait, named once
+
+    # A train lands: the manager reads it with its next turn and may act on it unasked; with the next one not again.
+    land_tick(client)
+    finish_check(client, fake)
+    told = [s.prompt for s in fake.specs if "Speed up builds in Demo Project" in s.prompt]
+    assert len(told) == 1 and "Members waited 6 h 30 min for builds and tests against 3 h of work (last 24 h)." in told[0]
+    assert "without the user asking" in told[0] and "no test or check removed, skipped or weakened" in told[0]
+    hand_over(client, pid, fake, "Dev2", "feat-b")
+    land_tick(client)
+    finish_check(client, fake)
+    assert len([s for s in fake.specs if "Speed up builds in Demo Project" in s.prompt]) == 1
+
+    # Clearly worse: told again.
+    client.portal.call(cold_builds, 12)
+    hand_over(client, pid, fake, "Dev3", "feat-c")
+    land_tick(client)
+    finish_check(client, fake)
+    assert len([s for s in fake.specs if "Speed up builds in Demo Project" in s.prompt]) == 2
+
+
+def test_the_quick_check_runs_in_a_worktree_that_stays_so_its_build_folder_stays_warm(tmp_path):
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if shutil.which("git") is None:
+        pytest.skip("the script runs on a runner; the app's image has no git")
+
+    from plainboard.tools.flow import quick_check_script
+
+    def git(cwd, *args):
+        return subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+    clone = tmp_path / "api"
+    clone.mkdir()
+    git(clone, "init", "-q", "-b", "main")
+    (clone / ".gitignore").write_text("target/\n")
+    git(clone, "add", ".gitignore")
+    git(clone, "commit", "-q", "-m", "one")
+    first = git(clone, "rev-parse", "HEAD")
+    (clone / "a.txt").write_text("a\n")
+    git(clone, "add", "a.txt")
+    git(clone, "commit", "-q", "-m", "two")
+    second = git(clone, "rev-parse", "HEAD")
+    (clone / ".gitignore").write_text("target/\nwip\n")  # the agent's clone has uncommitted changes: the check goes elsewhere
+    build = "mkdir -p target && echo built >> target/log && ls"
+
+    def check(head):
+        return subprocess.run(["bash", "-c", quick_check_script("api", "main", head, build)], cwd=tmp_path, capture_output=True, text=True)
+
+    assert check(first).returncode == 0
+    second_run = check(second)
+    kept = tmp_path / ".quick-check" / "api"
+    assert second_run.returncode == 0 and "a.txt" in second_run.stdout
+    assert (kept / "target" / "log").read_text() == "built\nbuilt\n"  # the same folder, the build output kept
+    assert "wip" in (clone / ".gitignore").read_text() and git(kept, "rev-parse", "HEAD") == second

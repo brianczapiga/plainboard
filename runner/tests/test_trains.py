@@ -281,3 +281,23 @@ async def test_tags_come_newest_first_and_a_new_one_with_its_changes_since_the_o
     assert "-0.1.0-beta.2" in new.diff and "+0.1.0-beta.3" in new.diff and "yarn.lock" not in new.diff and not later.tags[1].diff
     log = await trains.commit_log(GitLogSpec(credentials=Credentials(), key="p1-r1", remote=RepoSpec(name="api", url=str(remote)), diffs=2))
     assert "+0.1.0-beta.3" in log.commits[1].diff and log.commits[0].diff == "" and log.commits[2].diff == ""
+
+
+async def test_the_build_folder_of_a_trains_clone_stays_warm_between_trains_and_goes_after_a_week(remote):
+    """Seen in production: every check run built the whole workspace anew, because the clean before each train took cargo's target."""
+    import os
+    import time
+
+    await trains.assemble(spec(remote, ["feat-a"]))
+    clone = trains.folder("p1-r1")
+    (clone / "target").mkdir()
+    (clone / "target" / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+    (clone / "target" / "lib.rlib").write_text("built")
+    (clone / "scratch").mkdir()
+    (clone / "scratch" / "left.txt").write_text("x")
+    await trains.assemble(spec(remote, ["feat-b"]))
+    assert (clone / "target" / "lib.rlib").exists() and not (clone / "scratch").exists()  # only what its tool marked as its cache stays
+    week = time.time() - trains.WARM_DAYS * 86400 - 60
+    os.utime(clone / "target" / "CACHEDIR.TAG", (week, week))
+    await trains.assemble(spec(remote, ["feat-a"]))
+    assert not (clone / "target").exists()

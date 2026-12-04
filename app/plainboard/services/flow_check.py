@@ -12,7 +12,8 @@ person had to dig out of the database once should be found by itself the next ti
 
 from __future__ import annotations
 
-from collections import Counter
+import re
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from statistics import median
@@ -44,7 +45,7 @@ from ..models import (
 )
 from . import landings, own_notes
 from . import settings as settings_service
-from .timing import duration
+from .timing import ENDED, SLOW_SECONDS, command_key, duration
 from .util import truncate
 
 QUICK_CHECK_MARK = "# PlainBoard quick check: "  # first line of the job that runs a repository's quick check
@@ -83,7 +84,10 @@ async def findings(session: AsyncSession, project_id: int, hours: int = 24, now:
         found += [finding for repo in repos if (finding := (await slow_checks(session, repo, now))[0])]
     for check in (_red_base, _failing_checks, _slow_quick_check, _repairs, _waiting_repairs, _stuck, _held, _long_assignments, _queue, _big_tickets):
         found += await check(session, project_id, repos, agents, since, now)
-    for check in (_tool_errors, _full_notes, _schedules_off, _cost, _waiting_for_user, _job_waiting):
+    builds = await build_waste(session, project, repos, agents, since) if project is not None and project.fast_checks else None
+    if builds is not None:
+        found.append(builds)
+    for check in (_tool_errors, _full_notes, _schedules_off, _cost, _waiting_for_user, *(() if builds else (_job_waiting,))):
         found += await check(session, project_id, agents, since, now)
     return sorted(found, key=lambda f: -f.weight)
 
@@ -522,3 +526,159 @@ async def _job_waiting(session, project_id, agents, since, now) -> list[Finding]
             "time_report names the slowest commands: make the worst one faster or needed less often (a narrower check, a warm build folder).",
         )
     ]
+
+
+# --- builds ---------------------------------------------------------------------------------
+
+BUILD_TICKET = "Speed up builds in "  # + project name: the ticket the manager creates
+BUILD_MIN_WAITING = 2 * 3600  # members waited at least this long for jobs in the window ...
+BUILD_MIN_SHARE = 1.0  # ... and at least as long as they worked
+BUILD_SLOW_QUICK = 180  # or the quick check takes this long at the median
+QUICK_CHECK_LIMIT = 600  # the same as tools.flow.QUICK_CHECK_SECONDS: a quick check this long was stopped
+# What a command is built or tested with, and how that is made faster without checking less. The first match counts per tool.
+BUILD_TOOLS: list[tuple[str, re.Pattern[str], str]] = [
+    (
+        "Rust",
+        re.compile(r"\b(cargo|rustc|clippy)\b"),
+        "Rust: a compile cache shared by all members (sccache: RUSTC_WRAPPER=sccache, its cache in ~/.cache/sccache, SCCACHE_CACHE_SIZE caps it) "
+        "and one fixed CARGO_TARGET_DIR per member that stays warm (sccache only hits when the paths are the same: none in a fresh folder), "
+        "incremental builds, no cargo clean; in the quick check clippy and tests only of the crates that changed",
+    ),
+    (
+        "C/C++",
+        re.compile(r"\b(cmake|ninja|make|meson|gcc|g\+\+|clang|clang\+\+|bazel)\b"),
+        "C/C++: ccache for every compiler call (CMAKE_C_COMPILER_LAUNCHER/CMAKE_CXX_COMPILER_LAUNCHER=ccache, its cache in ~/.cache/ccache with a max size), "
+        "one build folder per member that stays (no fresh configure on every run), ninja",
+    ),
+    (
+        "Node",
+        re.compile(r"\b(npm|npx|pnpm|yarn|vite|vitest|jest|tsc|webpack)\b"),
+        "Node: keep the npm/pnpm/yarn cache and node_modules; install only when the lockfile changed (no npm ci on every run), "
+        "--prefer-offline; in the quick check only the tests of what changed (vitest --changed, jest --onlyChanged) and tsc --incremental",
+    ),
+    (
+        "Python",
+        re.compile(r"\b(pytest|pip3?|uv|tox|nox|poetry|mypy)\b"),
+        "Python: uv with its shared cache (uv sync / uv pip install, no fresh virtualenv per run while the lockfile is the same), "
+        "pytest -n auto (xdist) and only the tests of the changed modules in the quick check",
+    ),
+    (
+        "Java/Kotlin",
+        re.compile(r"(\bgradlew?\b|\bmvnw?\b|\bsbt\b)"),
+        "Java/Kotlin: Gradle daemon, build cache and parallel builds (org.gradle.caching=true, org.gradle.parallel=true, --configuration-cache), "
+        "for Maven the local repository kept and -T 1C, -o once it is filled; no clean before every build",
+    ),
+    (
+        "Go",
+        re.compile(r"\bgo (build|test|vet|run|install|generate)\b"),
+        "Go: GOCACHE and GOMODCACHE kept (go test caches results by itself), no -count=1 on every run, in the quick check only the packages that changed",
+    ),
+    (
+        "Docker",
+        re.compile(r"\bdocker(-compose| compose| buildx| build)\b"),
+        "Docker: layer cache (dependency files copied and installed before the sources, RUN --mount=type=cache for package managers, --cache-from)",
+    ),
+]
+BUILD_GENERAL = "Tests: in parallel, and in the quick check only those of what changed; the full suite stays in the check run"
+
+
+def build_tools(commands: list[str]) -> list[str]:
+    """The tools these commands build or test with, in the order of ``BUILD_TOOLS``."""
+    return [name for name, pattern, _hint in BUILD_TOOLS if any(pattern.search(c) for c in commands)]
+
+
+def build_hints(tools: list[str]) -> list[str]:
+    hints = {name: hint for name, _p, hint in BUILD_TOOLS}
+    return [hints[t] for t in tools] + [BUILD_GENERAL]
+
+
+@dataclass
+class BuildWaste:
+    work: int  # members' turns without their waiting
+    waiting: int  # members' waiting for jobs, in turns or between them
+    share: float  # waiting / work
+    top: list[tuple[str, int, int, int]]  # command, runs, members, total seconds: the build and test commands that cost most
+    quick: list[tuple[str, int, int, int]]  # repository, runs, median seconds, runs stopped after the limit
+    tools: list[str]
+
+
+async def build_time(session: AsyncSession, project_id: int, repos: list[Repository], agents: dict, since: datetime) -> BuildWaste | None:
+    """Where the members' time goes when they build and test: what they ran (jobs), how long, how many of them ran the
+    same; the quick checks; which tools (by the commands and the repositories' checks). None: nothing worth naming."""
+    members = {a.id for a in agents.values() if not a.is_manager}
+    rows = (
+        await session.execute(
+            select(Run.started_at, Run.finished_at, Run.job_wait_seconds).where(Run.project_id == project_id, Run.agent_id.in_(members), Run.created_at >= since, Run.started_at.is_not(None), Run.finished_at.is_not(None))
+        )
+    ).all()
+    work = int(sum(max((finished - started).total_seconds() - (wait or 0), 0) for started, finished, wait in rows))
+    jobs = (
+        await session.execute(
+            select(Job.agent_id, Job.command, Job.status, Job.created_at, Job.finished_at).where(
+                Job.project_id == project_id, Job.agent_id.in_(members), Job.action_run_id.is_(None), Job.created_at >= since, Job.finished_at.is_not(None)
+            )
+        )
+    ).all()
+    waiting = 0
+    per_command: dict[str, list[tuple[int | None, int]]] = defaultdict(list)
+    quick: dict[str, list[int]] = defaultdict(list)
+    for agent_id, command, status, created_at, finished_at in jobs:
+        took = max(int((finished_at - created_at).total_seconds()), 0)
+        if command.startswith(QUICK_CHECK_MARK):
+            quick[command.splitlines()[0].removeprefix(QUICK_CHECK_MARK).strip()].append(took)  # also one stopped after the limit
+        elif status not in ENDED:
+            continue  # a server that was stopped: nobody waited for it
+        else:
+            per_command[command_key(command)].append((agent_id, took))
+        waiting += took
+    if waiting < BUILD_MIN_WAITING:
+        return None
+    share = waiting / max(work, 1)
+    slow_quick = [(name, len(t), int(median(t)), sum(1 for x in t if x >= QUICK_CHECK_LIMIT - 5)) for name, t in quick.items() if len(t) >= 3 and median(t) >= BUILD_SLOW_QUICK]
+    if share < BUILD_MIN_SHARE and not slow_quick:
+        return None
+    building = {key: runs for key, runs in per_command.items() if build_tools([key]) and median(t for _a, t in runs) >= SLOW_SECONDS}
+    top = sorted(((key, len(runs), len({a for a, _t in runs}), sum(t for _a, t in runs)) for key, runs in building.items()), key=lambda c: -c[3])[:3]
+    if not top and not slow_quick:
+        return None  # the wait is not for builds or tests (a long measurement, a server): _job_waiting names it
+    commands = list(building) + [c for r in repos for c in (r.check_command, r.quick_check_command) if c]
+    return BuildWaste(work, waiting, share, top, sorted(slow_quick, key=lambda q: -q[2]), build_tools(commands))
+
+
+
+def build_finding(b: BuildWaste, project: str) -> Finding:
+    parts = []
+    if b.top:
+        parts.append("Slowest builds and tests: " + "; ".join(f"`{truncate(c, 70)}` {n} runs by {m} member{'s' if m != 1 else ''}, {duration(t)} in all" for c, n, m, t in b.top) + ".")
+        if any(m >= 3 for _c, _n, m, _t in b.top):
+            parts.append("Several members build the same: each of them from scratch unless they share a compile cache.")
+    for name, runs, took, stopped in b.quick:
+        parts.append(f"The quick check of {name}: {duration(took)} at the median in {runs} runs" + (f", {stopped} stopped after {QUICK_CHECK_LIMIT // 60} min and skipped" if stopped else "") + ".")
+    return Finding(
+        "build_waste",
+        70 if b.share >= 2 else 55,
+        f"Members waited {duration(b.waiting)} for builds and tests against {duration(b.work)} of work",
+        " ".join(parts),
+        f"Have builds made cheaper without checking less (one ticket \"{BUILD_TICKET}{project}\"): " + "; ".join(build_hints(b.tools)) + ".",
+    )
+
+
+async def build_waste(session: AsyncSession, project: Project, repos: list[Repository], agents: dict, since: datetime) -> Finding | None:
+    b = await build_time(session, project.id, repos, agents, since)
+    return build_finding(b, project.name) if b is not None else None
+
+
+async def builds_due(session: AsyncSession, project: Project, b: BuildWaste, now: datetime) -> bool:
+    """Whether the manager is to be told by itself: no ticket for it is open, and it was never told, or the waiting grew
+    clearly beyond what it was then, or a ticket for it was done since and the cooldown has passed. Not every day the same."""
+    title = func.lower(Task.title).like(f"{BUILD_TICKET}{project.name}%".lower())
+    tickets = (await session.execute(select(Task.status, Task.archived_at, Task.updated_at).where(Task.project_id == project.id, title))).all()
+    if any(status != TaskStatus.DONE and archived is None for status, archived, _u in tickets):
+        return False
+    if project.builds_told_at is None:
+        return True
+    done = max((updated for status, _a, updated in tickets if status == TaskStatus.DONE), default=None)
+    cooldown = timedelta(days=float(await settings_service.get(session, "checks_cooldown_days")))
+    if done is not None and done > project.builds_told_at and now - done >= cooldown:
+        return True
+    return b.share >= BUILD_MIN_SHARE and b.share * 100 >= await _growth(session) * (project.builds_told_share or 0)

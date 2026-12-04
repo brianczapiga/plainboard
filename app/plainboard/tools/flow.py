@@ -8,6 +8,8 @@ import shlex
 
 from pydantic import BaseModel, Field
 
+from plainboard_protocol import QUICK_CHECK_FOLDER
+
 from ..models import Assignment, JobStatus, Landing, LandingStatus, Repository, Run, utcnow
 from ..orchestration import prompts
 from ..orchestration.runner_client import RunnerError
@@ -20,7 +22,7 @@ from ..services import timing as timing_service
 from ..services.errors import WaitEnded
 from .registry import MANAGER, ToolContext, ToolError, tool
 
-QUICK_CHECK_SECONDS = 600  # a quick check that takes longer is not one: it is stopped and the branch goes on
+QUICK_CHECK_SECONDS = flow_check_service.QUICK_CHECK_LIMIT  # a quick check that takes longer is not one: it is stopped and the branch goes on
 NOT_AS_PUSHED = 97  # exit code: the clone is not on the commit that is handed over
 
 
@@ -51,14 +53,22 @@ async def _repository(ctx: ToolContext, name: str) -> Repository:
     return repo
 
 
+QUICK_CHECK_TREES = QUICK_CHECK_FOLDER  # in the agent's folder: one worktree per repository for the quick check, kept between runs
+
+
 def quick_check_script(folder: str, branch: str, head: str, command: str) -> str:
     """The quick check on exactly ``head``: where the agent has that commit checked out with nothing
-    uncommitted (its clone or one of its worktrees: the build cache is warm there), else in a
-    worktree that is thrown away afterwards."""
+    uncommitted (its clone or one of its worktrees: the build cache is warm there), else in a worktree
+    of the agent's that stays (``QUICK_CHECK_TREES``): moved to that commit, what git ignores (the
+    build folder) kept, so the next quick check builds incrementally. A fresh folder each time built
+    everything anew, and a shared compile cache missed too (seen: 0 of 11 hits, 7 min per quick check).
+    PlainBoard's sweep deletes its build folder after some idle hours like any other."""
     q = shlex.quote
+    tree = q(f"{QUICK_CHECK_TREES}/{folder}")
     return "\n".join(
         [
             flow_check_service.QUICK_CHECK_MARK + folder,  # so its time can be measured (services/flow_check.py)
+            f'kept="$PWD/"{tree}',
             f"cd {q(folder)} || exit {NOT_AS_PUSHED}",
             "where=$(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | while IFS= read -r tree; do",
             f'if [ "$(git -C "$tree" rev-parse HEAD 2>/dev/null)" = "{head}" ] && git -C "$tree" diff --quiet HEAD 2>/dev/null; then printf "%s" "$tree"; break; fi',
@@ -68,11 +78,12 @@ def quick_check_script(folder: str, branch: str, head: str, command: str) -> str
             "exit $?",
             "fi",
             f"git cat-file -e {head}^{{commit}} 2>/dev/null || git fetch -q origin {q(branch)} || exit {NOT_AS_PUSHED}",
-            f'tmp=$(mktemp -d) && git worktree add -q --detach "$tmp/tree" {head} || exit {NOT_AS_PUSHED}',
-            f'(\ncd "$tmp/tree" || exit {NOT_AS_PUSHED}\n{command.strip()}\n)',
-            "rc=$?",
-            'git worktree remove --force "$tmp/tree" >/dev/null 2>&1; rm -rf "$tmp"',
-            "exit $rc",
+            f'if ! {{ [ -e "$kept/.git" ] && git -C "$kept" checkout -q -f --detach {head} 2>/dev/null && git -C "$kept" clean -q -fd; }}; then',
+            'rm -rf "$kept"; git worktree prune; mkdir -p "$(dirname "$kept")"',
+            f'git worktree add -q -f --detach "$kept" {head} || exit {NOT_AS_PUSHED}',
+            "fi",
+            f'(\ncd "$kept" || exit {NOT_AS_PUSHED}\n{command.strip()}\n)',
+            "exit $?",
         ]
     )
 

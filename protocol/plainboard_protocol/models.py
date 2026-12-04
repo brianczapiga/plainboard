@@ -16,6 +16,7 @@ Toolset = Literal["full", "board", "read", "none"]
 DEFAULT_ACCOUNT = "default"
 ACCOUNT_KEY_PATTERN = r"^[A-Za-z0-9_-]{1,40}$"
 SCRATCH = ".scratch"  # an agent's folder for work data, in its workspace (made by the runner, counted to its project)
+QUICK_CHECK_FOLDER = ".quick-check"  # in an agent's workspace: worktrees of pushed commits the quick check runs in, kept warm
 
 
 class ModelInfo(BaseModel):
