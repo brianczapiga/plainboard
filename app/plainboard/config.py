@@ -24,6 +24,7 @@ class Config(BaseSettings):
     internal_url: str = "http://app:8080"
     password: str | None = None
     oidc_mode: Literal["local", "linked", "native"] = "local"
+    oidc_auto_redirect: bool = False
     oidc_issuer: str = ""
     mcp_oauth_resource: str = ""
     oidc_client_id: str = ""

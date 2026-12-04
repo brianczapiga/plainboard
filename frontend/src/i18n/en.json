@@ -20,6 +20,7 @@
     "password": "Password",
     "signIn": "Sign in",
     "signInOidc": "Sign in with your identity provider",
+    "redirectingOidc": "Redirecting to your identity provider…",
     "localAdminSignIn": "Local admin sign-in",
     "linkOidc": "Link identity provider account",
     "oidcLinked": "Linked to your identity provider account.",
