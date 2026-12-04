@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { memo, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useArchivedTasks, useTasks } from "../api/queries";
 import { AppWindow, Check, Copy } from "lucide-react";
@@ -12,6 +12,7 @@ import { Lightbox } from "./Lightbox";
 import { VideoThumb } from "./VideoThumb";
 import { linkMentions, MentionChip, usePeopleMap } from "./Mentions";
 import { MermaidBlock } from "./MermaidBlock";
+import { ActionButton } from "../features/actions/ActionRun";
 
 // Not inside words, URL paths or entities ("a#1", "x/#1", "&#1"), but "#1/#2" links both.
 const TICKET_REF = /(?<![\w#&])(?<![^\s\d]\/)#(\d+)\b/g;
@@ -248,6 +249,8 @@ export function CodeBlock({ text, children, alwaysCopy }: { text: string; childr
 // types on every render and remount every code block (its horizontal scroll position would jump back).
 function MdLink({ node: _node, ...props }: ComponentProps<"a"> & { node?: unknown }) {
   const people = usePeopleMap();
+  const action = props.href?.match(/^action:(\d+)$/);
+  if (action) return <ActionButton id={Number(action[1])}>{props.children}</ActionButton>;
   const ticket = props.href?.match(/^#ticket-(\d+)$/);
   if (ticket) return <TicketLink number={Number(ticket[1])}>{props.children}</TicketLink>;
   const person = people.get(props.href?.match(/^#mention-(.+)$/)?.[1] ?? "");
@@ -273,6 +276,9 @@ const MD_COMPONENTS: Components = {
   ),
 };
 
+/** `action:ID` links become run buttons (#213); every other address goes through react-markdown's safe filter. */
+const keepActions = (url: string) => (/^action:\d+$/.test(url) ? url : defaultUrlTransform(url));
+
 /** Memoized: a streaming delta or a new message re-renders the list, but not the Markdown of the unchanged messages. */
 export const Markdown = memo(function Markdown({ children, className }: { children: string; className?: string }) {
   const people = usePeopleMap();
@@ -280,7 +286,7 @@ export const Markdown = memo(function Markdown({ children, className }: { childr
   const plugins = useMemo(() => [remarkGfm, linkTickets, markOpenMermaid, mentions], [mentions]);
   return (
     <div className={clsx("prose-chat break-words", className)}>
-      <ReactMarkdown remarkPlugins={plugins} components={MD_COMPONENTS}>
+      <ReactMarkdown remarkPlugins={plugins} components={MD_COMPONENTS} urlTransform={keepActions}>
         {children}
       </ReactMarkdown>
     </div>

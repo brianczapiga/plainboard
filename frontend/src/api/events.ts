@@ -264,6 +264,9 @@ function handle(qc: QueryClient, pid: number, event: ServerEvent) {
     case "schedule":
       invalidateSoon(qc, qk.schedules(pid));
       break;
+    case "actions":
+      invalidateSoon(qc, qk.actions(pid));
+      break;
     case "mcp":
       invalidateSoon(qc, qk.mcp(pid));
       break;
