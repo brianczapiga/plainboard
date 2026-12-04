@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, KeyRound, Plus, Trash2 } from "lucide-react"
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../api/client";
-import { qk, useAccounts, useMe, useUsers } from "../../api/queries";
+import { qk, useAccounts, useAuth, useUsers } from "../../api/queries";
 import type { RunnerInfo, User } from "../../api/types";
 import { Avatar, squarePicture } from "../../components/Avatar";
 import { PictureField } from "../../components/PictureField";
@@ -13,7 +13,9 @@ import { Badge, Button, ErrorText, Field, FieldRow, IconButton, Input, Toggle } 
 export function UsersEditor() {
   const { t } = useTranslation();
   const qc = useQueryClient();
-  const me = useMe();
+  const auth = useAuth().data;
+  const me = auth?.user;
+  const canUnlink = auth?.oidc_mode === "linked";
   const users = useUsers();
   const [error, setError] = useState<unknown>(null);
   const [adding, setAdding] = useState(false);
@@ -34,7 +36,7 @@ export function UsersEditor() {
     <div className="space-y-3">
       <ul className="divide-y divide-line rounded-sm ring-1 ring-line">
         {(users.data ?? []).map((user) => (
-          <UserRow key={user.id} user={user} self={user.id === me?.id} onChange={run} />
+          <UserRow key={user.id} user={user} self={user.id === me?.id} canUnlink={canUnlink} onChange={run} />
         ))}
       </ul>
       {adding ? (
@@ -49,7 +51,7 @@ export function UsersEditor() {
   );
 }
 
-function UserRow({ user, self, onChange }: { user: User; self: boolean; onChange: (action: () => Promise<unknown>) => Promise<boolean> }) {
+function UserRow({ user, self, canUnlink, onChange }: { user: User; self: boolean; canUnlink: boolean; onChange: (action: () => Promise<unknown>) => Promise<boolean> }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const [password, setPassword] = useState<string | null>(null);
@@ -105,7 +107,7 @@ function UserRow({ user, self, onChange }: { user: User; self: boolean; onChange
         </div>
       )}
       {user.admin_from_oidc && <p className="text-fg-3">{t("users.oidcAdmin")}</p>}
-      {open && user.oidc_linked && (
+      {open && canUnlink && user.oidc_linked && (
         <Button size="sm" onClick={() => confirm(t("users.confirmUnlinkOidc", { name: user.name })) && onChange(() => api.del(`/users/${user.id}/oidc`))}>
           {t("users.unlinkOidc")}
         </Button>

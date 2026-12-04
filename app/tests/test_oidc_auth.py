@@ -250,6 +250,18 @@ def test_oidc_logout_ends_the_session_at_the_provider(client, oidc_env, provider
     assert client.get(ORIGIN + "/api/auth/status").json()["user"] is None
 
 
+def test_native_admin_cannot_unlink_an_oidc_identity(client, oidc_env, provider):
+    oidc_env("native", ADMIN_SUBJECTS='["test-user"]')
+    client.cookies.clear()
+    assert _complete(client, _state(client)["state"][0]).headers["location"] == "/"
+    me = client.get(ORIGIN + "/api/auth/status").json()["user"]
+    assert me["is_admin"] and me["oidc_linked"]
+
+    response = client.delete(ORIGIN + f"/api/users/{me['id']}/oidc", headers={"Origin": ORIGIN})
+    assert response.status_code == 403
+    assert client.get(ORIGIN + "/api/auth/status").json()["user"]["oidc_linked"]
+
+
 def test_an_admin_unlinks_someone(client, oidc_env, provider):
     oidc_env("linked")
     client.cookies.clear()
