@@ -35,7 +35,7 @@ async def running_for_assignment(session: AsyncSession, assignment_id: int) -> l
 
 
 async def recent_for_agent(session: AsyncSession, agent_id: int) -> list[Job]:
-    q = select(Job).where(Job.agent_id == agent_id).order_by(Job.id.desc()).limit(RECENT_JOBS)
+    q = select(Job).where(Job.agent_id == agent_id, Job.action_run_id.is_(None)).order_by(Job.id.desc()).limit(RECENT_JOBS)  # actions' runs are not its own
     return list((await session.scalars(q)).all())
 
 
