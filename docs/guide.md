@@ -724,3 +724,54 @@ You ──chat──▶ Manager ──delegate──▶ Agent A ─┐
   light and dark, following your system until you choose. The choice is kept per browser. A design
   is one stylesheet and a theme one block of colour tokens, so adding your own is a small change
   (see "Add a design or a theme" in [ARCHITECTURE.md](../ARCHITECTURE.md)).
+
+## OpenID Connect browser sign-in
+
+Configure the app container with the `PLAINBOARD_OIDC_*` environment variables in
+[the example configuration](../.env.example). Compose users should pass them under the app's
+`environment` section or through an app-specific `env_file`. Keep the client secret outside source control.
+
+- `local` (default) preserves PlainBoard's password setup and login.
+- `linked` enables OIDC alongside password login. Sign in to PlainBoard, then use **Link identity provider account**
+  in account settings. Sign in to the identity provider to complete the link. PlainBoard matches the issuer and
+  subject on future logins. Existing accounts can use this mode to establish links before switching to native.
+- `native` requires OIDC for browser login. The first account must qualify as an OIDC admin. Subsequent unlinked
+  identities can create a regular account if provisioning is enabled. Existing linked users keep their projects.
+
+For Keycloak, create a confidential OIDC client with Standard Flow enabled and register the exact external
+`/api/auth/oidc/callback` URL. Set the issuer to the realm URL and use the client secret. Use HTTPS for both endpoints.
+If using groups, configure a group-membership mapper to emit the configured claim in ID tokens, including ID tokens
+issued during refresh. Configuration lists are JSON arrays. Match Keycloak's claim values exactly, including
+leading slashes when full group paths are used. Admin subject mappings use the stable OIDC `sub` claim.
+
+Login groups govern OIDC admission. Admin subjects and groups grant installation-admin rights. The admin group
+login exception is off by default. Turning it on lets an admin **group** satisfy login admission. A named admin still
+needs a required login group. Group changes are picked up at the next sign-in and whenever the browser session
+refreshes. Admin rights from the provider are shown in **Settings → People** like any other, but hold only in OIDC
+browser sessions: the same person's password sessions and personal MCP/API tokens work without them. Rights an admin
+grants in PlainBoard are never taken away by the provider. Project roles always come from PlainBoard.
+
+PlainBoard refreshes the browser session every `PLAINBOARD_OIDC_REFRESH_INTERVAL_SECONDS` and checks the groups
+again. This needs a refresh token: Keycloak issues one by default. Enable `PLAINBOARD_OIDC_OFFLINE_ACCESS` to request
+`offline_access` instead, and allow the scope on the Keycloak client and user. With login or admin groups
+configured, a sign-in without a refresh token is refused, since the groups could not be checked again. Without
+group rules there is nothing to check again, and such a session lasts `PLAINBOARD_OIDC_SESSION_MAX_AGE_SECONDS`.
+PlainBoard encrypts refresh credentials with its data-directory key. Once refresh is due, PlainBoard needs to reach
+the configured provider to proceed. If the provider rejects the credential, the browser must sign in again.
+
+Signing out of an OIDC session also signs out at the provider: PlainBoard revokes the refresh token and sends the
+browser to the provider's logout page, which returns to PlainBoard's start page. Add that address (the origin of the
+redirect URI followed by `/`) to the client's **Valid post logout redirect URIs** in Keycloak.
+
+In linked mode, **Account** shows whether your identity is linked and lets you unlink it. Admins can unlink anyone's
+identity under **Settings → People** (click the person), for example to link a different one. Unlinking signs that
+person's OIDC browsers out.
+
+The private published-docs login form currently requires password mode. Use `linked` if readers need
+that form while board users also use OIDC.
+
+For recovery in native mode, create and test a separate local installation-admin account before
+switching modes. Set `PLAINBOARD_OIDC_LOCAL_ADMIN_FALLBACK_USERS` to a JSON array of exact local usernames.
+The empty default disables fallback. Only enabled accounts with a local password and a locally
+assigned installation-admin role qualify. The account does not need an OIDC link. Removing a username
+from the list or removing its local admin rights ends access through its existing password sessions.

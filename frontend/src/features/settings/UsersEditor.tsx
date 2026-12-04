@@ -86,6 +86,7 @@ function UserRow({ user, self, onChange }: { user: User; self: boolean; onChange
           </span>
         </button>
         {user.is_admin && <Badge>{t("users.admin")}</Badge>}
+        {user.oidc_linked && <Badge tone="sky">{t("users.oidcLinked")}</Badge>}
         {!user.enabled && <Badge tone="amber">{t("users.disabled")}</Badge>}
         <IconButton label={t("users.newPassword")} onClick={() => setPassword(password === null ? "" : null)}>
           <KeyRound className="size-4" />
@@ -102,6 +103,12 @@ function UserRow({ user, self, onChange }: { user: User; self: boolean; onChange
           {!user.is_admin && <Toggle checked={user.may_create_projects} onChange={(v) => patch({ may_create_projects: v })} label={t("users.mayCreate")} />}
           <Toggle checked={user.enabled} onChange={(v) => patch({ enabled: v })} label={t("users.enabled")} />
         </div>
+      )}
+      {user.admin_from_oidc && <p className="text-fg-3">{t("users.oidcAdmin")}</p>}
+      {open && user.oidc_linked && (
+        <Button size="sm" onClick={() => confirm(t("users.confirmUnlinkOidc", { name: user.name })) && onChange(() => api.del(`/users/${user.id}/oidc`))}>
+          {t("users.unlinkOidc")}
+        </Button>
       )}
       {open && <UserProfile user={user} patch={patch} picture={picture} />}
       {limited && open && <UserLimits user={user} patch={patch} />}

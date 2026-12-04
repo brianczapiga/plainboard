@@ -154,6 +154,7 @@ async def update(
         user.session_version += 1  # every browser signs in again
     if is_admin is not None:
         user.is_admin = is_admin
+        user.admin_from_oidc = False  # decided here now; the provider's groups only ever add to it
     if may_create_projects is not None:
         user.may_create_projects = may_create_projects
     if may_use_shared is not None:

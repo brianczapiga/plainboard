@@ -1,7 +1,9 @@
 from functools import cached_property, lru_cache
 from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,6 +23,23 @@ class Config(BaseSettings):
     # How the runner reaches this app (tool calls from agents).
     internal_url: str = "http://app:8080"
     password: str | None = None
+    oidc_mode: Literal["local", "linked", "native"] = "local"
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: SecretStr = SecretStr("")
+    oidc_redirect_uri: str = ""
+    oidc_scopes: list[str] = Field(default_factory=lambda: ["openid", "profile"])
+    oidc_offline_access: bool = False
+    oidc_signing_algorithm: Literal["RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "PS256", "PS384", "PS512", "EdDSA"] = "RS256"
+    oidc_group_claim: str = "groups"
+    oidc_login_groups: list[str] = Field(default_factory=list)
+    oidc_admin_groups: list[str] = Field(default_factory=list)
+    oidc_admin_subjects: list[str] = Field(default_factory=list)
+    oidc_admin_group_satisfies_login_requirement: bool = False
+    oidc_local_admin_fallback_users: list[str] = Field(default_factory=list)
+    oidc_provision_users: bool = True
+    oidc_refresh_interval_seconds: int = Field(default=300, gt=0)
+    oidc_session_max_age_seconds: int = Field(default=86400, gt=0, le=2592000)
     max_upload_mb: int = 50
     max_import_mb: int = 4096  # a project file (services/transfer.py), compressed; what it unpacks to is capped there
     # Security (api/guard.py). A separate address for previews, e.g. https://preview.example.com: agents'
@@ -64,6 +83,20 @@ class Config(BaseSettings):
     # Workspaces as seen by the runner container.
     workspaces_root: str = "/workspaces"
     runner_uploads_dir: str = "/uploads"
+
+    @model_validator(mode="after")
+    def _valid_oidc_configuration(self) -> "Config":
+        if self.oidc_mode == "local":
+            return self
+        if not self.oidc_client_id or not self.oidc_client_secret.get_secret_value():
+            raise ValueError("OIDC requires a client ID and secret")
+        for setting in (self.oidc_issuer, self.oidc_redirect_uri):
+            url = urlsplit(setting)
+            if url.scheme != "https" or not url.hostname or url.username or url.query or url.fragment:
+                raise ValueError("OIDC issuer and redirect URI must be absolute HTTPS URLs")
+        if "openid" not in self.oidc_scopes or "offline_access" in self.oidc_scopes:
+            raise ValueError("OIDC scopes must include openid; configure offline_access separately")
+        return self
 
     @property
     def auto(self) -> bool:

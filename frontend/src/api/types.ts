@@ -691,6 +691,10 @@ export interface User {
   /** Browser notifications for mentions; they are recorded either way. */
   show_mentions: boolean;
   created_at: string;
+  /** An identity of the configured OIDC provider is linked. */
+  oidc_linked?: boolean;
+  /** Admin through the identity provider's groups, not set here. */
+  admin_from_oidc?: boolean;
 }
 
 /** What everyone signed in may know about a user. */
