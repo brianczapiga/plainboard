@@ -602,7 +602,7 @@ async def oauth_metadata(_request):
     async with sessionmaker()() as session:
         if not config.mcp_oauth_resource or not await token_service.enabled(session):
             return JSONResponse({"detail": "Not found"}, status_code=404)
-    return JSONResponse({"resource": config.mcp_oauth_resource, "authorization_servers": [config.oidc_issuer], "scopes_supported": ["mcp"]})
+    return JSONResponse({"resource": config.mcp_oauth_resource, "authorization_servers": [mcp_oauth.issuer(config)], "scopes_supported": [mcp_oauth.SCOPE]})
 
 
 class Endpoint:

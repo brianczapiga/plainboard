@@ -11,8 +11,8 @@ from pydantic import BaseModel, Field
 from ..config import get_config
 from ..models import User
 from ..schemas import UserOut
-from ..security import SESSION_COOKIE, SESSION_MAX_AGE
-from ..services import oidc
+from ..security import SESSION_COOKIE, SESSION_MAX_AGE, read_session_cookie
+from ..services import mcp_oauth, oidc
 from ..services import sessions as session_service
 from ..services import users as user_service
 from ..services.errors import ServiceError
@@ -110,13 +110,13 @@ def _signed_in_elsewhere(key: str) -> RedirectResponse:
                             headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
-async def _oidc_start(session: Session, request: Request, link_session: str | None = None) -> RedirectResponse:
+async def _oidc_start(session: Session, request: Request, link_session: str | None = None, *, mcp_request: str | None = None) -> RedirectResponse:
     config = get_config()
     if config.oidc_mode == "local" or (link_session and config.oidc_mode != "linked"):
         raise ServiceError("OIDC sign-in is disabled.", 404)
     browser = request.cookies.get(oidc.BROWSER_COOKIE) or secrets.token_urlsafe(32)
     try:
-        location = await oidc.begin(session, config, browser, link_session)
+        location = await oidc.begin(session, config, browser, link_session, mcp_request)
     except ServiceError as error:
         return _signed_in_elsewhere(oidc.error_key(error))
     redirect = RedirectResponse(location, status_code=303)
@@ -160,7 +160,7 @@ async def oidc_callback(
         return failed
     who = getattr(request.state, "principal", None)
     try:
-        user, subject, token, id_token, linking = await oidc.exchange(
+        user, subject, token, id_token, linking, mcp_request = await oidc.exchange(
             session, config, state, request.cookies.get(oidc.BROWSER_COOKIE, ""), code,
             who.session_id if who else "", who.user if who else None,
         )
@@ -170,6 +170,11 @@ async def oidc_callback(
         redirect = RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
         if not linking:
             cookie = await session_service.start_oidc(session, user, config, subject, token, id_token)
+            if mcp_request and (identity := read_session_cookie(cookie)):
+                if await mcp_oauth.bind(session, mcp_request, *identity):
+                    redirect.headers["Location"] = mcp_oauth.CONSENT_PATH + "?" + urlencode({"request": mcp_request})
+                else:
+                    redirect = _signed_in_elsewhere("expired")
             redirect.set_cookie(SESSION_COOKIE, cookie, max_age=config.oidc_session_max_age_seconds,
                                 httponly=True, samesite="lax", secure=secure_cookies(request))
     redirect.delete_cookie(oidc.BROWSER_COOKIE, path="/", secure=True, httponly=True)
