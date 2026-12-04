@@ -815,8 +815,9 @@ Login groups govern OIDC admission. Admin subjects and groups grant installation
 login exception is off by default. Turning it on lets an admin **group** satisfy login admission. A named admin still
 needs a required login group. Group changes are picked up at the next sign-in and whenever the browser session
 refreshes. Admin rights from the provider are shown in **Settings → People** like any other, but hold only in OIDC
-browser sessions: the same person's password sessions and personal MCP/API tokens work without them. Rights an admin
-grants in PlainBoard are never taken away by the provider. Project roles always come from PlainBoard.
+browser sessions and with MCP OAuth access tokens, whose groups are read again on every request: the same person's
+password sessions and personal MCP/API tokens work without them. Rights an admin grants in PlainBoard are never taken
+away by the provider. Project roles always come from PlainBoard.
 
 PlainBoard refreshes the browser session every `PLAINBOARD_OIDC_REFRESH_INTERVAL_SECONDS` and checks the groups
 again. This needs a refresh token: Keycloak issues one by default. Enable `PLAINBOARD_OIDC_OFFLINE_ACCESS` to request
