@@ -1,8 +1,8 @@
 """PlainBoard as an MCP server for a person's own AI client (Claude Desktop, Claude Code, Cursor, ...).
 
 ``/mcp`` speaks MCP over Streamable HTTP (the official SDK, stateless, JSON answers: no request stays
-open, behind Cloudflare's 100 s limit). It takes a personal token (services/personal_tokens.py) as
-Bearer and never the login cookie, so a page of another site can't use it with the browser's login.
+open, behind Cloudflare's 100 s limit). It accepts a personal token or an MCP OAuth access token
+as Bearer and never uses the browser's login cookie.
 
 Every tool acts as the token's person with exactly their rights: what changes something goes through
 the REST endpoint the UI uses, in this process (same rules in services/access.py, same side effects);
@@ -33,10 +33,11 @@ from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
+from ..config import get_config
 from ..db import sessionmaker
 from ..models import Attachment, Decision, DecisionStatus, Project, Run, RunStatus, Task
 from ..schemas import CustomerTextIn
-from ..services import access
+from ..services import access, mcp_oauth
 from ..services import agents as agent_service
 from ..services import board as board_service
 from ..services import landings as landing_service
@@ -52,6 +53,7 @@ from ..tools.registry import ToolError as AgentToolError
 from .guard import is_https
 
 PATH = "/mcp"
+METADATA_PATH = "/.well-known/oauth-protected-resource" + PATH
 WAIT_MAX = 50  # seconds a tool may wait: far below Cloudflare's 100 s
 TEXT_INLINE = 64 * 1024  # a text attachment up to this size comes back as text
 UPLOAD_MAX = 10 * 1024 * 1024
@@ -87,8 +89,14 @@ def caller() -> Caller:
 async def api(method: str, path: str, *, json: Any = None, params: dict | None = None, files: Any = None) -> Any:
     """One of PlainBoard's own endpoints, as the caller: its rule, its checks, its side effects."""
     c = caller()
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=c.app), base_url="http://plainboard.internal", timeout=WAIT_MAX) as client:
-        response = await client.request(method, path, json=json, params=params, files=files, headers={"Authorization": f"Bearer {c.secret}"})
+    async def internal_app(scope, receive, send):
+        if c.principal.mcp_oauth:
+            scope[access.MCP_PRINCIPAL_SCOPE] = c.principal
+        await c.app(scope, receive, send)
+
+    headers = {} if c.principal.mcp_oauth else {"Authorization": f"Bearer {c.secret}"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=internal_app), base_url="http://plainboard.internal", timeout=WAIT_MAX) as client:
+        response = await client.request(method, path, json=json, params=params, files=files, headers=headers)
     if response.status_code >= 400:
         try:
             detail = response.json().get("detail")
@@ -164,7 +172,7 @@ def tool(description: str, read: bool = True):  # noqa: ANN201
                 error = type(exc).__name__
                 raise
             finally:
-                assert c.principal.user is not None and c.principal.token_id is not None
+                assert c.principal.user is not None
                 async with sessionmaker()() as session:
                     await token_service.audit(session, c.principal.user.id, c.principal.token_id, fn.__name__, _project_of_call.get(), error)
 
@@ -589,6 +597,14 @@ def _base_url(conn: HTTPConnection) -> str:
     return f"{'https' if is_https(conn) else 'http'}://{host}"
 
 
+async def oauth_metadata(_request):
+    config = get_config()
+    async with sessionmaker()() as session:
+        if not config.mcp_oauth_resource or not await token_service.enabled(session):
+            return JSONResponse({"detail": "Not found"}, status_code=404)
+    return JSONResponse({"resource": config.mcp_oauth_resource, "authorization_servers": [config.oidc_issuer], "scopes_supported": ["mcp"]})
+
+
 class Endpoint:
     """``/mcp``: the token, the rate limit, then the SDK's Streamable HTTP transport."""
 
@@ -600,6 +616,7 @@ class Endpoint:
             stateless_http=True, json_response=True, transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False)
         )
         self.limit = token_service.RateLimit()
+        self.oauth_limit = token_service.RateLimit()
 
     def run(self):  # noqa: ANN201
         """The SDK's task group, for the app's lifespan."""
@@ -608,21 +625,38 @@ class Endpoint:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         conn = HTTPConnection(scope)
         scheme, _, secret = conn.headers.get("authorization", "").partition(" ")
+        secret = secret.strip() if scheme.lower() == "bearer" else ""
+        config = get_config()
+        principal = None
         async with sessionmaker()() as session:
             if not await token_service.enabled(session):
                 await JSONResponse({"detail": "The MCP server is switched off on this PlainBoard."}, status_code=404)(scope, receive, send)
                 return
-            found = await token_service.authenticate(session, secret.strip()) if scheme.lower() == "bearer" else None
-        if found is None:
-            challenge = {"WWW-Authenticate": 'Bearer realm="PlainBoard"'}
-            await JSONResponse({"detail": "A personal token is needed (Your account → MCP / API access)."}, status_code=401, headers=challenge)(scope, receive, send)
+            if found := await token_service.authenticate(session, secret):
+                user, token = found
+                principal = Principal(user=user, token_id=token.id, read_only=token.read_only)
+                allowed = self.limit.allow(token.id)
+            elif secret and config.mcp_oauth_resource and not secret.startswith(token_service.PREFIX):
+                try:
+                    principal = await mcp_oauth.authenticate(session, config, secret)
+                except mcp_oauth.ProviderUnavailable:
+                    await JSONResponse({"detail": "The sign-in provider is temporarily unavailable."}, status_code=503)(scope, receive, send)
+                    return
+                if principal is not None:
+                    allowed = self.oauth_limit.allow(principal.user.id)
+        if principal is None:
+            detail = "A personal token is needed (Your account → MCP / API access)."
+            challenge = 'Bearer realm="PlainBoard"'
+            if config.mcp_oauth_resource:
+                detail = "Sign in with OAuth or use a PlainBoard personal token."
+                origin = config.mcp_oauth_resource.removesuffix(PATH)
+                challenge += f', resource_metadata="{origin}{METADATA_PATH}", scope="mcp"'
+            await JSONResponse({"detail": detail}, status_code=401, headers={"WWW-Authenticate": challenge})(scope, receive, send)
             return
-        user, token = found
-        if not self.limit.allow(token.id):
+        if not allowed:
             await JSONResponse({"detail": "Too many requests: slow down."}, status_code=429, headers={"Retry-After": "10"})(scope, receive, send)
             return
-        principal = Principal(user=user, token_id=token.id, read_only=token.read_only)
-        reset = _caller.set(Caller(self.app, principal, secret.strip(), _base_url(conn)))
+        reset = _caller.set(Caller(self.app, principal, secret, _base_url(conn)))
         try:
             await self.server.session_manager.handle_request(scope, receive, send)
         finally:

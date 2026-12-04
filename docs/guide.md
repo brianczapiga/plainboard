@@ -619,8 +619,19 @@ changing your account. The MCP server never accepts the browser login, so no oth
 it. Each token may send 120 requests a minute; every tool call is recorded (who, which tool, which
 project, when; table `mcp_calls`, kept 90 days). Revoke a token and it stops at once; a person who is
 switched off has no working token. An admin can switch MCP and all personal tokens off in the same
-section. Clients that only sign in with OAuth (e.g. Claude's custom connectors in the browser) are not
-supported yet: use a client that can send a header, or `mcp-remote` as above.
+section.
+
+### MCP sign-in with OAuth
+
+With browser OIDC configured, set `PLAINBOARD_MCP_OAUTH_RESOURCE` to the public HTTPS
+MCP URL (for example, `https://board.example.com/mcp`). PlainBoard advertises its OIDC
+issuer to MCP clients. Configure an OAuth client at that issuer with Authorization Code
+and PKCE and register the client's callback URL. Configure the issuer to send signed
+JWT access tokens with the MCP URL as the sole audience and the `mcp` scope.
+The user must first connect their identity through browser OIDC. MCP uses their current
+PlainBoard project roles and evaluates OIDC admission and admin rules against the access
+token. If those rules use groups, include the group claim in access tokens.
+Personal tokens remain available for integrations that send a Bearer header.
 
 ## How work flows
 

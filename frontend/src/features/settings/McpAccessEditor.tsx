@@ -3,6 +3,7 @@ import { KeyRound, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../api/client";
+import { useMeta } from "../../api/queries";
 import type { PersonalToken } from "../../api/types";
 import { timeAgo } from "../../lib/format";
 import { Button, ErrorText, Field, IconButton, Input, Select, Textarea, Toggle } from "../../components/ui";
@@ -22,6 +23,7 @@ export function McpAccessEditor({ enabled, admin, onToggle }: { enabled: boolean
   const [created, setCreated] = useState<PersonalToken | null>(null);
   const [error, setError] = useState<unknown>(null);
   const url = `${window.location.origin}/mcp`;
+  const oauthUrl = useMeta().data?.mcp_oauth_resource;
   const secret = created?.token ?? "<token>";
 
   const change = async (action: () => Promise<void>) => {
@@ -64,6 +66,13 @@ export function McpAccessEditor({ enabled, admin, onToggle }: { enabled: boolean
         <p className="text-you-fg">{t("mcp.off")}</p>
       ) : (
         <>
+          {oauthUrl && (
+            <section className="space-y-2">
+              <h3 className="caps rule-b pb-1.5">{t("mcp.oauthTitle")}</h3>
+              <p className="text-fg-3">{t("mcp.oauthHint")}</p>
+              <Field label={t("mcp.serverUrl")}><Input readOnly value={oauthUrl} /></Field>
+            </section>
+          )}
           <section className="space-y-2">
             <h3 className="caps rule-b pb-1.5">{t("mcp.tokens")}</h3>
             {(tokens.data?.length ?? 0) > 0 && (

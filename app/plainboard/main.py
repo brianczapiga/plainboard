@@ -128,6 +128,7 @@ def create_app() -> FastAPI:
     # PlainBoard as an MCP server for a person's own AI client: a personal token, never the login cookie.
     app.state.mcp = mcp_server.Endpoint(app)
     app.add_route(mcp_server.PATH, app.state.mcp, methods=["GET", "POST", "DELETE"], include_in_schema=False)
+    app.add_route(mcp_server.METADATA_PATH, mcp_server.oauth_metadata, methods=["GET"], include_in_schema=False)
     _mount_spa(app, get_config().static_dir)
     app.add_middleware(docs_public.DocHost)  # a doc site's own domain: that site and nothing else
     app.add_middleware(Guard)  # outermost: before anything else sees the request

@@ -25,6 +25,7 @@ class Config(BaseSettings):
     password: str | None = None
     oidc_mode: Literal["local", "linked", "native"] = "local"
     oidc_issuer: str = ""
+    mcp_oauth_resource: str = ""
     oidc_client_id: str = ""
     oidc_client_secret: SecretStr = SecretStr("")
     oidc_redirect_uri: str = ""
@@ -86,6 +87,11 @@ class Config(BaseSettings):
 
     @model_validator(mode="after")
     def _valid_oidc_configuration(self) -> "Config":
+        if self.mcp_oauth_resource:
+            resource = urlsplit(self.mcp_oauth_resource)
+            if (self.oidc_mode == "local" or resource.scheme != "https" or not resource.hostname
+                    or resource.username is not None or resource.path != "/mcp" or resource.query or resource.fragment):
+                raise ValueError("MCP OAuth requires OIDC and an absolute HTTPS resource URL ending in /mcp")
         if self.oidc_mode == "local":
             return self
         if not self.oidc_client_id or not self.oidc_client_secret.get_secret_value():

@@ -102,7 +102,7 @@ class RateLimit:
         return True
 
 
-async def audit(session: AsyncSession, user_id: int, token_id: int, tool: str, project_id: int | None, error: str = "") -> None:
+async def audit(session: AsyncSession, user_id: int, token_id: int | None, tool: str, project_id: int | None, error: str = "") -> None:
     """One tool call in the audit (who, which tool, which project, when); older entries go after AUDIT_DAYS."""
     call = McpCall(user_id=user_id, token_id=token_id, tool=tool[:60], project_id=project_id, ok=not error, error=error[:300])
     session.add(call)
