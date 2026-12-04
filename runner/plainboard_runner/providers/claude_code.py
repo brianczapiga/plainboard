@@ -121,9 +121,20 @@ MODELS = [
     ModelInfo(id="claude-haiku-5-5", label="Claude Haiku 5.5", tier="small"),
     ModelInfo(id="claude-fable-5-2", label="Claude Fable 5.2", tier="xlarge"),
     ModelInfo(id="claude-fable-5-1", label="Claude Fable 5.1", tier="xlarge"),
+    # Claude Code's further models, newest first, after the ones above: the first of a size class is its
+    # default. Mythos needs an account cleared for it; one that is not gets the API's error, no other model.
+    ModelInfo(id="claude-mythos-5-2", label="Claude Mythos 5.2", tier="xlarge"),
+    ModelInfo(id="claude-mythos-5-1", label="Claude Mythos 5.1", tier="xlarge"),
+    ModelInfo(id="claude-fable-5", label="Claude Fable 5", tier="xlarge"),
+    ModelInfo(id="claude-opus-5", label="Claude Opus 5", tier="large"),
+    ModelInfo(id="claude-sonnet-5", label="Claude Sonnet 5", tier="medium"),
+    ModelInfo(id="claude-opus-4-8", label="Claude Opus 4.8", tier="large"),
+    ModelInfo(id="claude-opus-4-7", label="Claude Opus 4.7", tier="large"),
+    ModelInfo(id="claude-opus-4-6", label="Claude Opus 4.6", tier="large"),
+    ModelInfo(id="claude-haiku-4-5", label="Claude Haiku 4.5", tier="small"),
 ]
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
-TIER_HINTS = {"fable": "xlarge", "opus": "large", "sonnet": "medium", "haiku": "small"}
+TIER_HINTS = {"mythos": "xlarge", "fable": "xlarge", "opus": "large", "sonnet": "medium", "haiku": "small"}
 CLI_MODELS_TTL_SECONDS = 3600  # how long Claude Code's own list of models (cli_models) is kept
 # What Claude Code says when a turn is turned away because a plan limit is used up, e.g. "You've hit
 # your 5-hour limit · resets 7:10pm (UTC)", or in older versions "Claude AI usage limit reached|<unix time>".
