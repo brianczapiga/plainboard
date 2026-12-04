@@ -101,9 +101,9 @@ async def tokens(client: httpx.AsyncClient, config: Config, metadata: dict, data
     )
 
 
-async def verified_claims(
-    client: httpx.AsyncClient, config: Config, metadata: dict, token: str, *, nonce: str | None = None,
-) -> dict:
+async def _signed_claims(
+    client: httpx.AsyncClient, config: Config, metadata: dict, token: str, audience: str,
+) -> tuple[dict, dict]:
     try:
         header = jwt.get_unverified_header(token)
     except jwt.PyJWTError:
@@ -127,19 +127,39 @@ async def verified_claims(
         key = jwt.PyJWK.from_dict(matches[0], algorithm=config.oidc_signing_algorithm)
         claims = jwt.decode(
             token, key.key, algorithms=[config.oidc_signing_algorithm],
-            issuer=config.oidc_issuer, audience=config.oidc_client_id,
+            issuer=config.oidc_issuer, audience=audience,
             options={"require": ["iss", "sub", "aud", "iat", "exp"]}, leeway=CLOCK_LEEWAY_SECONDS,
         )
+        if not claims["sub"] or len(claims["sub"]) > 255:
+            raise ValueError("Invalid subject")
+        return header, claims
+    except (jwt.PyJWTError, ValueError, TypeError, KeyError, AttributeError):
+        raise InvalidCredentials() from None
+
+
+async def verified_claims(
+    client: httpx.AsyncClient, config: Config, metadata: dict, token: str, *, nonce: str | None = None,
+) -> dict:
+    _, claims = await _signed_claims(client, config, metadata, token, config.oidc_client_id)
+    try:
         audience = claims["aud"]
         if ("azp" in claims or isinstance(audience, list) and len(audience) > 1) and claims.get("azp") != config.oidc_client_id:
             raise ValueError("Wrong authorized party")
-        if not claims["sub"] or len(claims["sub"]) > 255:
-            raise ValueError("Invalid subject")
         if nonce is not None and not secrets.compare_digest(str(claims.get("nonce", "")), nonce):
             raise ValueError("Wrong nonce")
         return claims
     except (jwt.PyJWTError, ValueError, TypeError, KeyError, AttributeError):
         raise InvalidCredentials() from None
+
+
+async def verified_mcp_access_token(client: httpx.AsyncClient, config: Config, metadata: dict, token: str) -> dict:
+    header, claims = await _signed_claims(client, config, metadata, token, config.mcp_oauth_resource)
+    scope = claims.get("scope")
+    if (claims["aud"] not in (config.mcp_oauth_resource, [config.mcp_oauth_resource])
+            or not (header.get("typ") in ("at+jwt", "application/at+jwt") or claims.get("typ") == "Bearer")
+            or not isinstance(scope, str) or "mcp" not in scope.split()):
+        raise InvalidCredentials()
+    return claims
 
 
 async def revoke(client: httpx.AsyncClient, config: Config, metadata: dict, refresh_token: str) -> None:

@@ -65,6 +65,7 @@ async def meta(runner: Runner, session: Session) -> dict[str, Any]:
         "endpoints": [p.model_dump() for p in every if p.endpoint is not None],
         "runner_ok": runner_ok,
         "runnerless": runnerless,
+        "mcp_oauth_resource": get_config().mcp_oauth_resource,
         "statuses": [s.value for s in TaskStatus],
         "pinned_note_budget_chars": note_service.PINNED_LARGE_CHARS,
         # Semantic search can exist here (PostgreSQL with pgvector): the project settings show its switch.

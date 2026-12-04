@@ -672,6 +672,7 @@ export interface Meta {
   endpoints: ProviderInfo[];
   runner_ok: boolean;
   runnerless: boolean;
+  mcp_oauth_resource?: string;
   statuses: TaskStatus[];
   pinned_note_budget_chars: number;
   /** Semantic search can exist here: PostgreSQL with pgvector. */
