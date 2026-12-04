@@ -355,7 +355,13 @@ def test_members_who_wait_more_for_builds_than_they_work_get_the_manager_told_on
 
 
 def test_the_quick_check_runs_in_a_worktree_that_stays_so_its_build_folder_stays_warm(tmp_path):
+    import shutil
     import subprocess
+
+    import pytest
+
+    if shutil.which("git") is None:
+        pytest.skip("the script runs on a runner; the app's image has no git")
 
     from plainboard.tools.flow import quick_check_script
 
