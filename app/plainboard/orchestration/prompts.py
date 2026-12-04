@@ -766,6 +766,17 @@ def checks_slow(repo: str, title: str, detail: str, timings: list) -> str:
     )
 
 
+def builds_slow(ticket: str, title: str, detail: str, action: str) -> str:
+    """For the manager, with its next turn (landing._builds_slow): members wait more for builds than they work."""
+    return (
+        f"{title} (last 24 h). {detail} {action} "
+        f'You may do this without the user asking: create one ticket "{ticket}" with these numbers and delegate it. '
+        "Faster only: the same things must still be built and checked, no test or check removed, skipped or weakened; shared caches "
+        "go where PlainBoard's cleanup trims them (the tools' caches in the home), not into build folders it deletes after a few idle hours. "
+        "PlainBoard speaks up again only when the waiting grows clearly beyond this."
+    )
+
+
 def repair_instructions(branch: str, evidence: str, round_no: int, max_rounds: int) -> str:
     return (
         f"Your branch {branch} did not pass the checks. It was checked on its own, so the cause is in it (or in the base branch):\n{evidence}\n\n"

@@ -39,7 +39,7 @@ import threading
 import time
 from pathlib import Path
 
-from plainboard_protocol import SCRATCH, CandidatesSpec, CleanedItem, CleanupCandidate, CleanupFolder, CleanupResult, CleanupSpec, DeleteSpec, TrimSpec, UnpushedSpec, UnpushedWork
+from plainboard_protocol import QUICK_CHECK_FOLDER, SCRATCH, CandidatesSpec, CleanedItem, CleanupCandidate, CleanupFolder, CleanupResult, CleanupSpec, DeleteSpec, TrimSpec, UnpushedSpec, UnpushedWork
 
 from . import config, disk, jobs
 from .usage import folder_of
@@ -198,8 +198,8 @@ def unpushed(folder: Path) -> str | None:
     except OSError as exc:
         return str(exc)
     for entry in entries:
-        if entry.is_symlink():
-            continue  # the link goes, never what it points at
+        if entry.is_symlink() or entry.name == QUICK_CHECK_FOLDER:
+            continue  # the link goes, never what it points at; the quick check's worktrees hold pushed commits only
         if not entry.is_dir():
             return f"{entry.name} is not in a clone"
         if not _is_repo(entry):
@@ -426,6 +426,7 @@ OTHER_CACHES = (".cargo/registry/cache", ".npm/_cacache")
 # clone of it has one of these files at its top.
 TOOL_CACHES = {
     ".cache/sccache": ("sccache", ("Cargo.toml",)),
+    ".cache/ccache": ("ccache", ("CMakeLists.txt", "Makefile", "meson.build", "configure.ac")),
     ".cargo/registry/cache": ("cargo", ("Cargo.toml",)),
     ".npm/_cacache": ("npm", ("package.json",)),
     ".cache/yarn": ("yarn", ("package.json",)),
