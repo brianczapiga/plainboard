@@ -457,6 +457,9 @@
   },
   "chat": {
     "selectAgent": "Select agent",
+    "toEnd": "Jump to latest",
+    "toEndNew_one": "{{count}} new message – jump to latest",
+    "toEndNew_other": "{{count}} new messages – jump to latest",
     "toolTrimmed": "Details removed after {{days}} days.",
     "working": "{{name}} is working…",
     "copying": "{{name}} is working… Copying attachments to the runner: {{done}} of {{total}}",

@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { ArrowUp, ChevronDown, CircleHelp, Eye, EyeOff, Loader2, Maximize2, MoreHorizontal, Paperclip, Square, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, CircleHelp, Eye, EyeOff, Loader2, Maximize2, MoreHorizontal, Paperclip, Square, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { api, errorMessage } from "../../api/client";
@@ -57,6 +57,9 @@ export function ChatPanel({
   const anchor = useRef<{ row: Element; fromEnd: number } | null>(null);
   const rest = useRef(0);
   const fetchingOlder = useRef(false);
+  // Far enough up, a button leads back to the end. What the agent wrote since one left the end counts on it.
+  const [away, setAway] = useState(false);
+  const [seenId, setSeenId] = useState<number | null>(null);
   const [details, setDetails] = useStored<boolean>("plainboard.chatDetails", false);
   const [files, setFiles] = useDraftFiles(`chat:${agentId}`);
   const [seed, setSeed] = useState<{ text: string; n: number } | null>(null);
@@ -196,6 +199,8 @@ export function ChatPanel({
 
   useLayoutEffect(() => {
     stickToBottom.current = true;
+    setAway(false);
+    setSeenId(null);
     if (scroller.current) scroller.current.scrollTop = 0;
   }, [agentId]);
 
@@ -228,6 +233,9 @@ export function ChatPanel({
     const el = scroller.current;
     if (!el) return;
     stickToBottom.current = -el.scrollTop < 80;
+    setAway(-el.scrollTop > Math.max(400, el.clientHeight));
+    if (stickToBottom.current) setSeenId(null);
+    else if (seenId === null) setSeenId(messages[messages.length - 1]?.id ?? 0);
     // Back at the bottom, what was loaded far above is let go again: it comes back the same way.
     const conv = conversation.data;
     if (stickToBottom.current && conv && conv.messages.length > 400 && !fetchingOlder.current)
@@ -237,7 +245,10 @@ export function ChatPanel({
     loadOlder();
   };
 
+  const toEnd = () => scroller.current?.scrollTo({ top: 0, behavior: "smooth" });
+
   if (!agent) return null;
+  const newCount = seenId === null ? 0 : messages.filter((m) => m.id > seenId && said(m)).length;
   // On the full page, keep a comfortable reading width.
   const membersOff = !!agent && !agent.is_manager && !!settings.data && !settings.data.values.member_chat;
   const column = variant === "page" ? "mx-auto w-full max-w-3xl" : "";
@@ -285,6 +296,7 @@ export function ChatPanel({
         {onClose && <ChatPanelToggle where="chat" />}
       </header>
 
+      <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scroller} onScroll={onScroll} className="scroll-thin flex min-h-0 flex-1 flex-col-reverse overflow-x-hidden overflow-y-auto [overflow-anchor:none]">
         <div ref={content} className={clsx(column, "mb-auto")}>
         {conversation.isLoading && (
@@ -311,6 +323,26 @@ export function ChatPanel({
         )}
         {unread.map(waitingRow)}
         </div>
+      </div>
+      {(away || newCount > 0) && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-3">
+          <div className={clsx(column, "flex justify-end px-3")}>
+            <IconButton
+              data-part="chat-to-end"
+              label={newCount ? t("chat.toEndNew", { count: newCount }) : t("chat.toEnd")}
+              onClick={toEnd}
+              className="pointer-events-auto relative size-10! rounded-full! bg-bg text-fg-2 shadow-lg ring-1 ring-line-2 touch:size-11!"
+            >
+              <ArrowDown className="size-5" />
+              {newCount > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-fg px-1 text-xs font-bold text-bg tabular-nums">
+                  {newCount > 99 ? "99+" : newCount}
+                </span>
+              )}
+            </IconButton>
+          </div>
+        </div>
+      )}
       </div>
 
       {membersOff ? (
