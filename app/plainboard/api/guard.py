@@ -80,6 +80,11 @@ def secure_cookies(conn: HTTPConnection) -> bool:
     return is_https(conn)
 
 
+def browser_navigation(conn: HTTPConnection) -> bool:
+    return (conn.scope["method"] == "GET" and conn.headers.get("sec-fetch-mode") == "navigate"
+            and "text/html" in conn.headers.get("accept", "").lower())
+
+
 def origin_ok(headers: Headers, *extra: str) -> bool:
     """A browser's request (a socket, a form) comes from a page of PlainBoard itself, or of an origin
     that was allowed. Without Origin and Referer it is no browser's: nothing to check."""
