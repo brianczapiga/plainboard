@@ -30,6 +30,7 @@ class Config(BaseSettings):
     mcp_rate_limit: int = Field(default=120, ge=0)
     mcp_project_management: bool = False
     mcp_oauth_resource: str = ""
+    mcp_oauth_simplified: bool = False
     oidc_client_id: str = ""
     oidc_client_secret: SecretStr = SecretStr("")
     oidc_redirect_uri: str = ""
@@ -104,6 +105,9 @@ class Config(BaseSettings):
             if (self.oidc_mode == "local" or resource.scheme != "https" or not resource.hostname
                     or resource.username is not None or resource.path != "/mcp" or resource.query or resource.fragment):
                 raise ValueError("MCP OAuth requires OIDC and an absolute HTTPS resource URL ending in /mcp")
+            callback = urlsplit(self.oidc_redirect_uri)
+            if (resource.scheme, resource.hostname, resource.port or 443) != (callback.scheme, callback.hostname, callback.port or 443):
+                raise ValueError("MCP OAuth and the OIDC callback must use the same origin")
         if self.oidc_mode == "local":
             return self
         if not self.oidc_client_id or not self.oidc_client_secret.get_secret_value():
