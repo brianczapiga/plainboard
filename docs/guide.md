@@ -800,6 +800,11 @@ Configure the app container with the `PLAINBOARD_OIDC_*` environment variables i
 - `native` requires OIDC for browser login. The first account must qualify as an OIDC admin. Subsequent unlinked
   identities can create a regular account if provisioning is enabled. Existing linked users keep their projects.
 
+Set `PLAINBOARD_OIDC_AUTO_REDIRECT=true` to start provider sign-in automatically on the
+login page in linked or native mode. The default is off. Open `/?login=manual` to use
+the sign-in form directly. The current tab also stays on that form after sign-out or
+when the provider returns an error.
+
 For Keycloak, create a confidential OIDC client with Standard Flow enabled and register the exact external
 `/api/auth/oidc/callback` URL. Set the issuer to the realm URL and use the client secret. Use HTTPS for both endpoints.
 If using groups, configure a group-membership mapper to emit the configured claim in ID tokens, including ID tokens

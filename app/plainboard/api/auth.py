@@ -28,6 +28,7 @@ class AuthStatus(BaseModel):
     setup_password_required: bool  # ... and that takes PLAINBOARD_PASSWORD
     oidc_mode: Literal["linked", "native"] | None = None
     local_admin_fallback: bool = False
+    oidc_auto_redirect: bool = False
     user: UserOut | None  # who is signed in
 
 
@@ -71,6 +72,7 @@ async def status(request: Request, session: Session) -> AuthStatus:
     mode = config.oidc_mode
     return AuthStatus(
         **({"oidc_mode": mode} if mode != "local" else {}),
+        **({"oidc_auto_redirect": True} if mode != "local" and config.oidc_auto_redirect and not (who and who.user) else {}),
         **({"local_admin_fallback": True} if mode == "native" and config.oidc_local_admin_fallback_users else {}),
         setup_required=mode != "native" and not await user_service.count(session),
         setup_password_required=user_service.setup_password_required(),
