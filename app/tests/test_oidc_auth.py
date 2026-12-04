@@ -214,12 +214,16 @@ def test_link_callback_requires_original_browser_session(client, oidc_env, provi
     assert _password(client, "ordinary", "ordinary-password").status_code == 200  # another session now
     assert _error(_complete(client, state)) == "wrong_account"
     assert _complete(client, _state(client, "/api/auth/oidc/link", "POST")["state"][0]).headers["location"] == "/"
-    me = client.get(ORIGIN + "/api/auth/status").json()["user"]
+    status = client.get(ORIGIN + "/api/auth/status").json()
+    assert not status.get("oidc_signed_in", False)
+    me = status["user"]
     assert me["oidc_linked"] and not me["is_admin"]  # linking itself grants nothing
     assert client.post(ORIGIN + "/api/auth/logout").status_code == 204  # a password session: nothing at the provider
 
     assert _complete(client, _state(client)["state"][0]).headers["location"] == "/"
-    me = client.get(ORIGIN + "/api/auth/status").json()["user"]
+    status = client.get(ORIGIN + "/api/auth/status").json()
+    assert status["oidc_signed_in"] is True
+    me = status["user"]
     assert me["username"] == "ordinary" and me["is_admin"] and me["admin_from_oidc"]
     # The same person with their password: the groups' admin rights hold in OIDC sessions only.
     oidc_cookies = dict(client.cookies)

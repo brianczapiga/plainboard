@@ -3,7 +3,7 @@ import { KeyRound, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../api/client";
-import { useMeta } from "../../api/queries";
+import { useAuth, useMeta } from "../../api/queries";
 import type { PersonalToken } from "../../api/types";
 import { timeAgo } from "../../lib/format";
 import { Button, ErrorText, Field, IconButton, Input, Select, Textarea, Toggle } from "../../components/ui";
@@ -23,7 +23,8 @@ export function McpAccessEditor({ enabled, admin, onToggle }: { enabled: boolean
   const [created, setCreated] = useState<PersonalToken | null>(null);
   const [error, setError] = useState<unknown>(null);
   const url = `${window.location.origin}/mcp`;
-  const oauthUrl = useMeta().data?.mcp_oauth_resource;
+  const meta = useMeta().data;
+  const oauthUrl = useAuth().data?.oidc_signed_in ? meta?.mcp_oauth_resource : undefined;
   const secret = created?.token ?? "<token>";
 
   const change = async (action: () => Promise<void>) => {

@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from ..config import get_config
-from ..models import User
+from ..models import OidcSession, User
 from ..schemas import UserOut
 from ..security import SESSION_COOKIE, SESSION_MAX_AGE, read_session_cookie
 from ..services import mcp_oauth, oidc
@@ -29,6 +29,7 @@ class AuthStatus(BaseModel):
     oidc_mode: Literal["linked", "native"] | None = None
     local_admin_fallback: bool = False
     oidc_auto_redirect: bool = False
+    oidc_signed_in: bool = False
     user: UserOut | None  # who is signed in
 
 
@@ -70,8 +71,10 @@ async def status(request: Request, session: Session) -> AuthStatus:
     who = getattr(request.state, "principal", None)
     config = get_config()
     mode = config.oidc_mode
+    oidc_signed_in = bool(mode != "local" and who and who.session_id and await session.get(OidcSession, who.session_id))
     return AuthStatus(
         **({"oidc_mode": mode} if mode != "local" else {}),
+        **({"oidc_signed_in": True} if oidc_signed_in else {}),
         **({"oidc_auto_redirect": True} if mode != "local" and config.oidc_auto_redirect and not (who and who.user) else {}),
         **({"local_admin_fallback": True} if mode == "native" and config.oidc_local_admin_fallback_users else {}),
         setup_required=mode != "native" and not await user_service.count(session),
