@@ -245,7 +245,7 @@ def test_connection_has_its_own_long_session_and_leaves_the_browser_alone(client
     client_id = register(client)
     location = start(client, client_id)
     assert SESSION_COOKIE not in client.cookies  # the browser was not signed in by the MCP sign-in
-    assert client.get(ORIGIN + "/api/auth/me").status_code == 401
+    assert client.get(ORIGIN + "/api/auth/status").json()["user"] is None
     tokens = approve(client, location, client_id, "full")
 
     async def connection_days(session):
@@ -273,3 +273,39 @@ def test_connection_has_its_own_long_session_and_leaves_the_browser_alone(client
     before = db(sessions)
     answer(client, denied_location, "deny")
     assert db(sessions) == before - 1
+
+
+def test_connection_without_provider_refresh_token_retains_approved_lifetime(client, configure, provider):
+    from sqlalchemy import select
+
+    from plainboard.models import McpOAuthGrant, OidcSession, UserSession
+
+    configure()
+    provider.issued.pop("refresh_token")
+    client_id = register(client)
+    approve(client, start(client, client_id), client_id, "read")
+
+    async def deadlines(session):
+        grant = await session.scalar(select(McpOAuthGrant).where(McpOAuthGrant.client_id == client_id))
+        oidc = await session.get(OidcSession, grant.session_id)
+        connection = await session.get(UserSession, grant.session_id)
+        return oidc.refresh_at, connection.expires_at
+
+    refresh_at, expires_at = db(deadlines)
+    assert refresh_at == expires_at
+
+
+def test_consent_page_cannot_be_framed(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from plainboard.main import _mount_spa
+
+    (tmp_path / "index.html").write_text("<title>PlainBoard</title>")
+    app = FastAPI()
+    _mount_spa(app, tmp_path)
+    with TestClient(app) as client:
+        response = client.get("/?mcp_consent=pending")
+        assert response.status_code == 200
+        assert response.headers["content-security-policy"] == "frame-ancestors 'none'"
+        assert "content-security-policy" not in client.get("/").headers

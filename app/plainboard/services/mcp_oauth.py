@@ -24,7 +24,8 @@ from .oidc_provider import ProviderUnavailable as ProviderUnavailable
 
 PREFIX = "/mcp/oauth"
 METADATA_PATH = "/.well-known/oauth-authorization-server" + PREFIX
-CONSENT_PAGE = "/?mcp_consent="  # the app shows it, translated; it reads and answers CONSENT_API
+CONSENT_QUERY = "mcp_consent"
+CONSENT_PAGE = f"/?{CONSENT_QUERY}="  # the app shows it, translated; it reads and answers CONSENT_API
 CONSENT_API = "/api/auth/mcp/consent"
 START_PATH = PREFIX + "/sign-in"
 CONSENT_COOKIE = "__Host-pb_mcp_consent"  # the MCP connection's own session, for the consent page only
@@ -82,8 +83,12 @@ async def decide(session: AsyncSession, grant: McpOAuthGrant, decision: str) -> 
     if decision == "deny":
         await session.execute(delete(UserSession).where(connection))
     else:
-        await session.execute(update(UserSession).where(connection).values(
-            expires_at=utcnow() + timedelta(seconds=get_config().mcp_oauth_max_age_seconds)))
+        expires_at = utcnow() + timedelta(seconds=get_config().mcp_oauth_max_age_seconds)
+        await session.execute(update(UserSession).where(connection).values(expires_at=expires_at))
+        # Sessions without a provider refresh token use this deadline to skip refresh until expiry.
+        await session.execute(update(OidcSession).where(
+            OidcSession.session_id == grant.session_id, OidcSession.refresh_token.is_(None),
+        ).values(refresh_at=expires_at))
     await session.commit()
     return code
 
