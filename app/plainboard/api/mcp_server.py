@@ -30,7 +30,7 @@ from mcp_types import ToolAnnotations
 from pydantic import Field
 from sqlalchemy import select
 from starlette.requests import HTTPConnection
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, RedirectResponse
 from starlette.types import Receive, Scope, Send
 
 from ..config import get_config
@@ -645,6 +645,11 @@ class Endpoint:
                 if principal is not None:
                     allowed = self.oauth_limit.allow(principal.user.id)
         if principal is None:
+            # A browser opened /mcp as a page. The MCP client handshake still needs the 401 below.
+            if (conn.scope["method"] == "GET" and conn.headers.get("sec-fetch-mode") == "navigate"
+                    and "text/html" in conn.headers.get("accept", "").lower()):
+                await RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})(scope, receive, send)
+                return
             detail = "A personal token is needed (Your account → MCP / API access)."
             challenge = 'Bearer realm="PlainBoard"'
             if config.mcp_oauth_resource:
