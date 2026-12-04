@@ -623,59 +623,47 @@ section.
 
 ### MCP sign-in with OAuth
 
-[Set up browser OIDC](#openid-connect-browser-sign-in) and sign in once so PlainBoard
-knows your identity. Then set `PLAINBOARD_MCP_OAUTH_RESOURCE` to its public HTTPS MCP URL,
-such as `https://board.example.com/mcp`. The **MCP / API access** page shows the URL.
-Personal tokens remain available for scripts and clients that use a fixed credential.
+[Set up browser OIDC](#openid-connect-browser-sign-in), then set
+`PLAINBOARD_MCP_OAUTH_RESOURCE=https://board.example.com/mcp`. Use the same HTTPS origin
+as the browser OIDC callback. In linked mode, link the account in PlainBoard first.
+PlainBoard registers compatible MCP clients automatically and uses your identity provider
+for sign-in. The **MCP / API access** page shows the URL.
 
-Register a public native client at the same issuer for each MCP application. Enable
-Authorization Code with S256 PKCE and register the application's loopback callback.
-Configure the issuer to include these claims in signed JWT **access tokens**:
+After sign-in, choose **Read only** or **Use my PlainBoard permissions** for this client
+connection. The choice belongs to that authorization and carries forward when the client
+refreshes its token. Changes to your role in PlainBoard still apply to each tool call.
+Set `PLAINBOARD_MCP_OAUTH_SIMPLIFIED=true` to skip the permission picker. The user still
+confirms access, and the client receives the user's current PlainBoard permissions.
 
-- The browser identity's stable `sub`. In Keycloak, include the `basic` scope or its subject mapper.
-- The MCP URL as the sole `aud`. In Keycloak, use an audience mapper on the `mcp` client scope
-  and omit audience mappers for other services.
-- The `mcp` scope. Allow `offline_access` as an optional scope if the client needs offline refresh.
-  PlainBoard accepts access tokens with or without it.
-- The configured group claim, if groups control admission or administrator access.
+An MCP connection lasts at most as long as the OIDC session created at sign-in. Signing out
+of that session ends the connection. To request offline access from the identity provider, set
+`PLAINBOARD_OIDC_OFFLINE_ACCESS=true` and allow that scope on the **browser** OIDC client.
+The PlainBoard session limit still applies. Personal tokens remain available for scripts
+and clients that use a fixed credential.
 
-**Codex** supports a pre-registered OAuth client. Choose a fixed port and allow
-`http://127.0.0.1:43127/callback` and its callback suffix
-`http://127.0.0.1:43127/callback/*` on the client.
-
-```toml
-[mcp_servers.plainboard]
-url = "https://board.example.com/mcp"
-scopes = ["openid", "mcp", "offline_access"]
-
-[mcp_servers.plainboard.oauth]
-client_id = "plainboard-mcp-codex"
-callback_port = 43127
-```
-
-Run `codex mcp login plainboard`. Remove `offline_access` from the scopes if you want
-a regular refresh token. Codex discovers the resource URL from PlainBoard.
-
-**Claude Code** uses `http://localhost:43128/callback` with the example port:
+**Codex**
 
 ```sh
-claude mcp add --transport http --client-id plainboard-mcp-claude --callback-port 43128 plainboard https://board.example.com/mcp
+codex mcp add plainboard --url https://board.example.com/mcp
+codex mcp login plainboard
+```
+
+**Claude Code**
+
+```sh
+claude mcp add --transport http plainboard https://board.example.com/mcp
 claude mcp login plainboard
 ```
 
 **Claude Desktop** can use a local `mcp-remote` adapter for a private PlainBoard instance.
-Register a public client with `http://localhost:43129/oauth/callback` and add an MCP
-server entry to `claude_desktop_config.json`:
+Add this entry to `claude_desktop_config.json`:
 
 ```json
 {
   "mcpServers": {
     "plainboard": {
       "command": "npx",
-      "args": ["-y", "mcp-remote", "https://board.example.com/mcp", "43129",
-        "--host", "localhost", "--callback-path", "/oauth/callback",
-        "--static-oauth-client-info", "{\"client_id\":\"plainboard-mcp-desktop\"}",
-        "--static-oauth-client-metadata", "{\"scope\":\"openid mcp offline_access\"}"]
+      "args": ["-y", "mcp-remote", "https://board.example.com/mcp"]
     }
   }
 }

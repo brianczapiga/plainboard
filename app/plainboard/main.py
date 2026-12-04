@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .api import accounts, actions, auth, browser, chat, docs, docs_api, docs_public, ideas, internal, knowledge, mcp_server, preview, projects, public, questions, repositories, runners, secrets, system, tasks, todos, tokens, users, ws
+from .api import accounts, actions, auth, browser, chat, docs, docs_api, docs_public, ideas, internal, knowledge, mcp_consent, mcp_server, preview, projects, public, questions, repositories, runners, secrets, system, tasks, todos, tokens, users, ws
 from .api.deps import authorize
 from .api.guard import Guard, browser_navigation
 from .config import get_config
@@ -143,6 +143,7 @@ def create_app() -> FastAPI:
     app.state.mcp = mcp_server.Endpoint(app)
     app.add_route(mcp_server.PATH, app.state.mcp, methods=["GET", "POST", "DELETE"], include_in_schema=False)
     app.add_route(mcp_server.METADATA_PATH, mcp_server.oauth_metadata, methods=["GET"], include_in_schema=False)
+    app.include_router(mcp_consent.router)
     _mount_spa(app, get_config().static_dir)
     app.add_middleware(docs_public.DocHost)  # a doc site's own domain: that site and nothing else
     app.add_middleware(Guard)  # outermost: before anything else sees the request

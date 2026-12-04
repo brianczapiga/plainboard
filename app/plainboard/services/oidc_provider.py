@@ -152,16 +152,6 @@ async def verified_claims(
         raise InvalidCredentials() from None
 
 
-async def verified_mcp_access_token(client: httpx.AsyncClient, config: Config, metadata: dict, token: str) -> dict:
-    header, claims = await _signed_claims(client, config, metadata, token, config.mcp_oauth_resource)
-    scope = claims.get("scope")
-    if (claims["aud"] not in (config.mcp_oauth_resource, [config.mcp_oauth_resource])
-            or not (header.get("typ") in ("at+jwt", "application/at+jwt") or claims.get("typ") == "Bearer")
-            or not isinstance(scope, str) or "mcp" not in scope.split()):
-        raise InvalidCredentials()
-    return claims
-
-
 async def revoke(client: httpx.AsyncClient, config: Config, metadata: dict, refresh_token: str) -> None:
     """Best effort (RFC 7009): signing out must not wait on, or fail with, the provider."""
     if endpoint := metadata.get("revocation_endpoint"):

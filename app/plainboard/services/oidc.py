@@ -46,7 +46,7 @@ def _digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-async def begin(session: AsyncSession, config: Config, browser: str, link_session: str | None) -> str:
+async def begin(session: AsyncSession, config: Config, browser: str, link_session: str | None, mcp_request: str | None = None) -> str:
     async with httpx.AsyncClient(timeout=8) as client:
         metadata = await provider.discover(client, config)
     state, verifier, nonce = (secrets.token_urlsafe(32) for _ in range(3))
@@ -54,7 +54,7 @@ async def begin(session: AsyncSession, config: Config, browser: str, link_sessio
     await session.execute(delete(OidcTransaction).where(OidcTransaction.expires_at <= now))
     session.add(OidcTransaction(
         state_hash=_digest(state), browser_hash=_digest(browser), verifier=verifier, nonce=nonce,
-        link_session_id=link_session, expires_at=now + timedelta(seconds=TRANSACTION_AGE),
+        link_session_id=link_session, mcp_request=mcp_request, expires_at=now + timedelta(seconds=TRANSACTION_AGE),
     ))
     await session.commit()
     return provider.authorization_url(config, metadata["authorization_endpoint"], state, nonce, verifier)
@@ -63,9 +63,9 @@ async def begin(session: AsyncSession, config: Config, browser: str, link_sessio
 async def exchange(
     session: AsyncSession, config: Config, state: str, browser: str, code: str,
     current_session: str, current_user: User | None,
-) -> tuple[User, str, str | None, str | None, bool]:
+) -> tuple[User, str, str | None, str | None, bool, str | None]:
     """The account an authorization code signs in to (or, when linking, links to). Returns the user,
-    the subject, the refresh and ID tokens, and whether this was a link."""
+    the subject, the refresh and ID tokens, whether this was a link, and any pending MCP request."""
     transaction = (await session.execute(
         delete(OidcTransaction).where(
             OidcTransaction.state_hash == _digest(state), OidcTransaction.browser_hash == _digest(browser),
@@ -131,7 +131,7 @@ async def exchange(
         raise SignInError("retry", "The account changed during sign-in. Please retry.", 409) from None
     refresh_token, id_token = result.get("refresh_token"), result.get("id_token")
     return (user, subject, refresh_token if isinstance(refresh_token, str) and refresh_token else None,
-            id_token if isinstance(id_token, str) else None, linking)
+            id_token if isinstance(id_token, str) else None, linking, transaction.mcp_request)
 
 
 async def linked_ids(session: AsyncSession, config: Config, user_ids: list[int]) -> set[int]:

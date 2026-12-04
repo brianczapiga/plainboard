@@ -1135,7 +1135,7 @@
     "oauthIntro": "Connect an MCP client using your identity provider or create a personal token.",
     "tokenAlternative": "Use a personal token for scripts and clients that need a fixed credential. Copy it when you create it.",
     "tokenClients": "Set up a client with a personal token",
-    "oauthHint": "Add this URL to an OAuth-capable MCP client and sign in with your identity provider. Your identity must already be linked to PlainBoard.",
+    "oauthHint": "Add this URL to an OAuth-capable MCP client. Sign in with your identity provider, then confirm the client’s access in PlainBoard.",
     "serverUrl": "MCP server URL",
     "description": "Use PlainBoard from your own AI client: Claude Desktop, Claude Code, Cursor and others.",
     "intro": "A personal token lets an MCP client (or a script against the API) work as you: it reads and changes exactly what you may in the browser, in your projects with your role. Create one per client, copy it now (it is shown once), and revoke it when the client no longer needs it.",
