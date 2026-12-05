@@ -102,7 +102,7 @@ export function SettingsDialog({ open, onClose, section }: { open: boolean; onCl
   };
   const MODELS = ["default_provider", "default_manager_model", "default_worker_model", "default_summary_model", "default_manager_effort", "default_worker_effort", "default_summary_effort", "default_context_limit", "default_keep_recent"];
   const PACE = ["max_parallel_runs", "manager_parallel_limit"];
-  const GENERAL = ["timezone", "member_chat", "update_check"];
+  const GENERAL = ["timezone", "member_chat", "update_check", "dashboards_private_http"];
   const RETENTION = ["attachment_retention_days", "attachment_retention_min_mb"];
   // The default's preview covers every project that follows it; saved only after that.
   const saveRetention = async () => {
@@ -369,6 +369,10 @@ export function SettingsDialog({ open, onClose, section }: { open: boolean; onCl
               <div className="space-y-1">
                 <Toggle checked={values.member_chat ?? false} onChange={(v) => set({ member_chat: v })} label={t("settings.memberChat")} />
                 <p className="text-fg-3">{t("settings.memberChatHint")}</p>
+              </div>
+              <div className="space-y-1">
+                <Toggle checked={values.dashboards_private_http ?? false} onChange={(v) => set({ dashboards_private_http: v })} label={t("settings.dashboardsPrivateHttp")} />
+                <p className="text-fg-3">{t("settings.dashboardsPrivateHttpHint")}</p>
               </div>
               <div className="space-y-1">
                 <Toggle checked={values.update_check ?? true} onChange={(v) => set({ update_check: v })} label={t("settings.updateCheck")} />

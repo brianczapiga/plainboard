@@ -1273,6 +1273,70 @@ class ActionRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
+class Dashboard(Timestamps, Base):
+    """A dashboard (#217): a JSON spec of blocks and sources (``schemas.DashboardSpec``) that the AI writes and
+    a watcher without a model fills (``orchestration/dashboards.py``)."""
+
+    __tablename__ = "dashboards"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    spec: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    # An AI change with a new or changed script waits here for the user: {spec, summary, by, at}.
+    draft: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    share_token: Mapped[str | None] = mapped_column(String(64), unique=True)  # a secret read-only link
+    created_by: Mapped[str] = mapped_column(String(200), default="")
+
+
+class DashboardVersion(Base):
+    """Every spec a dashboard had: its history, from which an older one is brought back."""
+
+    __tablename__ = "dashboard_versions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    dashboard_id: Mapped[int] = mapped_column(ForeignKey("dashboards.id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    spec: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    by: Mapped[str] = mapped_column(String(200), default="")
+    summary: Mapped[str] = mapped_column(String(500), default="")
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class DashboardValue(Base):
+    """The latest value of one source of a dashboard for one set of filter values. ``key``: the source's
+    definition and those values (``services/dashboards.value_key``), so a changed source starts anew; a failed
+    fetch keeps the last data and sets ``error``."""
+
+    __tablename__ = "dashboard_values"
+    __table_args__ = (UniqueConstraint("dashboard_id", "key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    dashboard_id: Mapped[int] = mapped_column(ForeignKey("dashboards.id", ondelete="CASCADE"), index=True)
+    source: Mapped[str] = mapped_column(String(100))
+    key: Mapped[str] = mapped_column(String(64))
+    data: Mapped[Any] = mapped_column(JSON, nullable=True)
+    at: Mapped[datetime | None] = mapped_column(DateTime)  # of the data
+    error: Mapped[str | None] = mapped_column(Text)
+    error_at: Mapped[datetime | None] = mapped_column(DateTime)
+    tried_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)  # the last fetch, good or not
+    size: Mapped[int] = mapped_column(Integer, default=0)  # bytes of the data, for the project's storage
+
+
+class DashboardPoint(Base):
+    """History of a chart's source (#217): one row per fetch, thinned to one per hour after 7 days and one per
+    day after 90 (``grain`` 0, 1, 2)."""
+
+    __tablename__ = "dashboard_points"
+    __table_args__ = (Index("ix_dashboard_points_series", "dashboard_id", "source", "params", "at"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    dashboard_id: Mapped[int] = mapped_column(ForeignKey("dashboards.id", ondelete="CASCADE"))
+    source: Mapped[str] = mapped_column(String(100))
+    params: Mapped[str] = mapped_column(String(64), default="")  # the hash of the filter values; "": none
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    grain: Mapped[int] = mapped_column(Integer, default=0)
+    data: Mapped[Any] = mapped_column(JSON, nullable=True)
+    size: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class PreviewShare(Base):
     """Who may open /preview/<port>/ without the PlainBoard login, until it expires. No row: nobody."""
 

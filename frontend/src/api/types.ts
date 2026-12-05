@@ -834,6 +834,7 @@ export interface ProjectUsage {
   name: string;
   agents: AgentUsage[];
   uploads: number;
+  dashboards: number;
   other_disk: number;
   other_memory: number;
   other_cpu: number;

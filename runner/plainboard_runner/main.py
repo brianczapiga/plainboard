@@ -485,7 +485,13 @@ async def find_leftovers(spec: LeftoverSpec) -> LeftoverResult:
 @app.post("/jobs/{job_id}/output")
 async def job_output(job_id: str, limit: int = 65536) -> dict[str, str | None]:
     """The end of a running or recent job's output, for watching it live (actions, #213)."""
-    return {"text": jobs.output(job_id, max(1, min(limit, 262144)))}
+    return {"text": jobs.output(job_id, max(1, min(limit, 1048576)))}
+
+
+@app.post("/jobs/{job_id}/forget")
+async def forget_job(job_id: str) -> dict[str, bool]:
+    """An ended job and its log go now (a dashboard's script, #217): they would pile up until the retention."""
+    return {"forgot": jobs.forget(job_id)}
 
 
 @app.post("/jobs/{job_id}/stop")
