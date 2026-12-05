@@ -274,7 +274,7 @@ export function Filters({ filters, values, onChange }: { filters: DashFilter[]; 
               <Select key={f.key} value={String(value ?? "")} aria-label={label} className="!w-auto min-w-36" onChange={(e) => onChange(f.key, e.target.value)}>
                 {options.map((o) => (
                   <option key={o.value} value={o.value}>
-                    {o.label ?? o.value}
+                    {o.label || o.value}
                   </option>
                 ))}
               </Select>
@@ -287,7 +287,7 @@ export function Filters({ filters, values, onChange }: { filters: DashFilter[]; 
                   const on = chosen.includes(o.value);
                   return (
                     <Button key={o.value} size="sm" variant="ghost" aria-pressed={on} className={clsx("ring-1 ring-line-2 ring-inset", on && "plate")} onClick={() => onChange(f.key, on ? chosen.filter((v) => v !== o.value) : [...chosen, o.value])}>
-                      {o.label ?? o.value}
+                      {o.label || o.value}
                     </Button>
                   );
                 })}
@@ -296,7 +296,7 @@ export function Filters({ filters, values, onChange }: { filters: DashFilter[]; 
           }
           case "range": {
             const choices = options.length ? options : ["24h", "7d", "30d"].map((v) => ({ value: v, label: v }));
-            return <Segmented key={f.key} aria-label={label} value={String(value ?? choices[0].value)} onChange={(v) => onChange(f.key, v)} options={choices.map((o) => ({ value: o.value, label: o.label ?? o.value }))} />;
+            return <Segmented key={f.key} aria-label={label} value={String(value ?? choices[0].value)} onChange={(v) => onChange(f.key, v)} options={choices.map((o) => ({ value: o.value, label: o.label || o.value }))} />;
           }
           case "switch":
             return <Toggle key={f.key} checked={value === true || value === "true"} onChange={(v) => onChange(f.key, v)} label={label} />;
