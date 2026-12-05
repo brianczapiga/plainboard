@@ -2971,6 +2971,7 @@
     "createLink": "Create link",
     "stopSharing": "Stop sharing",
     "publicGone": "This dashboard is not shared (any more).",
-    "publicFoot": "Read-only view of a PlainBoard dashboard"
+    "publicFoot": "Read-only view of a PlainBoard dashboard",
+    "runsWhenApplied": "Its script runs once the draft is applied."
   }
 }

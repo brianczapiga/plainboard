@@ -132,8 +132,9 @@ function sourceLabel(id: string, source?: DashSource): string {
   if (!source) return id;
   if (source.kind === "script" && source.command) {
     const words = source.command.trim().split(/\s+/);
-    const file = /^(python3?|node|bash|sh|uv|npx|bun|deno|ruby|perl|php)$/.test(words[0]) && words[1] ? words[1] : words[0];
-    return file.split("/").pop() || id;
+    const file = /^(python3?|node|bash|sh|uv|npx|bun|deno|ruby|perl|php)$/.test(words[0]) ? words[1] : words[0];
+    // A file it runs names it best; an inline script (python3 - <<EOF, bash -c ...) is called by its id.
+    return file && /^[\w./-]+$/.test(file) && !file.startsWith("-") && /[./]/.test(file) ? file.split("/").pop()! : id;
   }
   if (source.kind === "http" && source.url) {
     try {
@@ -152,7 +153,7 @@ export function everyText(seconds: number | null | undefined, t: (k: string, o?:
 }
 
 /** Under each block: where its values come from, how often, and how old they are; or why they failed. */
-function SourceLine({ id }: { id: string }) {
+function SourceLine({ id, pending }: { id: string; pending?: boolean }) {
   const { t } = useTranslation();
   const { spec, values, refresh } = useDash();
   const source = spec.sources?.[id];
@@ -167,7 +168,9 @@ function SourceLine({ id }: { id: string }) {
       ) : (
         value?.at && <span title={exactTime(value.at)}>· {timeAgo(value.at)}</span>
       )}
-      {value?.error && (
+      {value?.error && pending && value.data == null ? (
+        <span className="basis-full">{t("dash.runsWhenApplied")}</span>
+      ) : value?.error && (
         <span className="basis-full text-you-fg" title={value.error}>
           {t("dash.failed", { when: timeAgo(value.error_at) })}: <span className="line-clamp-2 inline">{value.error}</span>
           {refresh && (
@@ -198,7 +201,7 @@ function Frame({ block, tools, children, bare }: { block: DashBlock; tools?: Rea
         </header>
       )}
       {children}
-      {block.source && <SourceLine id={block.source} />}
+      {block.source && <SourceLine id={block.source} pending={draft} />}
     </section>
   );
 }
@@ -459,9 +462,9 @@ function XYChart({ kind, data, o }: { kind: string; data: Row[]; o: Opts }) {
             {data.map((r, i) => (
               <div key={i} className={clsx("flex min-w-0 flex-1 items-end justify-center gap-px", hover === i && "bg-sunk")}>
                 {stacked ? (
-                  <div className="flex w-full max-w-4 flex-col-reverse gap-px">
+                  <div className="flex h-full w-full max-w-4 flex-col-reverse gap-px">
                     {ys.map((k, j) => (
-                      <div key={k} style={{ height: `${(val(r, k) / span) * 100}%`, background: seriesColor(j) }} className="min-h-0 first:rounded-t-[2px]" />
+                      <div key={k} style={{ height: `${(val(r, k) / span) * 100}%`, background: seriesColor(j) }} className="min-h-0 shrink-0 last:rounded-t-[2px]" />
                     ))}
                   </div>
                 ) : (

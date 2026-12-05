@@ -63,7 +63,12 @@ export default function PublicDashboard({ token }: { token: string }) {
         <div className="scroll-thin h-full overflow-y-auto" data-part="dash-public">
           <header className="flex h-12 items-center gap-2 border-b border-line px-4">
             <h1 className="min-w-0 flex-1 truncate font-extrabold">{d.name}</h1>
-            <Updated values={d.values.sources} spec={d.spec} />
+            <span className="max-sm:hidden">
+              <Updated values={d.values.sources} spec={d.spec} />
+            </span>
+            <span className="sm:hidden">
+              <Updated values={d.values.sources} spec={d.spec} short />
+            </span>
           </header>
           <div className="@container mx-auto max-w-[96rem] px-4 pt-1 pb-8">
             {tabs.length > 1 && <TabStrip titles={tabs.map((x) => x.title)} index={Math.min(tab, tabs.length - 1)} onChange={setTab} className="mt-2" />}
