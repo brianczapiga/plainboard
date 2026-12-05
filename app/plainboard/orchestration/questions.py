@@ -254,11 +254,14 @@ class Questions:
                     queue.put_nowait({"type": "error", "message": ctx.redact(error)})
                 else:
                     queue.put_nowait({"type": "done", "text": ctx.redact(result.text or "") or last_text})
-                queue.put_nowait(None)
             try:
                 await asyncio.shield(self._record(thread, ctx, started, result, error, cancelled))
             except Exception:
                 log.exception("Question %s not stored for the statistics", spec.run_id)
+            finally:
+                # The stream ends only once the run is stored: whoever reads it to the end then finds the run.
+                if not cancelled:
+                    queue.put_nowait(None)
 
     async def _record(self, thread: Thread, ctx: RunContext, started, result, error: str | None, cancelled: bool) -> None:
         """What it cost, for the statistics: a run of the manager's that holds no text."""

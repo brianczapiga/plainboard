@@ -470,6 +470,80 @@ export interface ActionOutputData {
   running: boolean;
 }
 
+/** Dashboards (#217): a JSON specification the AI writes; sources fill it without a model. */
+export type DashStatus = "ok" | "warn" | "down" | "unknown";
+export interface DashFilter {
+  key: string;
+  type: "select" | "multiselect" | "range" | "search" | "switch";
+  label?: string;
+  options?: { value: string; label?: string }[];
+  default?: unknown;
+}
+export interface DashTab {
+  title: string;
+  blocks: DashBlock[];
+}
+export interface DashBlock {
+  id: string;
+  type: string;
+  title?: string;
+  w?: number;
+  h?: number;
+  source?: string;
+  path?: string;
+  options?: Record<string, any>;
+  tabs?: DashTab[];
+  blocks?: DashBlock[];
+}
+export interface DashSource {
+  kind: "script" | "http" | "plainboard" | "static";
+  interval?: number;
+  command?: string;
+  url?: string;
+  query?: string;
+}
+export interface DashSpec {
+  filters?: DashFilter[];
+  tabs?: DashTab[];
+  sources?: Record<string, DashSource>;
+}
+export interface DashboardSummary {
+  id: number;
+  name: string;
+  version: number;
+  updated_at: string;
+  created_by: string;
+  has_draft: boolean;
+}
+export interface Dashboard extends DashboardSummary {
+  project_id: number;
+  spec: DashSpec;
+  draft: { spec: DashSpec; summary: string; by: string; at: string } | null;
+  share_token: string | null;
+}
+export interface DashValue {
+  data: unknown;
+  at: string | null;
+  error: string | null;
+  error_at: string | null;
+  running: boolean;
+  interval: number | null;
+}
+export interface DashValues {
+  sources: Record<string, DashValue>;
+}
+export interface DashVersion {
+  version: number;
+  at: string;
+  by: string;
+  summary: string;
+}
+export interface PublicDashboard {
+  name: string;
+  spec: DashSpec;
+  values: DashValues;
+}
+
 export interface ActionsData {
   actions: Action[];
   runs: ActionRun[];
