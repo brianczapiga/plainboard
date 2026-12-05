@@ -7,6 +7,7 @@ from fastapi import APIRouter, File, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from sqlalchemy import select
 
+from ..config import get_config
 from ..models import Assignment, Run, TaskStatus
 from ..schemas import (
     AssignmentOut,
@@ -71,7 +72,7 @@ async def get_task(task_id: int, session: Session) -> TaskDetail:
 async def update_task(task_id: int, body: TaskUpdate, session: Session, runs: Runs, who: Who) -> TaskOut:
     task, previous = await board_service.update_task(session, await board_service.get_task(session, task_id), body)
     # Moving a ticket to "In Progress" on the board hands it to the manager.
-    if task.status == TaskStatus.IN_PROGRESS and previous != TaskStatus.IN_PROGRESS:
+    if not get_config().runnerless and task.status == TaskStatus.IN_PROGRESS and previous != TaskStatus.IN_PROGRESS:
         try:
             await runs.hand_ticket(session, task, await user_service.author(session, who.user, task.project_id))
         except ServiceError:
