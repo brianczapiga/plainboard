@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import get_config
 from ..models import Agent, Attachment, Project, Runner
 from . import cleanup as cleanup_service
+from . import dashboards as dashboard_service
 from . import settings as settings_service
 from ..schemas import AgentUsageOut, FolderOut, MachineOut, ProjectUsageOut, RunnerUsageOut, UsageOut, VolumeOut
 
@@ -116,7 +117,7 @@ class _Cpu:
         return round(sum(v for f, v in self.now.items() if owner(f)), 3)
 
 
-def summarize(projects: list[Project], agents: list[Agent], uploads: dict[int, int], machine: MachineUsage | None, own: Machine) -> UsageOut:
+def summarize(projects: list[Project], agents: list[Agent], uploads: dict[int, int], machine: MachineUsage | None, own: Machine, dashboards: dict[int, int] | None = None) -> UsageOut:
     """``machine``: what the runner measured; None if it could not be asked."""
     cfg = get_config()
     root = cfg.workspaces_root.rstrip("/")
@@ -164,6 +165,7 @@ def summarize(projects: list[Project], agents: list[Agent], uploads: dict[int, i
                 name=project.name,
                 agents=rows,
                 uploads=uploads.get(project.id, 0),
+                dashboards=(dashboards or {}).get(project.id, 0),
                 other_disk=sum(f.bytes for f in other) + sum(f.bytes for f in trains),
                 other_memory=other_memory,
             )
@@ -235,6 +237,7 @@ async def overview(session: AsyncSession, runs, measure: bool = False) -> UsageO
     agents = list((await session.scalars(select(Agent).order_by(Agent.is_manager.desc(), Agent.name))).all())
     settings = await settings_service.get_all(session)
     uploads = {pid: int(size or 0) for pid, size in (await session.execute(select(Attachment.project_id, func.sum(Attachment.size)).group_by(Attachment.project_id))).all()}
+    dashboards = await dashboard_service.storage(session)
     names = dict((await session.execute(select(Runner.id, Runner.name))).all())
     seen = dict((await session.execute(select(Runner.id, Runner.last_seen_at))).all())
     await session.commit()  # no transaction stays open while the runners are asked
@@ -249,14 +252,14 @@ async def overview(session: AsyncSession, runs, measure: bool = False) -> UsageO
         ids = {p.id for p in here}
         return here, [a for a in agents if a.project_id in ids]
 
-    out = summarize(*on(None), uploads, machine, own)
+    out = summarize(*on(None), uploads, machine, own, dashboards)
     now = datetime.now(UTC).replace(tzinfo=None)
     for rid in external:
         here, here_agents = on(rid)
         if found.get(rid) is not None:
             _LAST[rid] = (found[rid], now)
         last = _LAST.get(rid)
-        summary = summarize(here, here_agents, uploads, found.get(rid) or (last[0] if last else None), Machine())
+        summary = summarize(here, here_agents, uploads, found.get(rid) or (last[0] if last else None), Machine(), dashboards)
         connected = rid in asked
         out.runners.append(
             RunnerUsageOut(

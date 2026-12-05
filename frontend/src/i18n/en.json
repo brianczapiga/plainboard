@@ -933,6 +933,8 @@
   },
   "settings": {
     "memberChat": "Allow direct messages to members",
+    "dashboardsPrivateHttp": "Dashboards may fetch from private addresses",
+    "dashboardsPrivateHttpHint": "HTTP sources of dashboards may then read from the local network and this machine. Off: only public addresses.",
     "memberChatHint": "Off: you talk to the manager, and members' conversations can only be read. Agents still talk to each other, and schedules and assignments are not affected.",
     "updateCheck": "Tell me when a newer PlainBoard is available",
     "updateCheckHint": "Every few hours PlainBoard asks GitHub whether a newer release exists (on :edge: newer commits than the one that is running). Only the commit id and version are sent.",
@@ -1573,6 +1575,7 @@
     "disk": "Disk",
     "ram": "Memory",
     "uploads": "Uploads",
+    "dashboards": "Dashboard values and history",
     "projectOther": "Other in this project",
     "projectsHint": "An agent's disk is its own workspace; its memory is what runs in it now: its turn, jobs and preview servers. \"Other\" is a folder all agents of the project share, folders of former agents and the clones its branches land in.",
     "shared": "Shared by all agents",

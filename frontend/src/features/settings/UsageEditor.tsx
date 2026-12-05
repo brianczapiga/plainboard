@@ -181,7 +181,7 @@ function Storage({ data }: { data: MachineUsage }) {
   const projects = data.projects
     .map((p) => ({
       p,
-      disk: p.agents.reduce((sum, a) => sum + (a.disk ?? 0), 0) + p.uploads + p.other_disk,
+      disk: p.agents.reduce((sum, a) => sum + (a.disk ?? 0), 0) + p.uploads + p.dashboards + p.other_disk,
       memory: p.agents.reduce((sum, a) => sum + a.memory, 0) + p.other_memory,
     }))
     .sort((a, b) => b.disk - a.disk);
@@ -207,6 +207,7 @@ function Storage({ data }: { data: MachineUsage }) {
                 <Row key={a.id} name={a.name} disk={disk(a.disk)} memory={memory(a.memory)} />
               ))}
               <Row name={t("usage.uploads")} disk={formatBytes(p.uploads)} muted />
+              {p.dashboards > 0 && <Row name={t("usage.dashboards")} disk={formatBytes(p.dashboards)} muted />}
               {(p.other_disk > 0 || p.other_memory > 0) && <Row name={t("usage.projectOther")} disk={disk(p.other_disk)} memory={memory(p.other_memory)} muted />}
             </div>
           </Fold>
