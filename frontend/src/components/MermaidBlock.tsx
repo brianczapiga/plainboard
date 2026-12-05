@@ -243,6 +243,7 @@ function fitText(root: SVGSVGElement, [x, y, w, h]: number[]): number[] {
   document.body.appendChild(host);
   let [x0, y0, x1, y1] = [x, y, x + w, y + h];
   try {
+    thinNumbers(root);
     const toRoot = root.getScreenCTM()?.inverse();
     for (const text of root.querySelectorAll<SVGGraphicsElement>("text")) {
       const b = text.getBBox();
@@ -260,6 +261,20 @@ function fitText(root: SVGSVGElement, [x, y, w, h]: number[]): number[] {
   const pad = (out: boolean) => (out ? 4 : 0);
   [x0, y0, x1, y1] = [x0 - pad(x0 < x), y0 - pad(y0 < y), x1 + pad(x1 > x + w), y1 + pad(y1 > y + h)];
   return [x0, y0, x1 - x0, y1 - y0];
+}
+
+/** An xychart's numbers along a horizontal axis run into each other in a narrow chart: then only
+ * every second (fourth, …) one stays. Its categories are not touched. */
+function thinNumbers(root: SVGSVGElement) {
+  for (const axis of root.querySelectorAll(":is(.top-axis, .bottom-axis) > .label")) {
+    const texts = [...axis.querySelectorAll<SVGGraphicsElement>("text")];
+    if (texts.length < 3 || !texts.every((t) => /^[-+\d.,\s%kKMBe]+$/.test(t.textContent ?? ""))) continue;
+    const boxes = texts.map((t) => t.getBoundingClientRect());
+    let step = 1;
+    const crowded = () => boxes.some((b, i) => i % step === 0 && i + step < boxes.length && b.right + 6 > boxes[i + step].left);
+    while (step < texts.length && crowded()) step *= 2;
+    texts.forEach((t, i) => i % step && t.setAttribute("visibility", "hidden"));
+  }
 }
 
 /** The SVG for the page and for the lightbox. On the page it fills the block's width, but shrinks
