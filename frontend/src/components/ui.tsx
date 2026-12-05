@@ -21,7 +21,7 @@ import {
   type TextareaHTMLAttributes,
 } from "react";
 import { createPortal } from "react-dom";
-import { useAutoGrow, useOptimistic } from "../lib/hooks";
+import { useAutoGrow, useDismiss, useInView, useOptimistic } from "../lib/hooks";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 
@@ -586,5 +586,56 @@ export function Segmented<T extends string | number>({
       </div>
       <ErrorText error={error} />
     </>
+  );
+}
+
+export interface MenuItem {
+  key: string;
+  label: ReactNode;
+  icon?: ReactNode;
+  run: () => void;
+  /** A rule above this item. */
+  divided?: boolean;
+}
+
+/** A button that opens a short list of commands (rename, delete, ...). */
+export function MenuButton({ label, icon, items, align = "right" }: { label: string; icon: ReactNode; items: MenuItem[]; align?: "left" | "right" }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const [menuRef, inView] = useInView<HTMLDivElement>(open);
+  useDismiss(ref, open, () => setOpen(false));
+  return (
+    <div ref={ref} className="relative" onKeyDown={(e) => e.key === "Escape" && setOpen(false)}>
+      <IconButton label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} className={clsx(open && "bg-sunk text-fg")}>
+        {icon}
+      </IconButton>
+      {open && (
+        <div
+          ref={menuRef}
+          role="menu"
+          data-part="menu"
+          style={inView}
+          className={clsx("absolute top-full z-40 mt-1 flex w-60 max-w-[calc(100vw-1rem)] flex-col rounded-sm bg-bg p-1 shadow-lg ring-1 ring-line-2", align === "left" ? "left-0" : "right-0")}
+        >
+          {items.map((it) => (
+            <div key={it.key}>
+              {it.divided && <div className="my-1 border-t border-line" />}
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2.5 rounded-sm px-2 py-1.5 text-left outline-none hover:bg-sunk focus-visible:bg-sunk touch:py-3"
+                onClick={() => {
+                  setOpen(false);
+                  it.run();
+                }}
+              >
+                {it.icon}
+                <span className="flex-1">{it.label}</span>
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
