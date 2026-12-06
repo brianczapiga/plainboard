@@ -257,6 +257,8 @@ class RunManager:
         # Running turn -> questions and chat messages (runs) it was told to end its turn for (#150): an assignment
         # turn that ends while one of them still waits stays open, and goes on after it (_settle).
         self._interrupts: dict[int, set[int]] = {}
+        # Running turn -> waiting chat run -> its messages (part ids) the turn got as a notice with a key (#219)
+        self._chat_got: dict[int, dict[int, set[int]]] = {}
         self._resumed: set[int] = set()  # assignments whose next turn goes on after such an interruption
         # agent -> what changes its waiting chat run (a message joining, one withdrawn): read and write back
         # the parts one after the other, so no message overwrites another. The app runs as one process.
@@ -725,7 +727,12 @@ class RunManager:
             await s.commit()
             bus.publish(agent.project_id, "run.upserted", RunOut.model_validate(run))
         if busy_run and (text.strip() or attachment_ids):
-            if await self.runners.of(agent.project_id).notify_run(busy_run, prompts.chat_notice(text, len(attachment_ids or []))):
+            if not attachment_ids and self.runners.notice_keys(self.runners.runner_id(agent.project_id)):
+                # The turn answers it right there; once the runner says the agent got it, its own turn is not
+                # needed any more (_chat_read, #219). Not got before the turn ends: its own turn answers it.
+                part_id = max(p["id"] for p in chat_parts(run))
+                await self.runners.of(agent.project_id).notify_run(busy_run, prompts.chat_notice_now(text), key=f"chat:{run.id}:{part_id}")
+            elif await self.runners.of(agent.project_id).notify_run(busy_run, prompts.chat_notice(text, len(attachment_ids or []))):
                 self._unread.setdefault(busy_run, set()).add(run.id)  # it reads it after the step it is in
                 self._interrupts.setdefault(busy_run, set()).add(run.id)
             if ended := self._end_waits(busy_run, "the user wrote to you"):  # no wait is worth more than the user
@@ -962,6 +969,14 @@ class RunManager:
 
     async def _notices_read(self, s: AsyncSession, agent_id: int, keys: list[str]) -> None:
         """The running turn got these notices: their inbox items are read, no later turn brings them again."""
+        chats: dict[int, set[int]] = {}
+        for key in keys:
+            kind, _, rest = key.partition(":")
+            run_id, _, part_id = rest.partition(":")
+            if kind == "chat" and run_id.isdigit() and part_id.isdigit():
+                chats.setdefault(int(run_id), set()).add(int(part_id))
+        if chats:
+            await self._chat_read(s, agent_id, chats)
         ids = {int(i) for key in keys if key.startswith("inbox:") for i in key.removeprefix("inbox:").split(",") if i.isdigit()}
         if not ids:
             return
@@ -969,6 +984,41 @@ class RunManager:
         if await inbox.consume(s, agent_id, ids=ids) and not await inbox.pending_count(s, agent_id):
             self._job_news.discard(agent_id)
             self._comment_news.pop(agent_id, None)
+
+    async def _chat_read(self, s: AsyncSession, agent_id: int, got: dict[int, set[int]]) -> None:
+        """The running turn got these waiting chat messages (run -> part ids) and answers them there (#219):
+        their own turn is not needed. The message goes into the chat now, above that answer. A run with a
+        message the turn did not get (one that joined later, files) keeps its turn, and nothing is lost."""
+        busy_run = await s.scalar(select(Run.id).where(Run.agent_id == agent_id, Run.status == RunStatus.RUNNING).limit(1))
+        if busy_run is None:
+            return
+        async with self._chat_locks.setdefault(agent_id, asyncio.Lock()):
+            await s.commit()  # a message may have joined or been withdrawn meanwhile
+            for run_id, part_ids in got.items():
+                seen = self._chat_got.setdefault(busy_run, {}).setdefault(run_id, set())
+                seen.update(part_ids)
+                run = await s.get(Run, run_id, populate_existing=True)
+                if run is None or run.agent_id != agent_id or run.trigger != RunTrigger.CHAT or run.status != RunStatus.QUEUED:
+                    continue
+                now = utcnow()
+                run.read_at = run.read_at or now
+                parts = chat_parts(run)
+                if run.attachment_ids or {p["id"] for p in parts} - seen:
+                    await s.commit()
+                    bus.publish(run.project_id, "run.upserted", RunOut.model_validate(run))
+                    continue
+                conv = await agent_service.conversation_for(s, agent_id)
+                meta: dict = {"trigger": run.trigger, "read_in_run": busy_run}
+                if run.author_name:
+                    meta["author"] = run.author_name
+                meta["parts"] = [{k: p[k] for k in ("author", "text", "attachment_ids", "at", "key") if k in p} for p in parts]
+                message = Message(conversation_id=conv.id, role="user", kind="text", content=run.input_text, meta=meta, run_id=run.id, created_at=now)
+                run.status, run.started_at, run.finished_at = RunStatus.SUCCEEDED, now, now
+                s.add(message)
+                await s.commit()
+                self._chat_got[busy_run].pop(run_id, None)
+                bus.publish(run.project_id, "message.created", MessageOut.model_validate(message))
+                bus.publish(run.project_id, "run.upserted", RunOut.model_validate(run))
 
     async def end_job_wait(self, s: AsyncSession, agent: Agent, reason: str) -> bool:
         """Something for the agent is in its inbox while its turn sits in a wait for a job: end that wait, so
@@ -1764,6 +1814,7 @@ class RunManager:
             self._job_waits.pop(run_id, None)
             self._unread.pop(run_id, None)
             self._interrupts.pop(run_id, None)
+            self._chat_got.pop(run_id, None)
             self._told.pop(agent_id, None)  # what it did not get stays in its inbox for the next turn
             self._busy_agents.discard(agent_id)
             self._wake.set()

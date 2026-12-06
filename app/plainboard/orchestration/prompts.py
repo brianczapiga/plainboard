@@ -877,6 +877,15 @@ def chat_notice(text: str, files: int = 0) -> str:
     )
 
 
+def chat_notice_now(text: str) -> str:
+    """A chat message for a running turn that answers it right there (#219): it gets no turn of its own."""
+    return (
+        f"[PlainBoard] The user just wrote to you: {truncate(text.strip(), 2000)}\n"
+        "Answer it in this turn: what you write appears in the chat below the message. It does not come again as a turn "
+        "of its own. Then go on with what you were doing."
+    )
+
+
 MESSAGE_CHARS = 6000
 
 

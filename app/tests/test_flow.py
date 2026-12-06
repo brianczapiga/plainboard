@@ -133,6 +133,8 @@ def test_an_assignment_turn_ended_for_a_question_stays_open_and_goes_on_after_th
     """#150: told that a teammate (or the user) waits for an answer, the agent ended its turn to answer first.
     That turn's text was taken as the report and the assignment counted as done, with its work still open."""
     monkeypatch.setattr("plainboard.orchestration.run_manager.ASK_BUSY_TIMEOUT_SECONDS", 0.05)
+    if by == "chat":  # a runner that does not say when the agent got a notice: the chat message keeps its own turn (#219)
+        monkeypatch.setattr("plainboard.orchestration.runners.Runners.notice_keys", lambda self, runner_id: False)
     pid = project["id"]
     dev = make_member(client, pid)
     manager = manager_of(client, pid)
