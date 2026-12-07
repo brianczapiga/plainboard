@@ -703,6 +703,12 @@ class DocSite(Timestamps, Base):
     assistant_daily_cost: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")  # USD; 0: no cap
     assistant_max_tokens: Mapped[int] = mapped_column(Integer, default=1024, server_default="1024")  # per answer
     assistant_keep_days: Mapped[int] = mapped_column(Integer, default=90, server_default="90")  # its stored questions (#225)
+    # Its check of visitors' questions before an answer (#226, services/docs_check.py): "" off, "model" or "jev"
+    assistant_check: Mapped[str] = mapped_column(String(20), default="", server_default="")
+    assistant_check_model: Mapped[str] = mapped_column(String(100), default="", server_default="")  # "": the small one
+    assistant_check_threshold: Mapped[float] = mapped_column(Float, default=0.7, server_default="0.7")
+    assistant_check_fail_open: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())  # answer when it fails
+    assistant_check_key_enc: Mapped[str | None] = mapped_column(Text)  # write-only: Jev AI through DefAPI
     # Its look (#121, services/docs_theme.py): logos, colours, font, corners, header links, custom CSS. Empty: the
     # look every site has.
     theme: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
@@ -757,7 +763,9 @@ class DocQuestion(Base):
     visitor: Mapped[str] = mapped_column(String(32), default="")
     question: Mapped[str] = mapped_column(Text, default="")
     answer: Mapped[str] = mapped_column(Text, default="")  # cut to services/docs_questions.ANSWER_CHARS
-    status: Mapped[str] = mapped_column(String(20), default="answered")  # answered | declined | error | limit | cancelled
+    status: Mapped[str] = mapped_column(String(20), default="answered")  # answered | declined | blocked | error | limit | cancelled
+    category: Mapped[str] = mapped_column(String(40), default="")  # blocked: why; "check_failed": its check failed (#226)
+    check_error: Mapped[str] = mapped_column(String(300), default="")
     seconds: Mapped[float] = mapped_column(Float, default=0.0)
     input_tokens: Mapped[int] = mapped_column(Integer, default=0)
     output_tokens: Mapped[int] = mapped_column(Integer, default=0)

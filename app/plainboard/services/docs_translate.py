@@ -94,7 +94,10 @@ async def save(session: AsyncSession, site: DocSite, page: DocPage, lang: str, t
     return t
 
 
-async def set_keys(session: AsyncSession, site: DocSite, deepl: str | None, google: str | None) -> None:
+async def set_keys(session: AsyncSession, site: DocSite, deepl: str | None, google: str | None, jev: str | None = None) -> None:
+    """The translators' keys, and the Jev AI key of the assistant's question check (#226)."""
+    if jev is not None:
+        site.assistant_check_key_enc = encrypt(jev.strip()) if jev.strip() else None
     if deepl is not None:
         site.deepl_key_enc = encrypt(deepl.strip()) if deepl.strip() else None
     if google is not None:

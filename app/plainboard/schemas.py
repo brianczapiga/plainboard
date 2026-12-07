@@ -1905,6 +1905,10 @@ class DocSiteUpdate(BaseModel):
     assistant_daily_cost: float | None = Field(default=None, ge=0, le=100000)  # USD per day; 0: no cap
     assistant_max_tokens: int | None = Field(default=None, ge=128, le=8192)
     assistant_keep_days: int | None = Field(default=None, ge=1, le=3650)  # its stored questions (#225)
+    assistant_check: Literal["", "model", "jev"] | None = None  # its check of questions (#226): off, own model, Jev AI
+    assistant_check_model: str | None = Field(default=None, max_length=100)  # "": the provider's small one
+    assistant_check_threshold: float | None = Field(default=None, gt=0, le=1)  # confidence from which a question is refused
+    assistant_check_fail_open: bool | None = None  # the check failed: answer anyway (else refused)
     theme: DocTheme | None = None  # its look (#121); DocTheme() as it is: none
 
 
@@ -1913,7 +1917,9 @@ class DocQuestionOut(BaseModel):
 
     id: int
     at: UTCDateTime
-    status: str  # answered | declined (the docs did not answer) | error | limit | cancelled
+    status: str  # answered | declined (the docs did not answer) | blocked (its check, #226) | error | limit | cancelled
+    category: str = ""  # blocked: why; "check_failed": the check failed
+    check_error: str = ""
     question: str
     answer: str = ""
     lang: str = ""
@@ -1937,6 +1943,7 @@ class DocAssistantDayOut(BaseModel):
     conversations: int = 0
     visitors: int = 0
     declined: int = 0
+    blocked: int = 0  # refused by its check (#226)
     failed: int = 0  # errors and limits
     cost_usd: float = 0.0
 
@@ -1959,6 +1966,7 @@ class DocAssistantStatsOut(BaseModel):
     visitors: int
     cost_usd: float
     statuses: dict[str, int]
+    categories: dict[str, int] = Field(default_factory=dict)  # of the blocked questions, and "check_failed" (#226)
     median_seconds: float | None = None
     daily_messages: int  # the site's caps per day
     daily_cost: float
@@ -1981,6 +1989,7 @@ class DocKeysIn(BaseModel):
 
     deepl: str | None = Field(default=None, max_length=200)
     google: str | None = Field(default=None, max_length=200)
+    jev: str | None = Field(default=None, max_length=500)  # the assistant's question check through DefAPI (#226)
 
 
 class DocTranslationItem(BaseModel):
@@ -2094,6 +2103,12 @@ class DocSiteOut(ORM):
     assistant_daily_cost: float = 0.0
     assistant_max_tokens: int = 1024
     assistant_keep_days: int = 90  # its visitors' questions are kept this long (#225)
+    assistant_check: str = ""  # #226: "" off, "model", "jev"
+    assistant_check_model: str = ""
+    assistant_check_threshold: float = 0.7
+    assistant_check_fail_open: bool = False
+    assistant_check_key_set: bool = False  # its Jev AI key (DefAPI), write-only
+    assistant_check_warning: str = ""  # with Jev, every question goes to a third party: shown beside the choice
     assistant_warning: str = ""  # what reading the code and the board risks: shown beside assistant_code
     theme: DocTheme = Field(default_factory=DocTheme)
     agent: DocAgentOut | None = None  # its doc agent, the only agent that writes it

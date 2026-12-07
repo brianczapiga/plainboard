@@ -35,7 +35,7 @@ from .idea_neighbours import Words
 log = logging.getLogger(__name__)
 
 ANSWER_CHARS = 4000
-STATUSES = ("answered", "declined", "error", "limit", "cancelled")
+STATUSES = ("answered", "declined", "blocked", "error", "limit", "cancelled")  # blocked: by its check (#226, services/docs_check.py)
 LIMIT_ROWS = 500  # questions refused by a limit stored per site and day: an abuser does not fill the database
 NO_ANSWER = "[[no-answer]]"  # the assistant ends an answer with it when the documentation does not answer (not shown)
 TOPIC_POOL = 400  # the latest questions of the period grouped into topics
@@ -93,7 +93,7 @@ async def _vector(session: AsyncSession, project_id: int, text: str) -> tuple[by
 
 async def record(
     session: AsyncSession, asked: Asked, *, status: str, answer: str = "", seconds: float = 0.0, input_tokens: int = 0, output_tokens: int = 0,
-    cost_usd: float = 0.0, model: str = "",
+    cost_usd: float = 0.0, model: str = "", category: str = "", check_error: str = "",
 ) -> DocQuestion | None:  # fmt: skip
     """Stores a question (not committed). A limit's refusal only up to ``LIMIT_ROWS`` a day per site."""
     if status == "limit":
@@ -107,7 +107,7 @@ async def record(
         project_id=asked.project_id, site_id=asked.site_id, release_id=asked.release_id, release=asked.release[:80], lang=asked.lang[:20],
         page=asked.page[:500], at=asked.at, conversation=asked.conversation, visitor=asked.visitor, question=asked.question, answer=answer,
         status=status, seconds=round(seconds, 2), input_tokens=input_tokens, output_tokens=output_tokens, cost_usd=cost_usd, model=model[:100],
-        vector=vector, vector_model=vector_model,
+        vector=vector, vector_model=vector_model, category=category[:40], check_error=check_error[:300],
         size=len(asked.question.encode()) + len(answer.encode()) + len(asked.page) + len(vector or b"") + 200,
     )  # fmt: skip
     session.add(row)
@@ -138,6 +138,7 @@ def _out(q: DocQuestion, answer: bool = False) -> DocQuestionOut:
     return DocQuestionOut(
         id=q.id, at=q.at, status=q.status, question=q.question, answer=q.answer if answer else "", lang=q.lang, release=q.release, page=q.page,
         conversation=q.conversation, seconds=q.seconds, tokens=q.input_tokens + q.output_tokens, cost_usd=q.cost_usd, model=q.model,
+        category=q.category, check_error=q.check_error,
     )  # fmt: skip
 
 
@@ -212,7 +213,9 @@ async def stats(session: AsyncSession, site: DocSite, days: int = 30, *, with_to
     days = max(1, min(days, 366))
     today = utcnow().date()
     since = _since(days, today)
-    q = select(DocQuestion.at, DocQuestion.status, DocQuestion.conversation, DocQuestion.visitor, DocQuestion.cost_usd, DocQuestion.seconds).where(
+    q = select(
+        DocQuestion.at, DocQuestion.status, DocQuestion.conversation, DocQuestion.visitor, DocQuestion.cost_usd, DocQuestion.seconds, DocQuestion.category
+    ).where(
         DocQuestion.site_id == site.id, DocQuestion.at >= since
     )
     per_day: dict[date, DocAssistantDayOut] = {}
@@ -222,14 +225,18 @@ async def stats(session: AsyncSession, site: DocSite, days: int = 30, *, with_to
     convs: dict[date, set[str]] = defaultdict(set)
     visitors: dict[date, set[str]] = defaultdict(set)
     statuses: Counter[str] = Counter()
+    categories: Counter[str] = Counter()
     seconds: list[float] = []
-    for at, status, conversation, visitor, cost, secs in (await session.execute(q)).all():
+    for at, status, conversation, visitor, cost, secs, category in (await session.execute(q)).all():
         day = per_day.get(at.date())
         if day is None:
             continue
         day.questions += 1
         day.cost_usd += cost or 0.0
         day.declined += status == "declined"
+        day.blocked += status == "blocked"
+        if category:
+            categories[category] += 1
         day.failed += status in ("error", "limit")
         statuses[status] += 1
         if conversation:
@@ -257,7 +264,7 @@ async def stats(session: AsyncSession, site: DocSite, days: int = 30, *, with_to
     return DocAssistantStatsOut(
         days=list(per_day.values()), questions=total, conversations=len(set().union(*convs.values())) if convs else 0,
         visitors=len(set().union(*visitors.values())) if visitors else 0, cost_usd=round(sum(d.cost_usd for d in per_day.values()), 4),
-        statuses={s: statuses.get(s, 0) for s in STATUSES}, median_seconds=seconds[len(seconds) // 2] if seconds else None,
+        statuses={s: statuses.get(s, 0) for s in STATUSES}, categories=dict(categories.most_common()), median_seconds=seconds[len(seconds) // 2] if seconds else None,
         daily_messages=site.assistant_daily_messages, daily_cost=site.assistant_daily_cost, keep_days=site.assistant_keep_days, topics=found,
     )  # fmt: skip
 
@@ -295,9 +302,12 @@ def summary_text(site: DocSite, s: DocAssistantStatsOut, latest: list[DocQuestio
     cap = f", cap ${s.daily_cost:.2f}/day" if s.daily_cost > 0 else ""
     lines = [
         f"{site.name}, last {len(s.days)} days: {n} questions, {s.conversations} conversations, {s.visitors} visitors; "
-        f"answered {share('answered')}, not answered by the docs {share('declined')}, errors {share('error')}, limits {share('limit')}.",
+        f"answered {share('answered')}, not answered by the docs {share('declined')}, blocked by the check {share('blocked')}, errors {share('error')}, "
+        f"limits {share('limit')}.",
         f"Cost ${s.cost_usd:.2f}; most on {busiest.date}: ${busiest.cost_usd:.2f}{cap}; at most {s.daily_messages} questions/day.",
     ]
+    if s.categories:
+        lines.append("Checked: " + ", ".join(f"{k} {v}" for k, v in s.categories.items()) + ".")
     if s.topics:
         lines.append("Topics (count, not answered):")
         lines += [f"- {t.count}× ({t.declined}) {short(t.question)}" for t in s.topics]
