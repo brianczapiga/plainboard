@@ -348,7 +348,7 @@ def snippet(body: str, query: str, size: int = 240) -> str:
 def label(hit: Hit, now: datetime | None = None, state: str = "") -> str:
     """A hit in one line: its reference and kind, when it was made and last changed (with its age), where it stands now, its title."""
     now = now or utcnow()
-    where = f" on #{hit.ticket_number}" if hit.ticket_number and hit.kind in ("report", FILE) else ""
+    where = f" on #{hit.ticket_number}" if hit.ticket_number and hit.kind in ("report", FILE, COMMIT) else ""
     if hit.kind == FILE and hit.paths:  # the file to read
         where += f" ({hit.paths[0]})"
     repo = f" in {hit.repo}" if hit.repo else ""
