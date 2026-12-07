@@ -62,7 +62,7 @@ class Table:
 
 AGENT = {"created_by_agent_id": "agents"}
 # Not moved: doc_watch and repo_tags (where the docs watcher read, starts anew), search_documents and search_cursors (services/search), made again from these on the other side,
-# idea_changes (what can be undone right now: its ids are this side's), promotions (#129: like landings and trains, the flow of this side), and action_runs (#213: runs of this side, like jobs).
+# idea_changes (what can be undone right now: its ids are this side's), promotions (#129: like landings and trains, the flow of this side), action_runs (#213: runs of this side, like jobs), and dashboard_values and dashboard_points (#217: fetched anew on the other side).
 TABLES: tuple[Table, ...] = (
     Table("projects", sealed=("github_token_enc",), reset={"workspace_path": None, "account_id": None, "account_ids": [], "blocked_account_ids": None, "runner_id": None, "owner_id": None}),
     Table("agents", reset={"account_id": None, "team_pause": False}, late={"doc_site_id": "doc_sites"}),
@@ -79,10 +79,12 @@ TABLES: tuple[Table, ...] = (
     Table("schedules", refs={"agent_id": "agents", **AGENT}, reset={"last_run_id": None}),
     Table("actions", refs={"agent_id": "agents", **AGENT}),
     Table("action_next", ("action_id", "actions"), {"action_id": "actions", "next_id": "actions"}, key=None),
+    Table("dashboards", reset={"share_token": None}),
+    Table("dashboard_versions", ("dashboard_id", "dashboards"), {"dashboard_id": "dashboards"}),
     Table("tasks", refs=AGENT),
     Table("task_transitions"),
     # Doc sites (#118): slug and domain are the installation's, so a copy gets free ones (and verifies its domain again).
-    Table("doc_sites", sealed=("cloudflare_token_enc", "deepl_key_enc", "google_key_enc"), reset={"domain_verified_at": None}),
+    Table("doc_sites", sealed=("cloudflare_token_enc", "deepl_key_enc", "google_key_enc", "assistant_check_key_enc"), reset={"domain_verified_at": None}),
     Table("attachments", refs={"task_id": "tasks", "uploaded_by_agent_id": "agents", "doc_site_id": "doc_sites"}, late={"idea_id": "ideas"}),
     Table("comments", ("task_id", "tasks"), {"task_id": "tasks", "author_agent_id": "agents"}),
     Table("decisions", refs={"task_id": "tasks", "requested_by_agent_id": "agents"}, lists={"attachment_ids": "attachments"}),
@@ -101,6 +103,7 @@ TABLES: tuple[Table, ...] = (
     Table("doc_theme_versions", refs={"site_id": "doc_sites", "agent_id": "agents"}),
     Table("doc_api_keys", refs={"site_id": "doc_sites"}),
     Table("doc_proposals", refs={"site_id": "doc_sites", "task_id": "tasks", "decision_id": "decisions"}, lists={"pages": "doc_pages"}),
+    Table("doc_questions", refs={"site_id": "doc_sites", "release_id": "doc_releases"}, reset={"vector": None, "vector_model": ""}),  # #225: vectors are of this side's model
     Table("ticket_states", ("task_id", "tasks"), {"task_id": "tasks", "until_assignment_id": "assignments"}, key="task_id"),
     # A chat goes on from its summary and its latest messages: the provider's own session stays behind.
     Table(

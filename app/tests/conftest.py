@@ -116,6 +116,8 @@ class FakeRunner:
         self.active: set[int] = set()  # turns streaming right now
         self.forgotten: set[int] = set()  # turns the runner lost although the app still waits for them
         self.jobs: dict[str, JobState] = {}
+        self.outputs: dict[str, str] = {}  # job id -> its output (job_output)
+        self.scripts: dict[str, tuple[int, str]] = {}  # a dashboard script -> its exit code and stdout: its job ends at once
         self.strays: list = []  # Leftover: what agents left running outside their jobs; ``leftovers`` with stop takes them away
         self.leftover_specs: list = []
         self.job_specs: list[JobSpec] = []
@@ -254,6 +256,11 @@ class FakeRunner:
     async def start_job(self, spec: JobSpec) -> JobState:
         self.job_specs.append(spec)
         self.jobs[spec.id] = JobState(running=True, log_path=f"/jobs/{spec.id}.log")
+        script = spec.env.get("PLAINBOARD_DASHBOARD_SCRIPT")
+        if script in self.scripts:
+            code, out = self.scripts[script]
+            self.jobs[spec.id] = JobState(running=False, exit_code=code, log_path=f"/jobs/{spec.id}.log", tail=out[-1000:])
+            self.outputs[spec.id] = f"{out}\x1e{len(out.encode())}\x1e"
         return self.jobs[spec.id]
 
     async def job_status(self, ids: list[str]) -> dict[str, JobState]:
@@ -275,6 +282,12 @@ class FakeRunner:
     async def stop_job(self, runner_id: str) -> bool:
         job = self.jobs.get(runner_id)
         return bool(job and job.running)
+
+    async def job_output(self, runner_id: str, limit: int | None = None) -> str | None:
+        return self.outputs.get(runner_id) if runner_id in self.jobs else None
+
+    async def forget_job(self, runner_id: str) -> None:
+        self.jobs.pop(runner_id, None)
 
     async def leftovers(self, spec):
         from plainboard_protocol import LeftoverResult
@@ -697,6 +710,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("PLAINBOARD_SEARCH_INTERVAL_SECONDS", "3600")  # tests index with app.state.search.tick
     monkeypatch.setenv("PLAINBOARD_DOCS_INTERVAL_SECONDS", "3600")  # tests look with app.state.docs_watcher.tick
     monkeypatch.setenv("PLAINBOARD_LIMIT_PAUSE_INTERVAL_SECONDS", "3600")  # tests look with app.state.limit_pause.tick
+    monkeypatch.setenv("PLAINBOARD_DASHBOARD_INTERVAL_SECONDS", "3600")  # tests look with app.state.dashboards.tick
     for var in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN", "PLAINBOARD_PASSWORD"):
         monkeypatch.delenv(var, raising=False)
     from plainboard import config, main

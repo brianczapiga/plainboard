@@ -186,7 +186,8 @@ class SearchIndexer:
         except (RunnerError, AttributeError) as exc:  # AttributeError: a runner client without it
             log.info("Reading the commits of repository %s failed: %s", repo.id, exc)
             return None
-        docs = indexers.commit_docs(repo, result.branch, result.commits)
+        contexts = await indexers.commit_contexts(s, project.id, repo.id, result.commits, log_spec.credentials.git_author_name)
+        docs = indexers.commit_docs(repo, result.branch, result.commits, contexts)
         await store.put(s, project.id, project.name, indexers.COMMIT, [(d.source_id, d) for d in docs])
         return result
 

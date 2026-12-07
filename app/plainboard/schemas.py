@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
@@ -234,6 +235,8 @@ class ProjectUsageOut(BaseModel):
     name: str
     agents: list[AgentUsageOut]
     uploads: int  # its attachments
+    dashboards: int = 0  # values and history of its dashboards (#217), in the database
+    doc_questions: int = 0  # visitors' questions to its doc sites' assistants (#225), in the database
     other_disk: int  # a folder all its agents share, folders of former agents, the clones its branches land in
     other_memory: int
     other_cpu: float = 0  # the same for what runs in no agent's folder of it: shared folder, former agents, landing checks
@@ -888,6 +891,7 @@ class PublicTask(BaseModel):
     description: str
     status: str
     updated_at: UTCDateTime
+    archived_at: UTCDateTime | None = None  # off the board (only with ?archived=include|only)
 
 
 class PublicBoard(BaseModel):
@@ -895,6 +899,23 @@ class PublicBoard(BaseModel):
     languages: list[str]  # the customer languages, the default first
     default_language: str
     tasks: list[PublicTask]
+
+
+class PublicIdea(BaseModel):
+    id: int
+    lang: str  # the language of title and description: the one asked for, else the default
+    title: str
+    description: str
+    votes: int
+    created_at: UTCDateTime
+    updated_at: UTCDateTime
+
+
+class PublicIdeas(BaseModel):
+    project: str
+    languages: list[str]
+    default_language: str
+    ideas: list[PublicIdea]
 
 
 class PublicApiKeyIn(BaseModel):
@@ -1626,6 +1647,9 @@ class IdeaUpdate(BaseModel):
     x: float | None = None
     y: float | None = None
     votes: int | None = Field(default=None, ge=0, le=1000000)
+    customer_title: str | None = Field(default=None, max_length=CUSTOMER_TITLE_MAX)
+    customer_description: str | None = Field(default=None, max_length=CUSTOMER_DESCRIPTION_MAX)
+    customer_texts: dict[LanguageCode, CustomerTextIn] | None = None  # merged per language and field
 
 
 class IdeaOption(BaseModel):
@@ -1662,6 +1686,9 @@ class IdeaOut(ORM):
     closed_at: UTCDateTime | None
     closed_reason: str
     handed_over_at: UTCDateTime | None = None  # handed to the manager, not yet taken or left out (#163)
+    customer_title: str = ""  # public via the API while open (#220)
+    customer_description: str = ""
+    customer_texts: dict[str, CustomerText] = Field(default_factory=dict)  # the other customer languages
     attachments: list[AttachmentOut] = Field(default_factory=list)
     created_at: UTCDateTime
     updated_at: UTCDateTime
@@ -1877,7 +1904,74 @@ class DocSiteUpdate(BaseModel):
     assistant_daily_messages: int | None = Field(default=None, ge=1, le=100000)
     assistant_daily_cost: float | None = Field(default=None, ge=0, le=100000)  # USD per day; 0: no cap
     assistant_max_tokens: int | None = Field(default=None, ge=128, le=8192)
+    assistant_keep_days: int | None = Field(default=None, ge=1, le=3650)  # its stored questions (#225)
+    assistant_check: Literal["", "model", "jev"] | None = None  # its check of questions (#226): off, own model, Jev AI
+    assistant_check_model: str | None = Field(default=None, max_length=100)  # "": the provider's small one
+    assistant_check_threshold: float | None = Field(default=None, gt=0, le=1)  # confidence from which a question is refused
+    assistant_check_fail_open: bool | None = None  # the check failed: answer anyway (else refused)
     theme: DocTheme | None = None  # its look (#121); DocTheme() as it is: none
+
+
+class DocQuestionOut(BaseModel):
+    """A visitor's question to a doc site's assistant (#225); ``answer`` only when one is asked for."""
+
+    id: int
+    at: UTCDateTime
+    status: str  # answered | declined (the docs did not answer) | blocked (its check, #226) | error | limit | cancelled
+    category: str = ""  # blocked: why; "check_failed": the check failed
+    check_error: str = ""
+    question: str
+    answer: str = ""
+    lang: str = ""
+    release: str = ""
+    page: str = ""
+    conversation: str = ""  # a keyed hash: the questions of one conversation share it
+    seconds: float = 0.0
+    tokens: int = 0
+    cost_usd: float = 0.0
+    model: str = ""
+
+
+class DocQuestionsOut(BaseModel):
+    items: list[DocQuestionOut]
+    total: int
+
+
+class DocAssistantDayOut(BaseModel):
+    date: str  # YYYY-MM-DD, UTC
+    questions: int = 0
+    conversations: int = 0
+    visitors: int = 0
+    declined: int = 0
+    blocked: int = 0  # refused by its check (#226)
+    failed: int = 0  # errors and limits
+    cost_usd: float = 0.0
+
+
+class DocAssistantTopicOut(BaseModel):
+    """Questions about the same thing, grouped by meaning or words without a model call."""
+
+    question: str  # the one asked most in this group
+    count: int
+    declined: int = 0
+    failed: int = 0
+    last_at: UTCDateTime
+    examples: list[str] = Field(default_factory=list)  # other wordings
+
+
+class DocAssistantStatsOut(BaseModel):
+    days: list[DocAssistantDayOut]
+    questions: int
+    conversations: int
+    visitors: int
+    cost_usd: float
+    statuses: dict[str, int]
+    categories: dict[str, int] = Field(default_factory=dict)  # of the blocked questions, and "check_failed" (#226)
+    median_seconds: float | None = None
+    daily_messages: int  # the site's caps per day
+    daily_cost: float
+    keep_days: int
+    topics: list[DocAssistantTopicOut] = Field(default_factory=list)
 
 
 class DocTranslationModelOut(BaseModel):
@@ -1895,6 +1989,7 @@ class DocKeysIn(BaseModel):
 
     deepl: str | None = Field(default=None, max_length=200)
     google: str | None = Field(default=None, max_length=200)
+    jev: str | None = Field(default=None, max_length=500)  # the assistant's question check through DefAPI (#226)
 
 
 class DocTranslationItem(BaseModel):
@@ -2007,6 +2102,13 @@ class DocSiteOut(ORM):
     assistant_daily_messages: int = 300
     assistant_daily_cost: float = 0.0
     assistant_max_tokens: int = 1024
+    assistant_keep_days: int = 90  # its visitors' questions are kept this long (#225)
+    assistant_check: str = ""  # #226: "" off, "model", "jev"
+    assistant_check_model: str = ""
+    assistant_check_threshold: float = 0.7
+    assistant_check_fail_open: bool = False
+    assistant_check_key_set: bool = False  # its Jev AI key (DefAPI), write-only
+    assistant_check_warning: str = ""  # with Jev, every question goes to a third party: shown beside the choice
     assistant_warning: str = ""  # what reading the code and the board risks: shown beside assistant_code
     theme: DocTheme = Field(default_factory=DocTheme)
     agent: DocAgentOut | None = None  # its doc agent, the only agent that writes it
@@ -2261,3 +2363,217 @@ class ActionsOut(BaseModel):
 class ActionOutput(BaseModel):
     text: str
     running: bool
+
+
+# --- dashboards (#217): a spec the AI writes, filled by sources without a model
+
+DASHBOARD_BLOCK_TYPES = ("kpi", "line", "area", "bar", "pie", "heatmap", "table", "list", "status", "progress", "markdown", "action", "link", "tickets", "log", "tabs", "section", "group", "row")
+DASHBOARD_CHARTS = ("line", "area", "bar", "pie", "heatmap")  # their sources keep a history (and a kpi with options.spark)
+DASHBOARD_QUERIES = ("tickets", "ticket_counts", "durations", "landings", "costs", "agents", "action_runs")
+DashboardBlockType = Literal["kpi", "line", "area", "bar", "pie", "heatmap", "table", "list", "status", "progress", "markdown", "action", "link", "tickets", "log", "tabs", "section", "group", "row"]
+SPEC_ID = r"^[A-Za-z0-9_-]{1,40}$"
+
+
+class DashboardFilterOption(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    value: str = Field(max_length=200)
+    label: str = Field(default="", max_length=200)
+
+
+class DashboardFilter(BaseModel):
+    """A filter for the whole page; its value reaches scripts as the environment variable FILTER_<KEY>."""
+
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(pattern=r"^[a-z][a-z0-9_]{0,40}$")
+    type: Literal["select", "multiselect", "range", "search", "switch"]
+    label: str = Field(default="", max_length=100)
+    options: list[DashboardFilterOption] = Field(default_factory=list, max_length=200)
+    default: str | bool | list[str] | None = None
+
+
+class DashboardTab(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(max_length=100)
+    blocks: list[DashboardBlock] = Field(default_factory=list)
+
+
+class DashboardBlock(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern=SPEC_ID)
+    type: DashboardBlockType
+    title: str = Field(default="", max_length=200)
+    w: int = Field(default=12, ge=1, le=12)
+    h: int | None = Field(default=None, ge=1, le=24)
+    source: str | None = Field(default=None, pattern=SPEC_ID)
+    path: str = Field(default="", max_length=300)
+    options: dict[str, Any] = Field(default_factory=dict)
+    tabs: list[DashboardTab] | None = None  # type tabs
+    blocks: list[DashboardBlock] | None = None  # section, group, row
+
+
+class DashboardSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["script", "http", "plainboard", "static"]
+    interval: int = Field(default=300, ge=60, le=86400, description="Seconds between fetches")
+    command: str = Field(default="", max_length=20000, description="script: bash, prints JSON on stdout")
+    timeout: int = Field(default=30, ge=1, le=30)
+    url: str = Field(default="", max_length=2000)
+    headers: dict[str, str] = Field(default_factory=dict, description='http: value or "secret:NAME"')
+    jsonpath: str = Field(default="", max_length=300)
+    query: Literal["tickets", "ticket_counts", "durations", "landings", "costs", "agents", "action_runs"] | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    data: Any = None  # static
+
+    @model_validator(mode="after")
+    def _complete(self) -> DashboardSource:
+        if self.kind == "script" and not self.command.strip():
+            raise ValueError("a script source needs its command")
+        if self.kind == "http" and not self.url.startswith(("http://", "https://")):
+            raise ValueError("an http source needs an http(s) url")
+        if self.kind == "plainboard" and self.query is None:
+            raise ValueError(f"a plainboard source needs its query: {', '.join(DASHBOARD_QUERIES)}")
+        return self
+
+
+MAX_DASHBOARD_BLOCKS = 50
+MAX_DASHBOARD_SOURCES = 30
+
+
+class DashboardSpec(BaseModel):
+    """What a dashboard shows: checked as this model's JSON schema before it is saved."""
+
+    model_config = ConfigDict(extra="forbid")
+    filters: list[DashboardFilter] = Field(default_factory=list, max_length=20)
+    tabs: list[DashboardTab] = Field(default_factory=list, max_length=20)
+    sources: dict[str, DashboardSource] = Field(default_factory=dict)
+    history: bool = False  # keep chart sources fresh and their history also while nobody looks
+
+    def blocks(self) -> list[DashboardBlock]:
+        found: list[DashboardBlock] = []
+
+        def walk(blocks: list[DashboardBlock], depth: int) -> None:
+            if depth > 4:
+                raise ValueError("blocks are nested deeper than 4 levels")
+            for block in blocks:
+                found.append(block)
+                for tab in block.tabs or []:
+                    walk(tab.blocks, depth + 1)
+                walk(block.blocks or [], depth + 1)
+
+        for tab in self.tabs:
+            walk(tab.blocks, 1)
+        return found
+
+    @model_validator(mode="after")
+    def _consistent(self) -> DashboardSpec:
+        blocks = self.blocks()
+        if len(blocks) > MAX_DASHBOARD_BLOCKS:
+            raise ValueError(f"at most {MAX_DASHBOARD_BLOCKS} blocks")
+        if len(self.sources) > MAX_DASHBOARD_SOURCES:
+            raise ValueError(f"at most {MAX_DASHBOARD_SOURCES} sources")
+        for sid in self.sources:
+            if not re.fullmatch(SPEC_ID, sid):
+                raise ValueError(f"source id {sid!r}: letters, digits, _ and - only")
+        ids: set[str] = set()
+        for block in blocks:
+            if block.id in ids:
+                raise ValueError(f"block id {block.id} is there twice")
+            ids.add(block.id)
+            if block.source and block.source not in self.sources:
+                raise ValueError(f"block {block.id}: no source {block.source}")
+            if block.type == "tabs" and not block.tabs:
+                raise ValueError(f"block {block.id}: a tabs block needs its tabs")
+            if block.type == "action" and not isinstance(block.options.get("action_id"), int):
+                raise ValueError(f"block {block.id}: an action block needs options.action_id")
+            if block.type == "link" and not str(block.options.get("url", "")).startswith(("http://", "https://", "/")):
+                raise ValueError(f"block {block.id}: a link needs options.url (http, https or a path)")
+        keys = [f.key for f in self.filters]
+        if len(keys) != len(set(keys)):
+            raise ValueError("a filter key is there twice")
+        return self
+
+
+DashboardTab.model_rebuild()
+DashboardBlock.model_rebuild()
+
+
+class DashboardDraft(BaseModel):
+    spec: dict[str, Any]
+    summary: str = ""
+    by: str = ""
+    at: str = ""
+
+
+class DashboardSummary(ORM):
+    id: int
+    project_id: int
+    name: str
+    version: int
+    created_by: str
+    updated_at: UTCDateTime
+    has_draft: bool = False
+
+
+class DashboardOut(DashboardSummary):
+    spec: dict[str, Any]
+    draft: DashboardDraft | None = None
+    share_token: str | None = None
+
+
+class DashboardCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    spec: dict[str, Any] | None = None
+
+
+class DashboardUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    spec: dict[str, Any] | None = None
+
+
+class DashboardVersionOut(ORM):
+    version: int
+    at: UTCDateTime
+    by: str
+    summary: str
+
+
+class DashboardVersionSpec(BaseModel):
+    version: int
+    spec: dict[str, Any]
+
+
+class DashboardSourceValue(BaseModel):
+    data: Any = None
+    at: UTCDateTime | None = None
+    error: str | None = None
+    error_at: UTCDateTime | None = None
+    running: bool = False
+    interval: int | None = None
+
+
+class DashboardValues(BaseModel):
+    sources: dict[str, DashboardSourceValue]
+
+
+class DashboardRefresh(BaseModel):
+    filters: dict[str, Any] = Field(default_factory=dict)
+    source: str | None = None
+
+
+class DashboardPointOut(BaseModel):
+    at: UTCDateTime
+    value: float
+
+
+class DashboardHistory(BaseModel):
+    points: list[DashboardPointOut]
+
+
+class DashboardShare(BaseModel):
+    share_token: str
+
+
+class PublicDashboard(BaseModel):
+    name: str
+    spec: dict[str, Any]
+    values: DashboardValues

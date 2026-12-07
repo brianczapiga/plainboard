@@ -117,6 +117,16 @@ def output(job_id: str, limit: int) -> str | None:
         return ""
 
 
+def forget(job_id: str) -> bool:
+    """Drop an ended job and delete its log. False: unknown or still running."""
+    job = _jobs.get(job_id)
+    if job is None or job.finished_at is None:
+        return False
+    del _jobs[job_id]
+    job.log_path.unlink(missing_ok=True)
+    return True
+
+
 def _state(job: Job) -> JobState:
     running = job.finished_at is None
     return JobState(running=running, exit_code=job.proc.returncode, log_path=str(job.log_path), tail="" if running else _tail(job.log_path))

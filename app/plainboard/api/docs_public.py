@@ -195,6 +195,7 @@ class AssistantIn(BaseModel):
     conversation: str | None = Field(default=None, max_length=100)  # a follow-up: the conversation it goes on
     lang: str | None = Field(default=None, max_length=20)  # the visitor's language: one of the site's
     release: str | None = Field(default=None, max_length=40)  # the version the visitor reads (its slug; none: the default one)
+    page: str | None = Field(default=None, max_length=500)  # the path of the page the visitor is on (statistics)
 
 
 def _same_site(request: Request, site: DocSite) -> None:
@@ -211,7 +212,7 @@ async def ask_assistant(slug: str, body: AssistantIn, request: Request, session:
     _same_site(request, found)
     language = public.lang_of(found, body.lang)
     ver = await _version(session, request, found, body.release)
-    chat, spec, ctx = await runs.docs_assistant.start(session, found, _client(request), body.text, body.conversation, language, ver.base, ver.rel)
+    chat, spec, ctx = await runs.docs_assistant.start(session, found, _client(request), body.text, body.conversation, language, ver.base, ver.rel, body.page or "")
     max_tokens = found.assistant_max_tokens
     await session.close()  # the answer takes a while: no database connection is held for it
     headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}

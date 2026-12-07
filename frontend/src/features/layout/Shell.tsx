@@ -8,6 +8,7 @@ import {
   CalendarClock,
   FolderKanban,
   GitMerge,
+  LayoutDashboard,
   Lightbulb,
   MessageSquare,
   NotebookPen,
@@ -72,6 +73,7 @@ const ActionsView = lazy(() => import("../actions/ActionsView").then((m) => ({ d
 const SchedulesView = lazy(() => import("../schedules/SchedulesView").then((m) => ({ default: m.SchedulesView })));
 const SettingsDialog = lazy(() => import("../settings/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
 const FlowView = lazy(() => import("../flow/FlowView").then((m) => ({ default: m.FlowView })));
+const DashboardsView = lazy(() => import("../dashboards/DashboardsView").then((m) => ({ default: m.DashboardsView })));
 const StatsView = lazy(() => import("../stats/StatsView").then((m) => ({ default: m.StatsView })));
 const IdeasView = lazy(() => import("../ideas/IdeasView").then((m) => ({ default: m.IdeasView })));
 const DocsView = lazy(() => import("../docs/DocsView").then((m) => ({ default: m.DocsView })));
@@ -88,6 +90,7 @@ export type View =
   | "actions"
   | "browser"
   | "stats"
+  | "dashboards"
   | "flow"
   | "project";
 
@@ -96,6 +99,7 @@ const VIEWS: { id: View; icon: (cls: string) => ReactNode }[] = [
   { id: "chat", icon: (c) => <MessageSquare className={c} /> },
   { id: "ideas", icon: (c) => <Lightbulb className={c} /> },
   { id: "flow", icon: (c) => <GitMerge className={c} /> },
+  { id: "dashboards", icon: (c) => <LayoutDashboard className={c} /> },
   { id: "team", icon: (c) => <Users className={c} /> },
   { id: "notes", icon: (c) => <NotebookPen className={c} /> },
   { id: "docs", icon: (c) => <BookOpen className={c} /> },
@@ -107,7 +111,7 @@ const VIEWS: { id: View; icon: (cls: string) => ReactNode }[] = [
   { id: "project", icon: (c) => <SlidersHorizontal className={c} /> },
 ];
 /** The main navigation: daily work, in the sidebar and as the phone's tabs. */
-const MAIN: View[] = ["board", "chat", "ideas", "flow", "team"];
+const MAIN: View[] = ["board", "chat", "ideas", "flow", "dashboards", "team"];
 /** On phones the tabs have room for four views and the search: the team moves to the "…" menu. */
 const PHONE_MAIN: View[] = ["board", "chat", "ideas", "flow"];
 /** The rest: in the "…" menu at the project name and in the palette (Ctrl+K). */
@@ -656,6 +660,7 @@ function ProjectWorkspace({
                 {view === "actions" && <ActionsView />}
                 {view === "browser" && <BrowserView request={browserRequest} />}
                 {view === "stats" && <StatsView />}
+                {view === "dashboards" && <DashboardsView />}
                 {view === "flow" && <FlowView />}
                 {view === "project" && (
                   <ProjectSettings

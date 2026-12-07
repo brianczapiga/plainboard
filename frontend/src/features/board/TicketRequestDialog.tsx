@@ -10,6 +10,7 @@ import { PendingFile } from "../../components/PendingFile";
 import { Button, Modal } from "../../components/ui";
 import { useShell } from "../layout/shell-context";
 import { useDraft, useDraftFiles } from "../../lib/drafts";
+import { dragsFiles, droppedFiles } from "../../lib/drag";
 
 /** The manager knows a chat message by this start as a request for a ticket (prompts.py, "How work flows"). */
 const PREFIX = "Ticket request:";
@@ -51,11 +52,10 @@ export function TicketRequestDialog({ manager, onClose, onSent }: { manager: Age
     }
   };
 
-  const hasFiles = (e: DragEvent) => e.dataTransfer.types.includes("Files");
   const onDrop = (e: DragEvent) => {
-    if (!hasFiles(e)) return;
+    if (!dragsFiles(e)) return;
     e.preventDefault();
-    setFiles((cur) => [...cur, ...Array.from(e.dataTransfer.files)]);
+    setFiles((cur) => [...cur, ...droppedFiles(e)]);
   };
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     // Office apps also put a picture of copied text on the clipboard: text wins.
@@ -85,7 +85,7 @@ export function TicketRequestDialog({ manager, onClose, onSent }: { manager: Age
       <div
         data-part="ticket-request"
         className="flex h-full flex-col gap-3"
-        onDragOver={(e) => hasFiles(e) && e.preventDefault()}
+        onDragOver={(e) => dragsFiles(e) && e.preventDefault()}
         onDrop={onDrop}
       >
         <p className="text-fg-2">{t("board.request.intro", { name: manager.name })}</p>

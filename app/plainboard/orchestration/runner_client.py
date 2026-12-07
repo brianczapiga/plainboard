@@ -165,9 +165,13 @@ class RunnerClient:
         """Every port these jobs listen on, web server or not (who may open a preview): job id -> ports."""
         return (await self._post_job("/jobs/listening", ids)).json()
 
-    async def job_output(self, runner_id: str) -> str | None:
-        """The end of a job's output so far; None: the runner no longer knows the job."""
-        return (await self._post_job(f"/jobs/{runner_id}/output", {})).json()["text"]
+    async def job_output(self, runner_id: str, limit: int | None = None) -> str | None:
+        """The end of a job's output so far (``limit`` bytes at most); None: the runner no longer knows the job."""
+        return (await self._post_job(f"/jobs/{runner_id}/output" + (f"?limit={limit}" if limit else ""), {})).json()["text"]
+
+    async def forget_job(self, runner_id: str) -> None:
+        """An ended job and its log go at once (a dashboard's script, #217), not after the retention."""
+        await self._post_job(f"/jobs/{runner_id}/forget", {})
 
     async def stop_job(self, runner_id: str) -> bool:
         return (await self._post_job(f"/jobs/{runner_id}/stop", {})).json()["stopped"]

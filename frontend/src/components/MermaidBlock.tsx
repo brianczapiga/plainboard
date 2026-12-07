@@ -232,21 +232,102 @@ function restyle(svg: string, id: string, vars: ReturnType<typeof themeVariables
   return svg.replace("</style>", `${css}</style>`);
 }
 
+/** Where text reaches out of the SVG's viewBox (Mermaid places some of it without measuring, a long
+ * label at an edge), the box grows to take it in: measured in the page, with the page's fonts. */
+function fitText(root: SVGSVGElement, [x, y, w, h]: number[]): number[] {
+  root.setAttribute("width", String(w));
+  root.setAttribute("height", String(h));
+  const host = document.createElement("div");
+  host.style.cssText = "position:fixed;left:0;top:0;visibility:hidden;pointer-events:none";
+  host.appendChild(root);
+  document.body.appendChild(host);
+  let [x0, y0, x1, y1] = [x, y, x + w, y + h];
+  try {
+    thinNumbers(root);
+    const toRoot = root.getScreenCTM()?.inverse();
+    for (const text of root.querySelectorAll<SVGGraphicsElement>("text")) {
+      const b = text.getBBox();
+      const m = text.getScreenCTM();
+      if (!toRoot || !m || !b.width) continue;
+      const ctm = toRoot.multiply(m);
+      for (const [px, py] of [[b.x, b.y], [b.x + b.width, b.y + b.height], [b.x, b.y + b.height], [b.x + b.width, b.y]]) {
+        const p = new DOMPoint(px, py).matrixTransform(ctm);
+        [x0, y0, x1, y1] = [Math.min(x0, p.x), Math.min(y0, p.y), Math.max(x1, p.x), Math.max(y1, p.y)];
+      }
+    }
+  } finally {
+    host.remove();
+  }
+  const pad = (out: boolean) => (out ? 4 : 0);
+  [x0, y0, x1, y1] = [x0 - pad(x0 < x), y0 - pad(y0 < y), x1 + pad(x1 > x + w), y1 + pad(y1 > y + h)];
+  return [x0, y0, x1 - x0, y1 - y0];
+}
+
+/** An xychart's numbers along a horizontal axis run into each other in a narrow chart: then only
+ * every second (fourth, …) one stays. Its categories are not touched. */
+function thinNumbers(root: SVGSVGElement) {
+  for (const axis of root.querySelectorAll(":is(.top-axis, .bottom-axis) > .label")) {
+    const texts = [...axis.querySelectorAll<SVGGraphicsElement>("text")];
+    if (texts.length < 3 || !texts.every((t) => /^[-+\d.,\s%kKMBe]+$/.test(t.textContent ?? ""))) continue;
+    const boxes = texts.map((t) => t.getBoundingClientRect());
+    let step = 1;
+    const crowded = () => boxes.some((b, i) => i % step === 0 && i + step < boxes.length && b.right + 6 > boxes[i + step].left);
+    while (step < texts.length && crowded()) step *= 2;
+    texts.forEach((t, i) => i % step && t.setAttribute("visibility", "hidden"));
+  }
+}
+
 /** The SVG for the page and for the lightbox. On the page it fills the block's width, but shrinks
  * at most to MIN_SCALE (else its text gets too small): a wider one scrolls in its block. The
  * lightbox's copy has its own size and the design's background. */
 const MIN_SCALE = 0.75;
 function sized(svg: string, background: string): { inline: string; image: string } {
-  const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
-  const root = doc.documentElement;
-  const [, , w, h] = (root.getAttribute("viewBox") ?? "").split(/[\s,]+/).map(Number);
-  if (!w || !h) return { inline: svg, image: svg };
+  const parsed = new DOMParser().parseFromString(svg, "image/svg+xml").documentElement;
+  const root = document.importNode(parsed, true) as unknown as SVGSVGElement;
+  const box = (root.getAttribute("viewBox") ?? "").split(/[\s,]+/).map(Number);
+  if (!box[2] || !box[3]) return { inline: svg, image: svg };
+  const [x, y, w, h] = fitText(root, box);
+  root.setAttribute("viewBox", `${x} ${y} ${w} ${h}`);
   root.setAttribute("width", String(Math.ceil(w)));
   root.setAttribute("height", String(Math.ceil(h)));
   root.setAttribute("style", `background-color: ${background}`);
   const image = new XMLSerializer().serializeToString(root);
   root.setAttribute("style", `width: 100%; height: auto; max-width: ${Math.ceil(w)}px; min-width: ${Math.ceil(w * MIN_SCALE)}px`);
   return { inline: new XMLSerializer().serializeToString(root), image };
+}
+
+/** A diagram's title, taken out of its code: above the diagram it is text of the page and wraps,
+ * where Mermaid draws it on one line across the diagram's width and cuts off what does not fit. From
+ * the front matter (every kind of diagram) and from the diagram's own `title` line. */
+const TITLED = /^(xychart(-beta)?|pie|quadrantChart|gantt|journey|timeline)\b/i;
+const unquote = (s: string) => s.trim().replace(/^(["'])(.*)\1$/, "$2").trim();
+function splitTitle(code: string): { title?: string; code: string } {
+  let title: string | undefined;
+  let rest = code.replace(/^(\s*---\r?\n)([\s\S]*?\r?\n)(---[^\n]*)/, (all, open: string, body: string, close: string) => {
+    const line = /^title:[ \t]*(.*)\r?\n/m.exec(body);
+    if (!line || !unquote(line[1])) return all;
+    title = unquote(line[1]);
+    const left = body.replace(line[0], "");
+    return left.trim() ? open + left + close : "";
+  });
+  const front = /^\s*---\r?\n[\s\S]*?\r?\n---[^\n]*/.exec(rest)?.[0] ?? "";
+  const lines = rest.slice(front.length).split("\n");
+  const head = lines.findIndex((l) => l.trim() && !l.trim().startsWith("%%"));
+  if (head >= 0 && TITLED.test(lines[head].trim())) {
+    // pie title Pets
+    const inHead = /^(\s*pie\b.*?)\s+title\s+(.+)$/i.exec(lines[head]);
+    if (inHead) {
+      title = unquote(inHead[2]);
+      lines[head] = inHead[1];
+    }
+    const own = lines.findIndex((l, i) => i > head && /^\s*title\s+\S/.test(l));
+    if (own > 0) {
+      title = unquote(lines[own].replace(/^\s*title\s+/, ""));
+      lines.splice(own, 1);
+    }
+    rest = front + lines.join("\n");
+  }
+  return title ? { title, code: rest } : { code };
 }
 
 /** An xychart writes its category labels side by side, all level: many or long ones run into each
@@ -278,7 +359,7 @@ function xyChart(code: string, room: number) {
   };
 }
 
-type State ={ svg: { inline: string; image: string }; error?: undefined } | { svg?: undefined; error: string } | { svg?: undefined; error?: undefined };
+type State = { svg: { inline: string; image: string }; title?: string; error?: undefined } | { svg?: undefined; error: string } | { svg?: undefined; error?: undefined };
 
 /** A ```mermaid block drawn as a diagram in the app's design. Until it is drawn, and when its
  * syntax is broken, it stays a code block (`fallback`), then with the error below. `open`: the block
@@ -300,8 +381,9 @@ export function MermaidBlock({ code, open, fallback }: { code: string; open: boo
     const settings = [...(code.match(/^\s*---\n[\s\S]*?\n---/) ?? []), ...(code.match(/%%\{[\s\S]*?\}%%/g) ?? [])].join("\n");
     const ownTheme = /\btheme["']?\s*:/.test(settings);
     const own = ownTheme || /\btheme(Variables|CSS)["']?\s*:/.test(settings);
+    const { title, code: drawn } = splitTitle(code);
     // The block's inner width (less its padding), for a chart that should fit it.
-    const xy = xyChart(code, anchor.current.clientWidth - 16);
+    const xy = xyChart(drawn, anchor.current.clientWidth - 16);
     draw(async (mermaid) => {
       const config = {
         startOnLoad: false,
@@ -319,11 +401,11 @@ export function MermaidBlock({ code, open, fallback }: { code: string; open: boo
         configured = key;
       }
       const id = `mermaid-${++counter}`;
-      const { svg } = await mermaid.render(id, code);
+      const { svg } = await mermaid.render(id, drawn);
       return own ? svg : restyle(svg, id, vars);
     })
       .then((svg) => {
-        if (!cancelled) setState({ svg: sized(svg, vars.background) });
+        if (!cancelled) setState({ svg: sized(svg, vars.background), title });
       })
       .catch((e: unknown) => {
         // A parse error: "Parse error on line 3:", the line, a marker, "Expecting …, got …".
@@ -371,12 +453,13 @@ export function MermaidBlock({ code, open, fallback }: { code: string; open: boo
         onClick={() => setZoom(true)}
         className="scroll-thin block w-full cursor-zoom-in overflow-x-auto rounded-sm bg-bg p-2 ring-1 ring-line ring-inset"
       >
+        {state.title && <p className="sticky left-0 mb-2 text-center font-semibold text-pretty text-fg">{state.title}</p>}
         <div dangerouslySetInnerHTML={{ __html: state.svg.inline }} />
       </button>
       {toggle}
       {zoom && (
         <Lightbox
-          images={[{ src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(state.svg.image)}`, alt: t("markdown.diagram") }]}
+          images={[{ src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(state.svg.image)}`, alt: state.title || t("markdown.diagram") }]}
           onClose={() => setZoom(false)}
         />
       )}

@@ -10,6 +10,7 @@ import { SaveRow, SettingsLayout, type SettingsSection } from "../../components/
 import { Badge, Button, ErrorText, Field, FieldRow, Input, Modal, Segmented, Select, Toggle } from "../../components/ui";
 import { formatDateTime } from "../../lib/format";
 import { ModelSelect } from "../team/AgentEditor";
+import { AssistantUsage } from "./AssistantUsage";
 import { CustomPages } from "./CustomPages";
 import { DocApi } from "./DocApi";
 import { Outline } from "./Outline";
@@ -29,7 +30,8 @@ export function SiteSettings({ pid, site, isOwner, section, onSection, onDeleted
     { id: "footer", label: t("docs.custom.section"), description: t("docs.custom.sectionHint"), content: <CustomPages pid={pid} site={site} /> },
     { id: "languages", label: t("docs.settings.languages"), description: t("docs.settings.languagesHint"), content: <Languages pid={pid} site={site} isOwner={isOwner} /> },
     { id: "agent", label: t("docs.settings.agent"), description: t("docs.settings.agentHint"), content: <DocAgent pid={pid} site={site} /> },
-    { id: "assistant", label: t("docs.assistant.section"), description: t("docs.assistant.sectionHint"), content: <AssistantSettings pid={pid} site={site} /> },
+    { id: "assistant", label: t("docs.assistant.section"), description: t("docs.assistant.sectionHint"), content: <AssistantSettings pid={pid} site={site} isOwner={isOwner} /> },
+    { id: "usage", label: t("docs.usage.section"), description: t("docs.usage.sectionHint"), content: <AssistantUsage pid={pid} site={site} /> },
     { id: "api", label: t("docs.api.section"), description: t("docs.api.sectionHint"), content: <DocApi pid={pid} site={site} /> },
     { id: "domain", label: t("docs.settings.domain"), description: t("docs.settings.domainHint"), content: <Domain pid={pid} site={site} isOwner={isOwner} /> },
     { id: "delete", label: t("docs.settings.delete"), description: t("docs.settings.deleteHint"), content: <Delete pid={pid} site={site} onDeleted={onDeleted} /> },
@@ -235,11 +237,11 @@ function TranslationUses({ used, label }: { used: DocTranslationModel; label: st
   );
 }
 
-/** A translator's API key: written once, never shown again. */
-function TranslatorKey({ pid, site, which, isOwner }: { pid: number; site: DocSite; which: "deepl" | "google"; isOwner: boolean }) {
+/** A translator's API key, or the assistant's Jev AI key (#226): written once, never shown again. */
+function TranslatorKey({ pid, site, which, isOwner }: { pid: number; site: DocSite; which: "deepl" | "google" | "jev"; isOwner: boolean }) {
   const { t } = useTranslation();
   const refresh = useDocsRefresh(pid);
-  const set = which === "deepl" ? site.deepl_key_set : site.google_key_set;
+  const set = { deepl: site.deepl_key_set, google: site.google_key_set, jev: site.assistant_check_key_set }[which];
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -258,7 +260,11 @@ function TranslatorKey({ pid, site, which, isOwner }: { pid: number; site: DocSi
   };
   return (
     <div className="space-y-2 border-t border-line pt-4">
-      <Field label={t(`docs.settings.${which}Key`)} hint={t(isOwner ? "docs.settings.keyHint" : "docs.settings.keyOwner")} group>
+      <Field
+        label={t(which === "jev" ? "docs.assistant.jevKey" : `docs.settings.${which}Key`)}
+        hint={t(which === "jev" ? "docs.assistant.jevKeyHint" : isOwner ? "docs.settings.keyHint" : "docs.settings.keyOwner")}
+        group
+      >
         <p className="flex items-center gap-2">
           <KeyRound className="size-4 text-fg-3" />
           {set ? <span className="text-ok">{t("docs.settings.keySet")}</span> : <span className="text-fg-3">{t("docs.settings.keyNotSet")}</span>}
@@ -347,7 +353,7 @@ function DocAgent({ pid, site }: { pid: number; site: DocSite }) {
 
 // --- the assistant for visitors (#119) ------------------------------------------------------------------------
 
-function AssistantSettings({ pid, site }: { pid: number; site: DocSite }) {
+function AssistantSettings({ pid, site, isOwner }: { pid: number; site: DocSite; isOwner: boolean }) {
   const { t } = useTranslation();
   const meta = useMeta();
   const patch = usePatch(pid, site);
@@ -358,6 +364,11 @@ function AssistantSettings({ pid, site }: { pid: number; site: DocSite }) {
   const [messages, setMessages] = useState(String(site.assistant_daily_messages));
   const [cost, setCost] = useState(String(site.assistant_daily_cost));
   const [tokens, setTokens] = useState(String(site.assistant_max_tokens));
+  const [keep, setKeep] = useState(String(site.assistant_keep_days));
+  const [check, setCheck] = useState(site.assistant_check);
+  const [checkModel, setCheckModel] = useState(site.assistant_check_model);
+  const [threshold, setThreshold] = useState(String(site.assistant_check_threshold));
+  const [failOpen, setFailOpen] = useState(site.assistant_check_fail_open);
   const [confirming, setConfirming] = useState(false);
   // It runs on Claude only (services/docs.ASSISTANT_PROVIDERS): another provider's run always has a shell.
   const claude = (meta.data?.providers ?? []).find((p) => p.name === "claude_code");
@@ -366,7 +377,7 @@ function AssistantSettings({ pid, site }: { pid: number; site: DocSite }) {
   const fallback = small.find((m) => m.id.includes("haiku")) ?? small[0] ?? models[models.length - 1];
   const efforts = claude?.efforts ?? [];
   const num = (v: string) => (v.trim() === "" ? NaN : Number(v));
-  const valid = Number.isInteger(num(messages)) && num(messages) >= 1 && num(cost) >= 0 && Number.isInteger(num(tokens)) && num(tokens) >= 128 && num(tokens) <= 8192;
+  const valid = Number.isInteger(num(messages)) && num(messages) >= 1 && num(cost) >= 0 && Number.isInteger(num(tokens)) && num(tokens) >= 128 && num(tokens) <= 8192 && Number.isInteger(num(keep)) && num(keep) >= 1 && num(keep) <= 3650 && num(threshold) > 0 && num(threshold) <= 1;
   const dirty =
     enabled !== site.assistant_enabled ||
     model !== site.assistant_model ||
@@ -374,7 +385,12 @@ function AssistantSettings({ pid, site }: { pid: number; site: DocSite }) {
     code !== site.assistant_code ||
     num(messages) !== site.assistant_daily_messages ||
     num(cost) !== site.assistant_daily_cost ||
-    num(tokens) !== site.assistant_max_tokens;
+    num(tokens) !== site.assistant_max_tokens ||
+    num(keep) !== site.assistant_keep_days ||
+    check !== site.assistant_check ||
+    checkModel !== site.assistant_check_model ||
+    num(threshold) !== site.assistant_check_threshold ||
+    failOpen !== site.assistant_check_fail_open;
   return (
     <div className="space-y-5">
       <div className="space-y-1">
@@ -418,6 +434,59 @@ function AssistantSettings({ pid, site }: { pid: number; site: DocSite }) {
           </div>
         </div>
       </div>
+      <Field group label={t("docs.assistant.check")} hint={t("docs.assistant.checkHint")}>
+        <div data-part="assistant-check" className="space-y-3">
+          <Segmented
+            aria-label={t("docs.assistant.check")}
+            value={check}
+            onChange={setCheck}
+            options={[
+              { value: "", label: t("docs.assistant.checkOff") },
+              { value: "model", label: t("docs.assistant.checkModel") },
+              { value: "jev", label: t("docs.assistant.checkJev") },
+            ]}
+          />
+          {check === "model" && (
+            <label className="block space-y-1">
+              <span className="block text-fg-2">{t("docs.assistant.checkModelLabel")}</span>
+              <Select aria-label={t("docs.assistant.checkModelLabel")} value={checkModel} onChange={(e) => setCheckModel(e.target.value)}>
+                <option value="">{t("projects.askModelSmall", { model: fallback?.label ?? "Claude Haiku" })}</option>
+                {models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+                {checkModel && !models.some((m) => m.id === checkModel) && <option value={checkModel}>{checkModel}</option>}
+              </Select>
+              <span className="block text-fg-3">{t("docs.assistant.checkModelHint")}</span>
+            </label>
+          )}
+          {check === "jev" && (
+            <div role="note" data-part="assistant-check-warning" className="flex gap-2.5 rounded-sm bg-you-bg p-3 text-fg ring-1 ring-you ring-inset">
+              <ShieldAlert className="mt-0.5 size-4 shrink-0 text-you-fg" aria-hidden />
+              <div className="space-y-1">
+                <p className="font-semibold">{t("docs.assistant.jevWarningTitle")}</p>
+                <p>{site.assistant_check_warning}</p>
+                {!site.assistant_check_key_set && <p className="text-you-fg">{t("docs.assistant.jevNoKey")}</p>}
+              </div>
+            </div>
+          )}
+          {check && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1">
+                <span className="block text-fg-2">{t("docs.assistant.checkThreshold")}</span>
+                <Input type="number" inputMode="decimal" min={0.05} max={1} step={0.05} value={threshold} onChange={(e) => setThreshold(e.target.value)} />
+                <span className="block text-fg-3">{t("docs.assistant.checkThresholdHint")}</span>
+              </label>
+              <div className="space-y-1">
+                <Toggle checked={failOpen} onChange={setFailOpen} label={t("docs.assistant.checkFailOpen")} />
+                <p className="text-fg-3">{t("docs.assistant.checkFailOpenHint")}</p>
+              </div>
+            </div>
+          )}
+        </div>
+      </Field>
+      {check === "jev" && <TranslatorKey pid={pid} site={site} which="jev" isOwner={isOwner} />}
       <Field group label={t("docs.assistant.limits")} hint={t("docs.assistant.limitsHint")}>
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="space-y-1">
@@ -437,6 +506,12 @@ function AssistantSettings({ pid, site }: { pid: number; site: DocSite }) {
           </label>
         </div>
       </Field>
+      <Field group label={t("docs.assistant.stored")} hint={t("docs.assistant.storedHint", { count: num(keep) || site.assistant_keep_days })}>
+        <label className="block w-full space-y-1 sm:w-48">
+          <span className="block text-fg-2">{t("docs.assistant.keepDays")}</span>
+          <Input type="number" inputMode="numeric" min={1} max={3650} value={keep} onChange={(e) => setKeep(e.target.value)} />
+        </label>
+      </Field>
       <SaveRow
         dirty={dirty && valid}
         onSave={() =>
@@ -449,6 +524,11 @@ function AssistantSettings({ pid, site }: { pid: number; site: DocSite }) {
             assistant_daily_messages: num(messages),
             assistant_daily_cost: num(cost),
             assistant_max_tokens: num(tokens),
+            assistant_keep_days: num(keep),
+            assistant_check: check,
+            assistant_check_model: checkModel,
+            assistant_check_threshold: num(threshold),
+            assistant_check_fail_open: failOpen,
           })
         }
       >
