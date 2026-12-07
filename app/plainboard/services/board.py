@@ -97,22 +97,21 @@ async def create_tasks(session: AsyncSession, project_id: int, items: list[TaskC
     return tasks
 
 
-async def public_board(session: AsyncSession, project: Project, lang: str | None = None) -> PublicBoard:
+async def public_board(session: AsyncSession, project: Project, lang: str | None = None, archived: str = "exclude") -> PublicBoard:
     """What customers may see: only tickets with a customer title in the default language, and nothing
-    else about them. Texts in ``lang`` where a ticket has them, else in the default language."""
+    else about them. Texts in ``lang`` where a ticket has them, else in the default language. ``archived``:
+    exclude (the board, as before), include (the board, then the archive, newest first) or only."""
     languages = customer_texts.languages(project)
-    first = languages[0]
+    tasks = [] if archived == "only" else await list_tasks(session, project.id)
+    if archived in ("include", "only"):
+        tasks += await list_tasks(session, project.id, archived=True)
     out = []
-    for t in await list_tasks(session, project.id):
+    for t in tasks:
         if not t.customer_title.strip():
             continue
-        served, (title, description) = first, (t.customer_title, t.customer_description)
-        if lang and lang != first and lang in languages:
-            other = customer_texts.texts(t, lang, project)
-            if other[0].strip():
-                served, (title, description) = lang, other
-        out.append(PublicTask(number=t.number, lang=served, title=title.strip(), description=description.strip(), status=t.status, updated_at=t.updated_at))
-    return PublicBoard(project=project.name, languages=languages, default_language=first, tasks=out)
+        served, title, description = customer_texts.served(t, project, lang)
+        out.append(PublicTask(number=t.number, lang=served, title=title, description=description, status=t.status, updated_at=t.updated_at, archived_at=t.archived_at))
+    return PublicBoard(project=project.name, languages=languages, default_language=languages[0], tasks=out)
 
 
 async def update_task(session: AsyncSession, task: Task, data: TaskUpdate) -> tuple[Task, str]:

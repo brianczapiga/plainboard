@@ -174,7 +174,7 @@
     "localFolderHint": "Normally every agent works in its own copy of the code. Name a folder inside the workspaces directory here to have all agents work in the same one instead, for example a project folder of your own machine that is mounted there. Repositories are cloned into sub folders of it.",
     "githubToken": "GitHub token for this project",
     "publicApi": "Public API",
-    "publicApiHint": "Lets a website load tickets that have a customer title, with their customer texts and nothing else. Create one key per place that uses it, so you can revoke one without breaking the others. Add ?lang=de to get the texts in one of the customer languages; a ticket without them there comes in the default language, and each ticket says which one it is in (lang).",
+    "publicApiHint": "Lets a website load tickets and open ideas that have a customer title, with their customer texts and nothing else: /api/public/tasks and /api/public/ideas. Create one key per place that uses it, so you can revoke one without breaking the others. Add ?lang=de to get the texts in one of the customer languages; one without them there comes in the default language and says which one it is in (lang). Archived tickets come with ?archived=include, or alone with ?archived=only.",
     "publicApiCreate": "Create key",
     "publicApiRevoke": "Revoke",
     "publicApiCopy": "Copy this key now, it is only shown once:",
@@ -1830,12 +1830,12 @@
   },
   "customerLanguages": {
     "label": "Customer languages",
-    "description": "The languages of the customer texts on tickets. The first is the default: a ticket is public when it has a customer title in it, and the public API falls back to it. Agents write the customer texts in all of them.",
+    "description": "The languages of the customer texts on tickets and ideas. The first is the default: a ticket or idea is public when it has a customer title in it, and the public API falls back to it. Agents write the customer texts in all of them.",
     "default": "Default",
     "makeDefault": "Make default",
     "add": "Add language",
     "hint": "Every change is saved at once. Removing a language keeps its texts on the tickets: they come back when you add it again.",
-    "confirmRemove": "{{count}} tickets have customer texts in {{language}}. Remove the language anyway? The texts stay stored and come back when you add {{language}} again."
+    "confirmRemove": "{{count}} tickets and ideas have customer texts in {{language}}. Remove the language anyway? The texts stay stored and come back when you add {{language}} again."
   },
   "markdown": {
     "diagram": "Diagram",
@@ -1953,6 +1953,8 @@
       "title": "Edit idea",
       "name": "Title",
       "namePlaceholder": "The AI names it if empty",
+      "customerHint": "Public on your website while the idea is open, in simple words. Without a title, customers don't see this idea. Taken into a ticket, the ticket shows these texts instead.",
+      "customerDefaultHint": "Default language: without a title here, customers don't see this idea in any language.",
       "text": "Idea",
       "topic": "Topic",
       "topicHint": "Chosen by the AI. If you choose one, the AI leaves it there.",

@@ -890,6 +890,7 @@ class PublicTask(BaseModel):
     description: str
     status: str
     updated_at: UTCDateTime
+    archived_at: UTCDateTime | None = None  # off the board (only with ?archived=include|only)
 
 
 class PublicBoard(BaseModel):
@@ -897,6 +898,23 @@ class PublicBoard(BaseModel):
     languages: list[str]  # the customer languages, the default first
     default_language: str
     tasks: list[PublicTask]
+
+
+class PublicIdea(BaseModel):
+    id: int
+    lang: str  # the language of title and description: the one asked for, else the default
+    title: str
+    description: str
+    votes: int
+    created_at: UTCDateTime
+    updated_at: UTCDateTime
+
+
+class PublicIdeas(BaseModel):
+    project: str
+    languages: list[str]
+    default_language: str
+    ideas: list[PublicIdea]
 
 
 class PublicApiKeyIn(BaseModel):
@@ -1628,6 +1646,9 @@ class IdeaUpdate(BaseModel):
     x: float | None = None
     y: float | None = None
     votes: int | None = Field(default=None, ge=0, le=1000000)
+    customer_title: str | None = Field(default=None, max_length=CUSTOMER_TITLE_MAX)
+    customer_description: str | None = Field(default=None, max_length=CUSTOMER_DESCRIPTION_MAX)
+    customer_texts: dict[LanguageCode, CustomerTextIn] | None = None  # merged per language and field
 
 
 class IdeaOption(BaseModel):
@@ -1664,6 +1685,9 @@ class IdeaOut(ORM):
     closed_at: UTCDateTime | None
     closed_reason: str
     handed_over_at: UTCDateTime | None = None  # handed to the manager, not yet taken or left out (#163)
+    customer_title: str = ""  # public via the API while open (#220)
+    customer_description: str = ""
+    customer_texts: dict[str, CustomerText] = Field(default_factory=dict)  # the other customer languages
     attachments: list[AttachmentOut] = Field(default_factory=list)
     created_at: UTCDateTime
     updated_at: UTCDateTime

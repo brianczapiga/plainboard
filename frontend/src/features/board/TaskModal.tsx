@@ -319,11 +319,25 @@ function TitleEditor({ value, onSave, canWrite }: { value: string; onSave: (v: s
   );
 }
 
-type CustomerBody = { customer_title?: string; customer_description?: string; customer_texts?: Record<string, { title?: string; description?: string }> };
+export type CustomerBody = { customer_title?: string; customer_description?: string; customer_texts?: Record<string, { title?: string; description?: string }> };
 
-/** The ticket's public texts, one tab per customer language of the project (the default first). With one
- * language there are no tabs. Tabs without a title are marked: customers get the default language there. */
-function CustomerTexts({ task, languages, onSave, canWrite }: { task: TaskDetail; languages: string[]; onSave: (body: CustomerBody) => void; canWrite: boolean }) {
+type CustomerTextsOf = Pick<TaskDetail, "customer_title" | "customer_description"> & { customer_texts?: TaskDetail["customer_texts"] };
+
+/** The public texts of a ticket (or an idea, #220), one tab per customer language of the project (the default
+ * first). With one language there are no tabs. Tabs without a title are marked: customers get the default language there. */
+export function CustomerTexts({
+  task,
+  languages,
+  onSave,
+  canWrite,
+  hints = { hint: "ticket.customerHint", defaultHint: "ticket.customerDefaultHint" },
+}: {
+  task: CustomerTextsOf;
+  languages: string[];
+  onSave: (body: CustomerBody) => void;
+  canWrite: boolean;
+  hints?: { hint: string; defaultHint: string };
+}) {
   const { t, i18n } = useTranslation();
   const name = (code: string) => languageName(code, i18n.language);
   const [lang, setLang] = useState(languages[0]);
@@ -376,7 +390,7 @@ function CustomerTexts({ task, languages, onSave, canWrite }: { task: TaskDetail
       )}
       {open && <CustomerFields key={active} language={name(active)} title={title} description={description} onSave={save} canWrite={canWrite} />}
       {open && missing.length > 0 && languages.length > 1 && <p className="text-fg-3">{t("ticket.customerMissing", { languages: missing.map(name).join(", ") })}</p>}
-      {open && canWrite && <p className="text-fg-3">{t(languages.length > 1 && active === languages[0] ? "ticket.customerDefaultHint" : "ticket.customerHint")}</p>}
+      {open && canWrite && <p className="text-fg-3">{t(languages.length > 1 && active === languages[0] ? hints.defaultHint : hints.hint)}</p>}
     </section>
   );
 }

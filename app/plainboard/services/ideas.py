@@ -26,8 +26,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..events import bus
 from ..models import Agent, Attachment, Comment, Idea, IdeaChange, IdeaLink, IdeaStatus, IdeaTopic, IdeaVersion, InboxItem, Landing, LandingStatus, Project, SearchDocument, Task, TaskStatus, utcnow
-from ..schemas import IDEA_TEXT_MAX, AttachmentOut, IdeaChangeOut, IdeaCreate, IdeaOut, IdeaTicketIn, IdeaTopicIn, IdeaTopicOut, TaskCreate
+from ..schemas import IDEA_TEXT_MAX, AttachmentOut, IdeaChangeOut, IdeaCreate, IdeaOut, IdeaTicketIn, IdeaTopicIn, IdeaTopicOut, PublicIdea, PublicIdeas, TaskCreate
 from . import board as board_service
+from . import customer_texts
 from . import thumbnails as thumbnail_service
 from . import idea_neighbours as neighbours
 from .search import schema as search_schema
@@ -372,6 +373,8 @@ async def update(session: AsyncSession, idea: Idea, fields: dict[str, Any], auth
         before = {"title": idea.title, "text": idea.text}
         _set_text(session, snap, idea, title, text, "user")
         change = _record(session, idea.project_id, "edit", "user", author, {"idea_id": idea.id, "before": before, "after": {"title": title, "text": text}}, snap)
+    if given := fields.pop("customer_texts", None):
+        customer_texts.apply(idea, await session.get(Project, idea.project_id), given)
     if {"topic_id", "x", "y"} & set(fields):
         idea.topic_manual = True
         if "topic_id" in fields and idea.sort_state != SORTED and change is None:
@@ -1421,6 +1424,7 @@ async def take_one(session: AsyncSession, idea: Idea, data: IdeaTicketIn) -> Tas
     title = data.title or idea.title or truncate(first_line, 120)
     description = data.description if data.description is not None else idea.text
     (task,) = await board_service.create_tasks(session, idea.project_id, [TaskCreate(title=title, description=description, status=data.status, priority=data.priority, labels=data.labels)])
+    texts_moved = _texts_to_ticket(task, [idea])
     idea.status, idea.task_id, idea.closed_at = IdeaStatus.TAKEN, task.id, utcnow()
     manager = await session.scalar(select(Agent).where(Agent.project_id == idea.project_id, Agent.is_manager.is_(True)))
     if manager is not None:
@@ -1428,6 +1432,8 @@ async def take_one(session: AsyncSession, idea: Idea, data: IdeaTicketIn) -> Tas
         text = f"The user turned idea i{idea.id} into ticket #{task.number} {truncate(task.title, 80)} in {column}. Nothing needs doing because of this note: the board's usual rules apply."
         session.add(InboxItem(agent_id=manager.id, text=text))  # read with its next turn; costs no turn
     await _close_and_publish(session, idea.project_id, [idea])
+    if texts_moved:
+        await board_service.publish_task(session, task)
     await _files_to_ticket(session, task, [idea])
     return task
 
@@ -1459,9 +1465,29 @@ async def take(session: AsyncSession, project_id: int, task: Task, ids: list[int
     now = utcnow()
     for idea in ideas.values():
         idea.status, idea.task_id, idea.closed_at = IdeaStatus.TAKEN, task.id, now
+    texts_moved = _texts_to_ticket(task, list(ideas.values()))
     await _close_and_publish(session, project_id, list(ideas.values()))
+    if texts_moved:
+        await board_service.publish_task(session, task)
     await _files_to_ticket(session, task, list(ideas.values()))
     return list(ideas.values())
+
+
+def _has_texts(item: Task | Idea) -> bool:
+    return bool(item.customer_title.strip() or item.customer_description.strip() or item.customer_texts)
+
+
+def _texts_to_ticket(task: Task, ideas: list[Idea]) -> bool:
+    """A ticket without customer texts gets those of the first idea taken into it that has a customer title
+    (#220). The idea is no longer public once taken, so customers see them once: with the ticket."""
+    if _has_texts(task):
+        return False
+    source = next((i for i in sorted(ideas, key=lambda i: i.id) if i.customer_title.strip()), None)
+    if source is None:
+        return False
+    task.customer_title, task.customer_description = source.customer_title, source.customer_description
+    task.customer_texts = {lang: dict(t) for lang, t in (source.customer_texts or {}).items()}
+    return True
 
 
 async def _files_to_ticket(session: AsyncSession, task: Task, ideas: list[Idea]) -> None:
@@ -1526,6 +1552,9 @@ async def from_ticket(session: AsyncSession, task: Task, author: str, *, by_mana
         session.add(first)
         ideas = [first]
     await session.flush()
+    if _has_texts(task):  # the ticket's (maybe edited) texts: public as the idea now, not also as the archived ticket
+        ideas[0].customer_title, ideas[0].customer_description, ideas[0].customer_texts = task.customer_title, task.customer_description, dict(task.customer_texts or {})
+        task.customer_title, task.customer_description, task.customer_texts = "", "", {}
     task.archived_at = now
     names = ", ".join(f"i{i.id}" for i in ideas)
     session.add(Comment(task_id=task.id, author_kind="system", body=f"Back to the ideas as {names}; the ticket was archived."))
@@ -1572,6 +1601,22 @@ async def _close_and_publish(session: AsyncSession, project_id: int, ideas: list
         bus.publish(project_id, "idea_topic.deleted", {"id": topic_id})
     await publish(session, project_id, ideas)
     await _publish_linked(session, project_id, [i.id for i in ideas])
+
+
+async def public_ideas(session: AsyncSession, project: Project, lang: str | None = None) -> PublicIdeas:
+    """What customers may see of the ideas (#220): open ones with a customer title in the default language,
+    only those texts, most votes first. Taken ideas show as their ticket, left out or merged ones not at all."""
+    languages = customer_texts.languages(project)
+    rows = await session.scalars(
+        select(Idea).where(Idea.project_id == project.id, Idea.status == IdeaStatus.OPEN, Idea.customer_title != "").order_by(Idea.votes.desc(), Idea.id.desc())
+    )
+    out = []
+    for idea in rows:
+        if not idea.customer_title.strip():
+            continue
+        served, title, description = customer_texts.served(idea, project, lang)
+        out.append(PublicIdea(id=idea.id, lang=served, title=title, description=description, votes=idea.votes, created_at=idea.created_at, updated_at=idea.updated_at))
+    return PublicIdeas(project=project.name, languages=languages, default_language=languages[0], ideas=out)
 
 
 # --- for the manager (tools/ideas.py) ----------------------------------------------------------
@@ -1622,6 +1667,7 @@ async def manager_list(session: AsyncSession, project_id: int, *, topic: str | N
         marks += [f"duplicate of i{out.duplicate_of}"] if out.duplicate_of else []
         marks += [f"contradicts {', '.join(f'i{c}' for c in out.conflicts)}"] if out.conflicts else []
         marks += [idea.status + (f" #{out.task_number}" if out.task_number else "")] if idea.status != IdeaStatus.OPEN else []
+        marks += ["public"] if idea.customer_title.strip() else []
         marks += [f"open question: {idea.question}"] if idea.question_status == QUESTION_OPEN else []
         marks += [f"answered: {idea.question} → {idea.question_answer}"] if idea.question_status == QUESTION_ANSWERED else []
         block.append(f"i{idea.id} {idea.title or '(no title)'}" + (f" [{'; '.join(marks)}]" if marks else ""))
@@ -1647,6 +1693,9 @@ async def manager_detail(session: AsyncSession, idea: Idea) -> str:
         lines.append("Links: " + ", ".join(links))
     if idea.closed_reason:
         lines.append(f"Reason: {idea.closed_reason}")
+    if _has_texts(idea):
+        others = "".join(f"; {lang}: {t.get('title', '')}" + (f" - {t['description']}" if t.get("description") else "") for lang, t in (idea.customer_texts or {}).items())
+        lines.append(f"For customers (public while open): {idea.customer_title or '(no title: hidden)'}" + (f" - {idea.customer_description}" if idea.customer_description else "") + others)
     if idea.question_status:
         lines.append(f"Question ({idea.question_status}): {idea.question}" + (f" → {idea.question_answer}" if idea.question_answer else ""))
     lines.append(f"\n{idea.text}")
