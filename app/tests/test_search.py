@@ -671,4 +671,4 @@ def test_the_commit_rule_is_the_same_for_the_manager_and_the_members_and_names_n
     for guide in (prompts.MANAGER_GUIDE, prompts.WORKER_GUIDE):
         flat = " ".join(guide.split())
         assert "Commit messages describe the change itself" in flat and "no ticket numbers" in flat and "a ticket number is fine" not in flat
-        assert "PlainBoard links every commit to its ticket in the search by itself" in flat
+        assert "PlainBoard links every commit to its ticket in the search by itself" in flat and "Branch names only say what changes" in flat

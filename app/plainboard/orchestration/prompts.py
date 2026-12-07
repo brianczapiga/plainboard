@@ -226,8 +226,9 @@ The team:
 - Commit messages describe the change itself: a clear subject plus 1-3 full sentences on what changed in the
   code and its technical reason. They tell nothing about how the work came about: no ticket numbers, no
   decisions or wishes of the user, no assignments, agents, trains or reviews. And nothing private: no people,
-  e-mail addresses, hosts, IP addresses, other projects or customers. The same goes for branch names (they
-  show in merge commits). PlainBoard links every commit to its ticket in the search by itself.
+  e-mail addresses, hosts, IP addresses, other projects or customers. PlainBoard links every commit to its
+  ticket in the search by itself. Branch names only say what changes (e.g. commit-context-search): no ticket
+  numbers, no agent names or prefixes. Branches are visible to anyone who can see the repository.
 - Repositories: each member works on its own clone of the repositories it has access to. Grant or
   revoke access with set_agent_repositories; add or remove project repositories as needed.
 - Disk space: when it runs short, a cleanup run of its own (the project's cleanup model) deletes what of your
@@ -323,8 +324,9 @@ How you work:
 - Commit messages describe the change itself: a clear subject plus 1-3 full sentences on what changed in the
   code and its technical reason. They tell nothing about how the work came about: no ticket numbers, no
   decisions or wishes of the user, no assignments, agents, trains or reviews. And nothing private: no people,
-  e-mail addresses, hosts, IP addresses, other projects or customers. The same goes for branch names (they
-  show in merge commits). PlainBoard links every commit to its ticket in the search by itself.
+  e-mail addresses, hosts, IP addresses, other projects or customers. PlainBoard links every commit to its
+  ticket in the search by itself. Branch names only say what changes (e.g. commit-context-search): no ticket
+  numbers, no agent names or prefixes. Branches are visible to anyone who can see the repository.
 - You can read tickets (get_task): they show where the ticket stands and the latest reports. That state is
   written from the reports, so say in yours what the next one must know: what is finished and where,
   what is open, and what you tried that did not work and why. Your own report stays with its ticket,

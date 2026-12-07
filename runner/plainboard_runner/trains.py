@@ -134,7 +134,7 @@ async def assemble(spec: TrainSpec) -> TrainResult:
             ref = f"refs/remotes/origin/{branch}"
             if busy and busy & set(_files(await git("diff", "--name-only", "-z", f"{base_sha}...{ref}"))):
                 result.held.append(branch)
-            elif not await git.ok("merge", "-q", "--no-ff", "--no-edit", "-m", f"Merge branch '{branch}'", ref):
+            elif not await git.ok("merge", "-q", "--no-ff", "--no-edit", "-m", merge_message(await _subjects(git, [ref])), ref):
                 unmerged = _files(await git("diff", "--name-only", "-z", "--diff-filter=U"))
                 if not await git.ok("merge", "--abort"):
                     await git("reset", "-q", "--hard", before)
@@ -481,6 +481,33 @@ async def tidy(spec: TidySpec) -> TidyResult:
         result.removed = [b for name, b in gone.items() if name not in left]
         result.deleted = [b.name for b in result.removed]
         return result
+
+
+def merge_message(subjects: list[str]) -> str:
+    """What PlainBoard's merge commits (and the pull requests whose merge may write one) are called: what the
+    branches change, by their head commits' subjects. Never the branch names: they can name tickets and agents."""
+    subjects = [s for s in subjects if s]
+    if len(subjects) == 1:
+        return f"Merge: {subjects[0]}"[:250]
+    return f"Merge {len(subjects)} changes" if subjects else "Merge changes"
+
+
+async def _subjects(git: Git, refs: list[str]) -> list[str]:
+    out = []
+    for ref in refs:
+        try:
+            out.append((await git("log", "-1", "--format=%s", ref)).strip())
+        except WorkspaceError:
+            out.append("")
+    return out
+
+
+async def subjects(credentials: Credentials, remote: RepoSpec, key: str, shas: list[str]) -> list[str]:
+    """The subjects of these commits in the clone ("" for one it does not have)."""
+    where = folder(key)
+    if not (where / ".git").exists():
+        return ["" for _ in shas]
+    return await _subjects(Git(credentials, remote, where), shas)
 
 
 async def delete_branches(credentials: Credentials, remote: RepoSpec, key: str, branches: dict[str, str]) -> None:
