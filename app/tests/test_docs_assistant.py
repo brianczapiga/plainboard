@@ -1,6 +1,7 @@
 """A doc site's assistant for visitors (#119): answers from the site's served pages only, no built-in tools, the code
 and the board only with its switch, secrets filtered, limits per client and per site."""
 
+import asyncio
 import json
 
 import pytest
@@ -8,12 +9,15 @@ from conftest import ADMIN_PASSWORD, runs_of
 from test_docs import db, page, site
 from test_permissions import as_friend, friend, sign_in
 
+from plainboard.api import docs_public as docs_routes
 from plainboard.services import docs_assistant as assistant
 from plainboard.services import docs_public
 
 
 @pytest.fixture(autouse=True)
 def fresh_limits(monkeypatch):
+    route_limit = docs_routes.ASSISTANT
+    monkeypatch.setattr(docs_routes, "ASSISTANT", docs_public.RateLimit(route_limit.rate, route_limit.window))
     monkeypatch.setattr(assistant, "PER_MINUTE_LIMIT", docs_public.RateLimit(assistant.PER_MINUTE, 60))
     monkeypatch.setattr(assistant, "PER_DAY_LIMIT", docs_public.RateLimit(assistant.PER_DAY, 86400))
 
@@ -96,7 +100,16 @@ def test_a_private_sites_assistant_is_only_for_people_of_its_project(client, pro
     assert resp.status_code == 403  # another site's page cannot ask with the reader's cookie
 
 
-def test_limits_per_client_per_site_and_question(client, project):
+def test_limits_per_client_per_site_and_question(client, project, monkeypatch):
+    docs_assistant = client.app_ref.state.runs.docs_assistant
+    record = docs_assistant._record
+
+    async def delayed_record(*args, **kwargs):
+        # The client can finish reading a response before the database commits its usage.
+        await asyncio.sleep(0.2)
+        await record(*args, **kwargs)
+
+    monkeypatch.setattr(docs_assistant, "_record", delayed_record)
     pid = project["id"]
     s = shop(client, pid, assistant_daily_messages=3)
     client.cookies.clear()
@@ -104,8 +117,9 @@ def test_limits_per_client_per_site_and_question(client, project):
     assert status == 413 and refused["detail"] == assistant.TOO_LONG
     for _ in range(3):
         assert ask(client, "handbook", "Payments?")[0] == 200
-    status, (refused,) = ask(client, "handbook", "Payments?")
-    assert status == 429 and refused["detail"] == assistant.SITE_DAY  # the site's questions of the day
+    status, lines = ask(client, "handbook", "Payments?")
+    assert status == 429, lines
+    assert lines[0]["detail"] == assistant.SITE_DAY  # the site's questions of the day
 
     sign_in(client, "admin", ADMIN_PASSWORD)
     client.patch(f"/api/projects/{pid}/docs/sites/{s['id']}", json={"assistant_daily_messages": 1000})
