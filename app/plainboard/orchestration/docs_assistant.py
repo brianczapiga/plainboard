@@ -12,6 +12,10 @@ in the same provider session. When a turn ends, a ``Run`` without its text is st
 ``doc_assistant``): the costs, and the site's limits per day. Limits: services/docs_assistant.py. The question itself,
 its answer and how it ended are stored for the site's statistics (``DocQuestion``, services/docs_questions.py), also
 a question a limit refused.
+
+With the site's check on (#226, services/docs_check.py), a question is checked first, by a small model of the project's
+accounts or by Jev AI: a refused one gets a short reply and its turn never starts; what the check cost is added to the
+question's run.
 """
 
 from __future__ import annotations
@@ -25,15 +29,17 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from plainboard_protocol import ProviderInfo, RunSpec, ToolBridgeSpec, WorkspaceSpec
+from plainboard_protocol import CompletionSpec, Credentials, ProviderInfo, RunSpec, ToolBridgeSpec, WorkspaceSpec
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_config
 from ..models import DocRelease, DocSite, Project, Run, RunStatus, RunTrigger, utcnow
+from ..security import decrypt
 from ..services import accounts as account_service
 from ..services import agents as agent_service
 from ..services import docs as docs_service
 from ..services import docs_assistant as assistant
+from ..services import docs_check
 from ..services import docs_questions
 from ..services import limits as limits_service
 from ..services import permissions
@@ -60,6 +66,38 @@ MAX_CHATS = 5000
 
 
 @dataclass
+class CheckSetup:
+    """How this question is checked (#226): the site's settings when it was asked."""
+
+    mode: str  # "model" | "jev"
+    threshold: float
+    fail_open: bool
+    model: str = ""
+    credentials: Credentials | None = None
+    account_key: str | None = None
+    key: str = ""  # Jev AI's, decrypted; never shown
+    problem: str = ""  # why it cannot run: the check fails
+
+
+@dataclass
+class Checked:
+    """A check's outcome: the verdict, or why there is none; what it cost either way."""
+
+    verdict: docs_check.Verdict | None = None
+    error: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+    account_key: str | None = None
+
+    @property
+    def category(self) -> str:
+        if self.error:
+            return docs_check.FAILED
+        return self.verdict.category if self.verdict is not None and not self.verdict.allowed else ""
+
+
+@dataclass
 class Chat:
     """A visitor's conversation with a site's assistant; ``RunContext.doc_chat`` of its turns."""
 
@@ -81,6 +119,7 @@ class Chat:
     seen: dict[str, str] = field(default_factory=dict)  # url -> title of the pages it was given this turn
     release_id: int | None = None  # the version of the site the visitor reads (#126): what it answers from
     asked: docs_questions.Asked | None = None  # the question of its current turn, for the statistics (#225)
+    check: CheckSetup | None = None  # how its current question is checked (#226)
 
 
 class DocsAssistant:
@@ -110,6 +149,59 @@ class DocsAssistant:
                 catalog = []
             model = questions.default_model(provider, catalog)
         return provider, model, site.assistant_effort or None
+
+    async def _check_setup(self, s: AsyncSession, site: DocSite, provider: str, manager, where, values: dict) -> CheckSetup | None:
+        """The site's check of this question, None when it has none. What keeps it from running is its ``problem``."""
+        if site.assistant_check not in ("model", "jev"):
+            return None
+        setup = CheckSetup(mode=site.assistant_check, threshold=site.assistant_check_threshold, fail_open=site.assistant_check_fail_open)
+        if setup.mode == "jev":
+            setup.model = docs_check.JEV_MODEL
+            setup.key = decrypt(site.assistant_check_key_enc) if site.assistant_check_key_enc else ""
+            if not setup.key:
+                setup.problem = "No Jev AI key is stored for the site"
+            return setup
+        setup.model = site.assistant_check_model
+        if not setup.model:
+            try:
+                catalog = await account_service.catalog(s, await self.runs.runner.providers())
+            except Exception:
+                catalog = []
+            setup.model = questions.default_model(provider, catalog)
+        account = await account_service.pick(s, provider, manager, None, model=setup.model, fresh=True, where=where)
+        if account is None and (why := await account_service.shut_out(s, provider, manager) or await account_service.not_signed_in(s, provider, manager, where)):
+            setup.problem = f"The check model cannot run: {why}"
+        setup.credentials = settings_service.credentials(values, account=account_service.fields(account))
+        setup.account_key = account.key if account else None
+        return setup
+
+    async def _check(self, chat: Chat, provider: str, question: str) -> Checked:
+        """Checks the question; never raises but for a cancel. A failure is the outcome's ``error``."""
+        setup = chat.check
+        assert setup is not None
+        out = Checked(account_key=setup.account_key)
+        try:
+            if setup.problem:
+                raise docs_check.CheckFailed(setup.problem)
+            if setup.mode == "jev":
+                out.verdict = await docs_check.ask_jev(setup.key, question, setup.threshold)
+            else:
+                assert setup.credentials is not None
+                spec = CompletionSpec(provider=provider, model=setup.model, system_prompt=docs_check.SYSTEM, prompt=docs_check.prompt(question), credentials=setup.credentials)
+                result = await self.runs.runners.of(chat.project_id).complete(spec)
+                out.input_tokens, out.output_tokens, out.cost_usd = result.input_tokens, result.output_tokens, result.cost_usd
+                out.verdict = docs_check.from_model(result.text, setup.threshold)
+            if out.verdict.model:
+                out.input_tokens, out.output_tokens, out.cost_usd = out.verdict.input_tokens, out.verdict.output_tokens, out.verdict.cost_usd
+        except asyncio.CancelledError:
+            raise
+        except docs_check.CheckFailed as exc:
+            out.verdict, out.error = None, str(exc)
+        except Exception as exc:
+            out.verdict, out.error = None, f"The check failed: {truncate(str(exc) or type(exc).__name__, 250)}"
+        if out.error:
+            log.warning("Question check of doc site %s failed: %s", chat.site_id, out.error)
+        return out
 
     async def start(
         self, s: AsyncSession, site: DocSite, client: str, text: str, chat_id: str | None, lang: str, base: str, rel: DocRelease | None = None, page: str = ""
@@ -176,6 +268,7 @@ class DocsAssistant:
             log.warning("Doc assistant of site %s cannot run: %s", site.id, why)
             raise ServiceError(assistant.FAILED, 503)
         values = await settings_service.get_all(s)
+        check = await self._check_setup(s, site, chat.provider, manager, where, values)
         root = get_config().workspaces_root
         if chat.code:
             credentials = await permissions.credentials(s, project, values, account_service.fields(account))
@@ -216,6 +309,7 @@ class DocsAssistant:
         chat.busy, chat.used = True, time.monotonic()
         chat.questions += 1
         chat.asked = asked
+        chat.check = check
         self._chats[chat.id] = chat
         return chat, spec, ctx
 
@@ -247,6 +341,29 @@ class DocsAssistant:
             chat.busy, chat.used = False, time.monotonic()
 
     async def _turn(self, chat: Chat, spec: RunSpec, ctx: RunContext, queue: asyncio.Queue, started, max_chars: int) -> None:
+        """The question's check (#226), then its answer. A refused question gets a short reply and no turn."""
+        checked = None
+        if chat.check is not None and chat.asked is not None:
+            try:
+                checked = await self._check(chat, spec.provider, chat.asked.question)
+            except asyncio.CancelledError:
+                await asyncio.shield(self._record(chat, ctx, started, None, None, True))
+                raise
+            blocked = checked.verdict is not None and not checked.verdict.allowed
+            if blocked or (checked.error and not chat.check.fail_open):
+                if blocked:
+                    queue.put_nowait({"type": "done", "text": docs_check.refusal(chat.lang), "sources": [], "cut": False})
+                else:
+                    queue.put_nowait({"type": "error", "message": assistant.FAILED})
+                queue.put_nowait(None)
+                try:
+                    await asyncio.shield(self._record(chat, ctx, started, None, checked.error or None, False, docs_check.refusal(chat.lang) if blocked else "", checked=checked))
+                except Exception:
+                    log.exception("Doc assistant check %s not stored for the statistics", spec.run_id)
+                return
+        await self._answer(chat, spec, ctx, queue, started, max_chars, checked)
+
+    async def _answer(self, chat: Chat, spec: RunSpec, ctx: RunContext, queue: asyncio.Queue, started, max_chars: int, checked: Checked | None) -> None:
         from .run_manager import _session_lost
 
         shown: Callable[[str], str] = ctx.redact
@@ -311,37 +428,47 @@ class DocsAssistant:
                     answer = text
                 queue.put_nowait(None)
             try:
-                await asyncio.shield(self._record(chat, ctx, started, result, None if cut else error, cancelled, answer, declined))
+                await asyncio.shield(self._record(chat, ctx, started, result, None if cut else error, cancelled, answer, declined, checked))
             except Exception:
                 log.exception("Doc assistant turn %s not stored for the statistics", spec.run_id)
 
-    async def _record(self, chat: Chat, ctx: RunContext, started, result, error: str | None, cancelled: bool, answer: str = "", declined: bool = False) -> None:
-        """What it cost: a run of the site's doc agent without text (costs, the site's limits per day); and the
-        question with its answer for the site's statistics (#225)."""
+    async def _record(
+        self, chat: Chat, ctx: RunContext, started, result, error: str | None, cancelled: bool, answer: str = "", declined: bool = False,
+        checked: Checked | None = None,
+    ) -> None:  # fmt: skip
+        """What it cost: a run of the site's doc agent without text (costs, the site's limits per day; with the
+        question's check, #226); and the question with its answer for the site's statistics (#225). No ``result``
+        and a ``checked`` that refused: the question was blocked by its check (or its check failed)."""
         cost = 0.0
         if result is not None:
             cost = result.cost_usd
             if result.session_cost_usd is not None:
                 cost = result.session_cost_usd - chat.session_cost if result.session_cost_usd >= chat.session_cost else result.session_cost_usd
                 chat.session_cost = result.session_cost_usd
+        check_cost = checked.cost_usd if checked is not None else 0.0
+        check_in, check_out = (checked.input_tokens, checked.output_tokens) if checked is not None else (0, 0)
+        blocked = result is None and checked is not None and checked.verdict is not None and not checked.verdict.allowed
         status = RunStatus.CANCELLED if cancelled else RunStatus.FAILED if error else RunStatus.SUCCEEDED
+        account_key = ctx.account_key if result is not None or checked is None else checked.account_key
         async with self.runs._sm() as s:
             s.add(
                 Run(
                     project_id=ctx.project_id, agent_id=ctx.agent_id, trigger=RunTrigger.DOC_ASSISTANT, status=status, input_text="",
                     error=truncate(error, 500) if error and not cancelled else None,
-                    input_tokens=result.input_tokens if result else 0, output_tokens=result.output_tokens if result else 0,
+                    input_tokens=(result.input_tokens if result else 0) + check_in, output_tokens=(result.output_tokens if result else 0) + check_out,
                     cache_read_tokens=result.cache_read_tokens if result else 0, cache_creation_tokens=result.cache_creation_tokens if result else 0,
-                    cost_usd=cost, num_turns=result.num_turns if result else 0, account_key=ctx.account_key,
+                    cost_usd=cost + check_cost, num_turns=result.num_turns if result else 0, account_key=account_key,
                     created_at=started, started_at=started, finished_at=utcnow(),
                 )
             )  # fmt: skip
             if chat.asked is not None:
-                status = "cancelled" if cancelled else "error" if error else "declined" if declined else "answered"
+                status = "cancelled" if cancelled else "blocked" if blocked else "error" if error else "declined" if declined else "answered"
                 tokens_in = (result.input_tokens + result.cache_read_tokens + result.cache_creation_tokens) if result else 0
+                model = chat.check.model if blocked and chat.check is not None else chat.model
                 await docs_questions.record(
-                    s, chat.asked, status=status, answer=answer, seconds=(utcnow() - started).total_seconds(), input_tokens=tokens_in,
-                    output_tokens=result.output_tokens if result else 0, cost_usd=cost, model=chat.model,
+                    s, chat.asked, status=status, answer=answer, seconds=(utcnow() - started).total_seconds(), input_tokens=tokens_in + check_in,
+                    output_tokens=(result.output_tokens if result else 0) + check_out, cost_usd=cost + check_cost, model=model,
+                    category=checked.category if checked is not None else "", check_error=checked.error if checked is not None else "",
                 )  # fmt: skip
             await s.commit()
 

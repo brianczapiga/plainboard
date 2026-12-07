@@ -100,9 +100,9 @@ async def delete_site(project_id: int, site_id: int, session: Session) -> None:
 
 @router.put("/sites/{site_id}/translator-keys", response_model=DocSiteOut)
 async def set_keys(project_id: int, site_id: int, body: DocKeysIn, session: Session, request: Request) -> DocSiteOut:
-    """DeepL and Google Translate API keys: stored encrypted, never shown again ("" removes one)."""
+    """DeepL and Google Translate API keys and the assistant's Jev AI key: stored encrypted, never shown again ("" removes one)."""
     site = await docs_service.get_site(session, project_id, site_id)
-    await docs_translate.set_keys(session, site, body.deepl, body.google)
+    await docs_translate.set_keys(session, site, body.deepl, body.google, body.jev)
     _translate_soon(request)
     return await _site_out(session, site)
 

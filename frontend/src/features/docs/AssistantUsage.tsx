@@ -14,8 +14,8 @@ import { base } from "./queries";
 
 const RANGES = [7, 30, 90];
 const PAGE = 50;
-const STATUSES: DocQuestionStatus[] = ["answered", "declined", "error", "limit", "cancelled"];
-const TONE: Record<DocQuestionStatus, "zinc" | "green" | "amber" | "red"> = { answered: "green", declined: "amber", error: "red", limit: "red", cancelled: "zinc" };
+const STATUSES: DocQuestionStatus[] = ["answered", "declined", "blocked", "error", "limit", "cancelled"];
+const TONE: Record<DocQuestionStatus, "zinc" | "green" | "amber" | "red"> = { answered: "green", declined: "amber", blocked: "amber", error: "red", limit: "red", cancelled: "zinc" };
 const money = (value: number) => `$${value.toFixed(value > 0 && value < 0.01 ? 3 : 2)}`;
 const percent = (part: number, whole: number) => (whole ? `${Math.round((100 * part) / whole)} %` : "–");
 
@@ -56,6 +56,16 @@ export function AssistantUsage({ pid, site }: { pid: number; site: DocSite }) {
             <Tile label={t("docs.usage.notAnswered")} value={percent(data.statuses.declined, data.questions)} hint={t("docs.usage.failed", { share: percent(data.statuses.error + data.statuses.limit, data.questions) })} />
             <Tile label={t("docs.usage.cost")} value={money(data.cost_usd)} hint={data.daily_cost > 0 ? t("docs.usage.capHint", { cost: money(data.daily_cost) }) : t("docs.usage.noCap")} />
           </div>
+          {Object.keys(data.categories ?? {}).length > 0 && (
+            <p className="flex flex-wrap items-center gap-2" data-part="assistant-checked">
+              <span className="text-fg-3">{t("docs.usage.checked")}</span>
+              {Object.entries(data.categories).map(([category, count]) => (
+                <Badge key={category} tone={category === "check_failed" ? "red" : "amber"}>
+                  {t(`docs.usage.categories.${category}`, { defaultValue: category })} {count}
+                </Badge>
+              ))}
+            </p>
+          )}
           <div className="grid gap-7 md:grid-cols-2">
             <BarChart
               title={t("docs.usage.perDay")}
@@ -64,8 +74,9 @@ export function AssistantUsage({ pid, site }: { pid: number; site: DocSite }) {
               limit={data.daily_messages}
               limitLabel={t("docs.usage.cap", { value: data.daily_messages })}
               series={[
-                { label: t("docs.usage.answered"), color: "bg-fg", pick: (d) => d.questions - d.declined - d.failed },
+                { label: t("docs.usage.answered"), color: "bg-fg", pick: (d) => d.questions - d.declined - d.blocked - d.failed },
                 { label: t("docs.usage.declined"), color: "bg-you", pick: (d) => d.declined },
+                { label: t("docs.usage.blocked"), color: "bg-fg-2", pick: (d) => d.blocked },
                 { label: t("docs.usage.errors"), color: "bg-fg-3", pick: (d) => d.failed },
               ]}
             />
@@ -149,7 +160,7 @@ function Questions({ root, days }: { root: string; days: number }) {
                   {[item.lang, item.release, item.page && `/${item.page}`].filter(Boolean).join(" · ")}
                 </span>
               </span>
-              <Badge tone={TONE[item.status]}>{t(`docs.usage.statuses.${item.status}`)}</Badge>
+              <Badge tone={TONE[item.status]}>{item.category && item.status !== "answered" ? t(`docs.usage.categories.${item.category}`, { defaultValue: item.category }) : t(`docs.usage.statuses.${item.status}`)}</Badge>
             </button>
           </li>
         ))}
@@ -185,6 +196,12 @@ function Answer({ url, onClose }: { url: string; onClose: () => void }) {
             <dd>
               <Badge tone={TONE[q.status]}>{t(`docs.usage.statuses.${q.status}`)}</Badge>
             </dd>
+            {q.category && (
+              <>
+                <dt className="text-fg-3">{t("docs.usage.check")}</dt>
+                <dd>{[t(`docs.usage.categories.${q.category}`, { defaultValue: q.category }), q.check_error].filter(Boolean).join(": ")}</dd>
+              </>
+            )}
             <dt className="text-fg-3">{t("docs.usage.when")}</dt>
             <dd>{formatDateTime(q.at)}</dd>
             {q.page && (

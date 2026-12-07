@@ -1440,6 +1440,13 @@ export interface DocSite {
   /** Days its visitors' questions are kept (#225). */
   assistant_keep_days: number;
   assistant_warning: string;
+  /** Its check of visitors' questions before an answer (#226): "" off, "model" (own small model) or "jev" (Jev AI via DefAPI). */
+  assistant_check: "" | "model" | "jev";
+  assistant_check_model: string;
+  assistant_check_threshold: number;
+  assistant_check_fail_open: boolean;
+  assistant_check_key_set: boolean;
+  assistant_check_warning: string;
   agent: DocAgent | null;
   /** Its address under this PlainBoard: /docs/<slug>/ */
   url: string;
@@ -1645,7 +1652,7 @@ export interface DocDomain {
 }
 
 /** A visitor's question to a doc site's assistant (#225). */
-export type DocQuestionStatus = "answered" | "declined" | "error" | "limit" | "cancelled";
+export type DocQuestionStatus = "answered" | "declined" | "blocked" | "error" | "limit" | "cancelled";
 
 export interface DocQuestion {
   id: number;
@@ -1662,6 +1669,9 @@ export interface DocQuestion {
   tokens: number;
   cost_usd: number;
   model: string;
+  /** Blocked: why; "check_failed": its check failed (#226). */
+  category: string;
+  check_error: string;
 }
 
 export interface DocAssistantDay {
@@ -1670,6 +1680,7 @@ export interface DocAssistantDay {
   conversations: number;
   visitors: number;
   declined: number;
+  blocked: number;
   failed: number;
   cost_usd: number;
 }
@@ -1690,6 +1701,7 @@ export interface DocAssistantStats {
   visitors: number;
   cost_usd: number;
   statuses: Record<DocQuestionStatus, number>;
+  categories: Record<string, number>;
   median_seconds: number | null;
   daily_messages: number;
   daily_cost: number;
