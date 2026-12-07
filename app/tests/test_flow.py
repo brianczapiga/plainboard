@@ -560,7 +560,8 @@ def test_on_github_a_pull_request_for_the_whole_train_is_checked_and_merged(clie
     fake = team_with_branches(client, pid, ["feat-a", "feat-b"], url="https://github.com/acme/api.git", check_command="")
     land_tick(client)
     (train,) = fake.train_specs
-    assert train.github == "acme/api" and train.branch.startswith("plainboard/train-") and "feat-a" in train.body and not fake.check_specs
+    assert train.github == "acme/api" and train.branch.startswith("plainboard/train-") and not fake.check_specs
+    assert (train.title, train.body) == ("", "")  # the runner names it by its commits: no branch names, tickets or agents in a merge message
     number = fake.train_results[-1].number
     before = len(fake.specs)
     land_tick(client)  # its checks are still running

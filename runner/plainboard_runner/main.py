@@ -672,9 +672,10 @@ async def github_merge(ref: MergeRequest) -> CheckResult:
             if ref.branch and await github.merged_soon(ref.credentials, ref.repo, ref.number):
                 await trains.delete_branches(ref.credentials, ref.remote, ref.key, {ref.branch: ref.head_sha})
             return CheckResult(ok=True, detail="fast-forward")
-    names = sorted(ref.delete_branches)
-    subject = (f"Merge branch '{names[0]}'" if len(names) == 1 else "Merge branches " + ", ".join(names)) if names else ""
-    result = await github.merge(ref.credentials, ref.repo, ref.number, ref.methods, subject=subject[:250])
+    subject = ""
+    if ref.delete_branches and ref.key and ref.remote:  # a train: named by what its branches change, not by their names
+        subject = trains.merge_message(await trains.subjects(ref.credentials, ref.remote, ref.key, list(ref.delete_branches.values())))
+    result = await github.merge(ref.credentials, ref.repo, ref.number, ref.methods, subject=subject)
     if result.ok and ref.key and ref.remote and ref.delete_branches:
         await trains.delete_branches(ref.credentials, ref.remote, ref.key, ref.delete_branches)
     if result.ok and result.detail == "squash" and ref.key and ref.remote and ref.base and ref.head_sha and ref.restack:
@@ -698,8 +699,10 @@ async def assemble_train(spec: TrainSpec) -> TrainResult:
     try:
         result = await trains.assemble(spec)
         if spec.github and result.merged:
-            title = spec.title or f"Merge {len(result.merged)} branches"
-            result.number, result.url = await github.open_pull_request(spec.credentials, spec.github, result.base, spec.branch, title, spec.body)
+            heads = await trains.subjects(spec.credentials, spec.remote, spec.key, list(result.merged.values()))
+            title = spec.title or trains.merge_message(heads)
+            body = spec.body or "\n".join(f"- {subject}" for subject in heads if subject)
+            result.number, result.url = await github.open_pull_request(spec.credentials, spec.github, result.base, spec.branch, title, body)
         return result
     except (WorkspaceError, ValueError, OSError) as exc:
         raise HTTPException(502, str(exc)[:600]) from exc

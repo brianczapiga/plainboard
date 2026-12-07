@@ -195,7 +195,7 @@ async def test_a_train_on_a_base_that_moved_is_squashed_last_and_what_builds_on_
     landed = await main.github_merge(merge_request(remote, result, restack=["feat-d", "feat-c", "gone"]))
     # Not a fast-forward any more; no merge commits allowed; the rebase cannot replay it: squashed.
     assert landed.ok and fake.calls == ["--rebase", "--squash"] and landed.detail == "squash; moved onto it: feat-d"
-    assert fake.subject == "Merge branches feat-a, feat-b"  # its own subject, not GitHub's "… (#7)"
+    assert fake.subject == "Merge 2 changes"  # its own subject, not GitHub's "… (#7)", and no branch names
     after = heads(remote)
     assert after["feat-c"] == before["feat-c"]  # does not build on the train
     # d was built on b: only its own commit is on top of the squash now, and it merges without a conflict.
@@ -305,13 +305,13 @@ async def test_the_build_folder_of_a_trains_clone_stays_warm_between_trains_and_
     assert not (clone / "target").exists()
 
 
-async def test_a_landed_branch_is_merged_with_a_plain_subject_and_the_log_tells_its_commits_from_the_base_branchs_own(remote, tmp_path):
+async def test_a_landed_branch_is_merged_with_its_head_commits_subject_and_the_log_tells_its_commits_from_the_base_branchs_own(remote, tmp_path):
     from plainboard_protocol import GitLogSpec
 
     result = await trains.assemble(spec(remote, ["feat-d"]))  # d builds on b: both commits come with it
     landed = await trains.land(TrainLandSpec(credentials=Credentials(), key="p1-r1", remote=RepoSpec(name="api", url=str(remote)), base="main", head_sha=result.head_sha))
     assert landed.ok
-    assert git(remote, "log", "-1", "--format=%s", "main") == "Merge branch 'feat-d'"
+    assert git(remote, "log", "-1", "--format=%s", "main") == "Merge: work on feat-d"  # what it changes, never the branch's name
     log = await trains.commit_log(GitLogSpec(credentials=Credentials(), key="p1-r1", remote=RepoSpec(name="api", url=str(remote))))
     by_message = {c.message: c for c in log.commits}  # merges are left out
     assert set(by_message) == {"work on feat-d", "work on feat-b", "start"}
