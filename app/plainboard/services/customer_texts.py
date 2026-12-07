@@ -13,7 +13,8 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import Idea, Project, Task
+from ..events import bus
+from ..models import Idea, IdeaStatus, Project, Task
 from .errors import ServiceError
 
 DEFAULT_LANGUAGES = ["en"]
@@ -145,3 +146,69 @@ async def counts(session: AsyncSession, project: Project) -> dict[str, int]:
         for lang in others or {}:
             out[lang] = out.get(lang, 0) + 1
     return out
+
+
+async def todo(
+    session: AsyncSession, project: Project, *, ideas: bool, status: str | None, label: str | None, archived: bool, missing_filter: str, lang: str | None, after: int
+) -> list[Texted]:
+    """Tickets (or open ideas) for writing customer texts, by number (id): missing_filter "any" = without a
+    title in some language (or in ``lang``), "all" = without any customer text, "none" = all of them."""
+    known = languages(project)
+    if lang and lang not in known:
+        raise ServiceError(f"Not a customer language of this project: {lang} (it has: {', '.join(known)})")
+    if ideas:
+        q = select(Idea).where(Idea.project_id == project.id, Idea.status == IdeaStatus.OPEN, Idea.id > after).order_by(Idea.id)
+    else:
+        q = select(Task).where(Task.project_id == project.id, Task.number > after).order_by(Task.number)
+        if not archived:
+            q = q.where(Task.archived_at.is_(None))
+        if status:
+            q = q.where(Task.status == status)
+    items: list[Texted] = list((await session.scalars(q)).all())
+    if label and not ideas:
+        items = [t for t in items if label.lower() in (x.lower() for x in t.labels)]
+    if missing_filter == "all":
+        items = [i for i in items if not (i.customer_title.strip() or i.customer_description.strip() or i.customer_texts)]
+    elif missing_filter == "any":
+        wanted = {lang} if lang else set(known)
+        items = [i for i in items if wanted & set(missing(i, project))]
+    return items
+
+
+async def set_many(session: AsyncSession, project: Project, entries: list[dict]) -> tuple[int, list[str]]:
+    """Sets customer texts of many tickets ("number") and ideas ("idea"): only the fields given. An entry that
+    fails changes nothing and the others still apply. Returns how many changed and the errors per entry."""
+    from . import board as board_service  # both import this module
+    from . import ideas as idea_service
+
+    numbers = [e["number"] for e in entries if e.get("number") is not None]
+    idea_ids = [e["idea"] for e in entries if e.get("idea") is not None]
+    tasks = {t.number: t for t in await session.scalars(select(Task).where(Task.project_id == project.id, Task.number.in_(numbers)))} if numbers else {}
+    ideas = {i.id: i for i in await session.scalars(select(Idea).where(Idea.project_id == project.id, Idea.id.in_(idea_ids)))} if idea_ids else {}
+    changed: dict[tuple[str, int], Texted] = {}
+    errors = []
+    for entry in entries:
+        is_task = entry.get("number") is not None
+        ref = f"#{entry['number']}" if is_task else f"i{entry['idea']}"
+        item = tasks.get(entry["number"]) if is_task else ideas.get(entry["idea"])
+        fields = {k: entry[k] for k in ("customer_title", "customer_description", "customer_texts") if entry.get(k) is not None}
+        if item is None or not fields:
+            errors.append(f"{ref}: {'not found' if item is None else 'nothing to set'}")
+            continue
+        if given := fields.pop("customer_texts", None):
+            try:
+                apply(item, project, given)  # checks the languages before it changes anything
+            except ServiceError as exc:
+                errors.append(f"{ref}: {exc}")
+                continue
+        for key, value in fields.items():
+            setattr(item, key, value)
+        changed[("task" if is_task else "idea", item.id)] = item
+    await session.commit()
+    changed_tasks = [i for (kind, _), i in changed.items() if kind == "task"]
+    changed_ideas = [i for (kind, _), i in changed.items() if kind == "idea"]
+    for out in await board_service.task_outs(session, changed_tasks) if changed_tasks else []:
+        bus.publish(project.id, "task.upserted", out)
+    if changed_ideas:
+        await idea_service.publish(session, project.id, changed_ideas)
+    return len(changed), errors
