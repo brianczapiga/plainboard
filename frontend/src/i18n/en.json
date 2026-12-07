@@ -321,6 +321,12 @@
     "filter": "Search tickets…",
     "hint": "Move a ticket to In Progress (or open it and click “Hand to manager”) to let the manager plan and delegate it.",
     "addTicket": "Add ticket",
+    "order": {
+      "label": "Order of tickets in each column",
+      "manual": "Manual order",
+      "updated": "Recently updated",
+      "updatedHint": "The most recently updated tickets come first. Cards can move to another column; to reorder them within one, switch to Manual order."
+    },
     "newTicketPlaceholder": "Ticket title",
     "newTicketKeys": "Enter to add · Ctrl+Enter to add and open · Esc to cancel",
     "managerPlanning": "Manager is working on this ticket",
