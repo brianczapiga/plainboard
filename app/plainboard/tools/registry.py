@@ -161,7 +161,7 @@ async def execute(name: str, ctx: ToolContext, raw_args: dict[str, Any] | None) 
 
 
 def _load_modules() -> None:
-    from . import actions, automation, board, dashboards, docs, docs_assistant, docs_theme, flow, ideas, integrations, jobs, knowledge, project, repos, search, skills, storage, team, todos, scratchpad  # noqa: F401
+    from . import actions, automation, board, customer_texts, dashboards, docs, docs_assistant, docs_theme, flow, ideas, integrations, jobs, knowledge, project, repos, search, skills, storage, team, todos, scratchpad  # noqa: F401
 
 
 _load_modules()

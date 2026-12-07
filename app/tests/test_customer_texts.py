@@ -116,3 +116,59 @@ def test_archived_tickets_come_from_the_public_api_only_when_asked(client, proje
     assert public(archived="only") == [(gone["number"], "Shipped long ago", True)]
     assert client.get("/api/public/tasks", params={"archived": "all"}, headers=headers).status_code == 422
     assert client.get("/api/public/tasks", params={"archived": "only"}, headers={"Authorization": "Bearer pb_wrong"}).status_code == 401
+
+
+def test_a_member_lists_and_sets_customer_texts_in_batches(client, project):
+    import json
+
+    from conftest import idle, wait_for
+
+    pid = project["id"]
+    client.patch(f"/api/projects/{pid}", json={"customer_languages": ["en", "de"]})
+    member = client.post(f"/api/projects/{pid}/agents", json={"name": "Writer", "role": "Writer", "description": "Texts"}).json()
+    done = client.post(f"/api/projects/{pid}/tasks", json={"title": "Done", "customer_title": "Ready", "customer_texts": {"de": {"title": "Fertig"}}}).json()
+    half = client.post(f"/api/projects/{pid}/tasks", json={"title": "Half", "description": "x " * 200, "customer_title": "Half way"}).json()
+    bare = client.post(f"/api/projects/{pid}/tasks", json={"title": "Bare", "status": "todo"}).json()
+    old = client.post(f"/api/projects/{pid}/tasks", json={"title": "Old"}).json()
+    client.patch(f"/api/tasks/{old['id']}", json={"archived": True})
+    idea = client.post(f"/api/projects/{pid}/ideas", json={"text": "Dark mode please"}).json()
+
+    def call(name: str, args: dict) -> str:
+        count = len(results())
+        assert client.post(f"/api/agents/{member['id']}/messages", json={"text": f"TOOL {name} {json.dumps(args)}"}).status_code == 202
+        wait_for(lambda: idle(client, pid) and len(results()) > count)
+        return results()[-1]
+
+    def results() -> list[str]:
+        messages = client.get(f"/api/agents/{member['id']}/conversation").json()["messages"]
+        return [m["meta"]["result"] for m in messages if m["kind"] == "tool" and "result" in m["meta"]]
+
+    listed = call("customer_text_todo", {"limit": 1})
+    assert listed.startswith("Customer languages: en, de") and f"#{half['number']} [backlog] Half: x x" in listed and "(missing: de)" in listed
+    assert "  en: Half way" in listed and f"(1 more: after={half['number']})" in listed and "#" + str(done["number"]) + " " not in listed
+    assert len(listed.splitlines()[1]) < 220  # the description is cut short
+    rest = call("customer_text_todo", {"after": half["number"], "missing": "all", "archived": True})
+    assert f"#{bare['number']} [todo] Bare (missing: en, de)" in rest and f"#{old['number']} [backlog, archived] Old" in rest
+    assert f"i{idea['id']}" in call("customer_text_todo", {"kind": "ideas"})
+
+    result = call(
+        "set_customer_texts",
+        {
+            "entries": [
+                {"number": half["number"], "customer_texts": {"de": {"title": "Halb"}}},
+                {"number": bare["number"], "customer_title": "Bare one", "customer_description": "Plain."},
+                {"idea": idea["id"], "customer_title": "Dark mode"},
+                {"number": done["number"], "customer_title": ""},
+                {"number": 9999, "customer_title": "Nope"},
+                {"number": old["number"], "customer_title": "Not set", "customer_texts": {"fr": {"title": "Non"}}},
+            ]
+        },
+    )
+    assert result.startswith("Set 4 of 6. Errors: #9999: not found; #" + str(old["number"]) + ": Not a customer language"), result
+    task = lambda t: client.get(f"/api/tasks/{t['id']}").json()  # noqa: E731
+    assert task(half)["customer_title"] == "Half way" and task(half)["customer_texts"]["de"]["title"] == "Halb"
+    assert (task(bare)["customer_title"], task(bare)["customer_description"]) == ("Bare one", "Plain.")
+    assert task(done)["customer_title"] == "" and task(done)["customer_texts"]["de"]["title"] == "Fertig"  # hidden, the rest kept
+    assert task(old)["customer_title"] == ""  # a failed entry changes nothing
+    assert next(i for i in client.get(f"/api/projects/{pid}/ideas").json()["ideas"] if i["id"] == idea["id"])["customer_title"] == "Dark mode"
+    assert "give either number or idea" in call("set_customer_texts", {"entries": [{"number": 1, "idea": 1, "customer_title": "x"}]})

@@ -185,7 +185,10 @@ How work flows:
   users, set them with create_tasks or update_task, in simple words and in every customer language of
   the project (see "Customer languages"): customer_title says clearly what the point is,
   customer_description adds one or two short sentences on what they get. No internal names, technical details or security issues. Tickets that don't matter to
-  them stay without a customer title, and customers never see those.
+  them stay without a customer title, and customers never see those. For many tickets or ideas work
+  in batches: customer_text_todo lists what lacks texts, set_customer_texts sets up to 200 per call.
+  Every member has these two (they change only customer texts), so give a large backlog of them to a
+  cheap member.
 
 The team:
 - A member is a configuration (model, area, repositories, instructions, notes) with its own workspace,
