@@ -9,7 +9,9 @@ filter (``services/docs_assistant.filter_for``); errors reach the visitor only a
 
 A conversation (``Chat``) lives in memory for a while, bound to its site and the client's address; a follow-up goes on
 in the same provider session. When a turn ends, a ``Run`` without its text is stored on the site's doc agent (trigger
-``doc_assistant``): the statistics, and the site's limits per day. Limits: services/docs_assistant.py.
+``doc_assistant``): the costs, and the site's limits per day. Limits: services/docs_assistant.py. The question itself,
+its answer and how it ended are stored for the site's statistics (``DocQuestion``, services/docs_questions.py), also
+a question a limit refused.
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ from ..services import accounts as account_service
 from ..services import agents as agent_service
 from ..services import docs as docs_service
 from ..services import docs_assistant as assistant
+from ..services import docs_questions
 from ..services import limits as limits_service
 from ..services import permissions
 from ..services import repositories as repo_service
@@ -77,6 +80,7 @@ class Chat:
     used: float = field(default_factory=time.monotonic)
     seen: dict[str, str] = field(default_factory=dict)  # url -> title of the pages it was given this turn
     release_id: int | None = None  # the version of the site the visitor reads (#126): what it answers from
+    asked: docs_questions.Asked | None = None  # the question of its current turn, for the statistics (#225)
 
 
 class DocsAssistant:
@@ -108,15 +112,36 @@ class DocsAssistant:
         return provider, model, site.assistant_effort or None
 
     async def start(
-        self, s: AsyncSession, site: DocSite, client: str, text: str, chat_id: str | None, lang: str, base: str, rel: DocRelease | None = None
+        self, s: AsyncSession, site: DocSite, client: str, text: str, chat_id: str | None, lang: str, base: str, rel: DocRelease | None = None, page: str = ""
     ) -> tuple[Chat, RunSpec, RunContext]:
-        """Everything a visitor's question needs before it streams; every limit is checked here (``ServiceError``)."""
-        from .run_manager import RunContext
-
+        """Everything a visitor's question needs before it streams; every limit is checked here (``ServiceError``).
+        A question refused by a limit or failing before its turn is stored for the statistics. ``page``: the path of
+        the page the visitor was on."""
         if not site.assistant_enabled:
             raise NotFound("Not found")
         self._forget_old()
         text = assistant.check_question(text)
+        asked = docs_questions.Asked(
+            site_id=site.id, project_id=site.project_id, question=text, visitor=docs_questions.keyed(client, "visitor"),
+            conversation=docs_questions.keyed(chat_id, "conversation") if chat_id else "", release_id=rel.id if rel is not None else None,
+            release=rel.name if rel is not None and not rel.working else "", lang=lang, page=page.strip()[:500],
+        )  # fmt: skip
+        try:
+            return await self._start(s, site, client, text, chat_id, lang, base, rel, asked)
+        except ServiceError as exc:
+            if not isinstance(exc, NotFound) and (exc.status_code == 429 or exc.status_code >= 500):
+                try:
+                    await docs_questions.record(s, asked, status="limit" if exc.status_code == 429 else "error", answer=str(exc))
+                    await s.commit()
+                except Exception:
+                    log.exception("Refused doc assistant question of site %s not stored", site.id)
+            raise
+
+    async def _start(
+        self, s: AsyncSession, site: DocSite, client: str, text: str, chat_id: str | None, lang: str, base: str, rel: DocRelease | None, asked: docs_questions.Asked
+    ) -> tuple[Chat, RunSpec, RunContext]:
+        from .run_manager import RunContext
+
         chat = None
         if chat_id:
             chat = self._chats.get(chat_id)
@@ -141,6 +166,7 @@ class DocsAssistant:
                 provider=provider, model=model, effort=effort,
             )  # fmt: skip
         chat.lang, chat.base, chat.code, chat.seen = lang, base, site.assistant_code, {}
+        asked.conversation = docs_questions.keyed(chat.id, "conversation")
         chat.release_id = rel.id if rel is not None else None
 
         manager = await agent_service.get_manager(s, project.id)
@@ -189,6 +215,7 @@ class DocsAssistant:
         )
         chat.busy, chat.used = True, time.monotonic()
         chat.questions += 1
+        chat.asked = asked
         self._chats[chat.id] = chat
         return chat, spec, ctx
 
@@ -225,7 +252,8 @@ class DocsAssistant:
         shown: Callable[[str], str] = ctx.redact
         result = None
         error: str | None = None
-        cancelled = cut = False
+        cancelled = cut = declined = False
+        answer = ""
         step = ""
         sent_at = 0.0
         try:
@@ -273,19 +301,23 @@ class DocsAssistant:
                     log.warning("Doc assistant of site %s: %s", chat.site_id, truncate(error, 300))
                     queue.put_nowait({"type": "error", "message": assistant.FAILED})
                 else:
-                    text = shown((result.text if result is not None and not cut else "") or step)
+                    raw = (result.text if result is not None and not cut else "") or step
+                    declined = docs_questions.NO_ANSWER in raw
+                    text = shown(raw)
                     if cut:
                         text = text.rstrip() + " …"
                     sources = [{"title": title, "url": url} for url, title in chat.seen.items() if f"({url})" in text or f"({url}#" in text]
                     queue.put_nowait({"type": "done", "text": text, "sources": sources, "cut": cut})
+                    answer = text
                 queue.put_nowait(None)
             try:
-                await asyncio.shield(self._record(chat, ctx, started, result, None if cut else error, cancelled))
+                await asyncio.shield(self._record(chat, ctx, started, result, None if cut else error, cancelled, answer, declined))
             except Exception:
                 log.exception("Doc assistant turn %s not stored for the statistics", spec.run_id)
 
-    async def _record(self, chat: Chat, ctx: RunContext, started, result, error: str | None, cancelled: bool) -> None:
-        """What it cost: a run of the site's doc agent without text (statistics, the site's limits per day)."""
+    async def _record(self, chat: Chat, ctx: RunContext, started, result, error: str | None, cancelled: bool, answer: str = "", declined: bool = False) -> None:
+        """What it cost: a run of the site's doc agent without text (costs, the site's limits per day); and the
+        question with its answer for the site's statistics (#225)."""
         cost = 0.0
         if result is not None:
             cost = result.cost_usd
@@ -304,6 +336,13 @@ class DocsAssistant:
                     created_at=started, started_at=started, finished_at=utcnow(),
                 )
             )  # fmt: skip
+            if chat.asked is not None:
+                status = "cancelled" if cancelled else "error" if error else "declined" if declined else "answered"
+                tokens_in = (result.input_tokens + result.cache_read_tokens + result.cache_creation_tokens) if result else 0
+                await docs_questions.record(
+                    s, chat.asked, status=status, answer=answer, seconds=(utcnow() - started).total_seconds(), input_tokens=tokens_in,
+                    output_tokens=result.output_tokens if result else 0, cost_usd=cost, model=chat.model,
+                )  # fmt: skip
             await s.commit()
 
 

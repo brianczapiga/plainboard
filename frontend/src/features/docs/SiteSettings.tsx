@@ -10,6 +10,7 @@ import { SaveRow, SettingsLayout, type SettingsSection } from "../../components/
 import { Badge, Button, ErrorText, Field, FieldRow, Input, Modal, Segmented, Select, Toggle } from "../../components/ui";
 import { formatDateTime } from "../../lib/format";
 import { ModelSelect } from "../team/AgentEditor";
+import { AssistantUsage } from "./AssistantUsage";
 import { CustomPages } from "./CustomPages";
 import { DocApi } from "./DocApi";
 import { Outline } from "./Outline";
@@ -30,6 +31,7 @@ export function SiteSettings({ pid, site, isOwner, section, onSection, onDeleted
     { id: "languages", label: t("docs.settings.languages"), description: t("docs.settings.languagesHint"), content: <Languages pid={pid} site={site} isOwner={isOwner} /> },
     { id: "agent", label: t("docs.settings.agent"), description: t("docs.settings.agentHint"), content: <DocAgent pid={pid} site={site} /> },
     { id: "assistant", label: t("docs.assistant.section"), description: t("docs.assistant.sectionHint"), content: <AssistantSettings pid={pid} site={site} /> },
+    { id: "usage", label: t("docs.usage.section"), description: t("docs.usage.sectionHint"), content: <AssistantUsage pid={pid} site={site} /> },
     { id: "api", label: t("docs.api.section"), description: t("docs.api.sectionHint"), content: <DocApi pid={pid} site={site} /> },
     { id: "domain", label: t("docs.settings.domain"), description: t("docs.settings.domainHint"), content: <Domain pid={pid} site={site} isOwner={isOwner} /> },
     { id: "delete", label: t("docs.settings.delete"), description: t("docs.settings.deleteHint"), content: <Delete pid={pid} site={site} onDeleted={onDeleted} /> },
@@ -358,6 +360,7 @@ function AssistantSettings({ pid, site }: { pid: number; site: DocSite }) {
   const [messages, setMessages] = useState(String(site.assistant_daily_messages));
   const [cost, setCost] = useState(String(site.assistant_daily_cost));
   const [tokens, setTokens] = useState(String(site.assistant_max_tokens));
+  const [keep, setKeep] = useState(String(site.assistant_keep_days));
   const [confirming, setConfirming] = useState(false);
   // It runs on Claude only (services/docs.ASSISTANT_PROVIDERS): another provider's run always has a shell.
   const claude = (meta.data?.providers ?? []).find((p) => p.name === "claude_code");
@@ -366,7 +369,7 @@ function AssistantSettings({ pid, site }: { pid: number; site: DocSite }) {
   const fallback = small.find((m) => m.id.includes("haiku")) ?? small[0] ?? models[models.length - 1];
   const efforts = claude?.efforts ?? [];
   const num = (v: string) => (v.trim() === "" ? NaN : Number(v));
-  const valid = Number.isInteger(num(messages)) && num(messages) >= 1 && num(cost) >= 0 && Number.isInteger(num(tokens)) && num(tokens) >= 128 && num(tokens) <= 8192;
+  const valid = Number.isInteger(num(messages)) && num(messages) >= 1 && num(cost) >= 0 && Number.isInteger(num(tokens)) && num(tokens) >= 128 && num(tokens) <= 8192 && Number.isInteger(num(keep)) && num(keep) >= 1 && num(keep) <= 3650;
   const dirty =
     enabled !== site.assistant_enabled ||
     model !== site.assistant_model ||
@@ -374,7 +377,8 @@ function AssistantSettings({ pid, site }: { pid: number; site: DocSite }) {
     code !== site.assistant_code ||
     num(messages) !== site.assistant_daily_messages ||
     num(cost) !== site.assistant_daily_cost ||
-    num(tokens) !== site.assistant_max_tokens;
+    num(tokens) !== site.assistant_max_tokens ||
+    num(keep) !== site.assistant_keep_days;
   return (
     <div className="space-y-5">
       <div className="space-y-1">
@@ -437,6 +441,12 @@ function AssistantSettings({ pid, site }: { pid: number; site: DocSite }) {
           </label>
         </div>
       </Field>
+      <Field group label={t("docs.assistant.stored")} hint={t("docs.assistant.storedHint", { count: num(keep) || site.assistant_keep_days })}>
+        <label className="block w-full space-y-1 sm:w-48">
+          <span className="block text-fg-2">{t("docs.assistant.keepDays")}</span>
+          <Input type="number" inputMode="numeric" min={1} max={3650} value={keep} onChange={(e) => setKeep(e.target.value)} />
+        </label>
+      </Field>
       <SaveRow
         dirty={dirty && valid}
         onSave={() =>
@@ -449,6 +459,7 @@ function AssistantSettings({ pid, site }: { pid: number; site: DocSite }) {
             assistant_daily_messages: num(messages),
             assistant_daily_cost: num(cost),
             assistant_max_tokens: num(tokens),
+            assistant_keep_days: num(keep),
           })
         }
       >

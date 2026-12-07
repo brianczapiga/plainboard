@@ -909,6 +909,8 @@ export interface ProjectUsage {
   agents: AgentUsage[];
   uploads: number;
   dashboards: number;
+  /** Visitors' questions to its doc sites' assistants (#225), in the database. */
+  doc_questions: number;
   other_disk: number;
   other_memory: number;
   other_cpu: number;
@@ -1435,6 +1437,8 @@ export interface DocSite {
   /** USD per day; 0: no cap. */
   assistant_daily_cost: number;
   assistant_max_tokens: number;
+  /** Days its visitors' questions are kept (#225). */
+  assistant_keep_days: number;
   assistant_warning: string;
   agent: DocAgent | null;
   /** Its address under this PlainBoard: /docs/<slug>/ */
@@ -1638,4 +1642,57 @@ export interface DocDomain {
   token: string;
   verified_at: string | null;
   cloudflare_token_set: boolean;
+}
+
+/** A visitor's question to a doc site's assistant (#225). */
+export type DocQuestionStatus = "answered" | "declined" | "error" | "limit" | "cancelled";
+
+export interface DocQuestion {
+  id: number;
+  at: string;
+  status: DocQuestionStatus;
+  question: string;
+  /** Only when one question is fetched. */
+  answer: string;
+  lang: string;
+  release: string;
+  page: string;
+  conversation: string;
+  seconds: number;
+  tokens: number;
+  cost_usd: number;
+  model: string;
+}
+
+export interface DocAssistantDay {
+  date: string;
+  questions: number;
+  conversations: number;
+  visitors: number;
+  declined: number;
+  failed: number;
+  cost_usd: number;
+}
+
+export interface DocAssistantTopic {
+  question: string;
+  count: number;
+  declined: number;
+  failed: number;
+  last_at: string;
+  examples: string[];
+}
+
+export interface DocAssistantStats {
+  days: DocAssistantDay[];
+  questions: number;
+  conversations: number;
+  visitors: number;
+  cost_usd: number;
+  statuses: Record<DocQuestionStatus, number>;
+  median_seconds: number | null;
+  daily_messages: number;
+  daily_cost: number;
+  keep_days: number;
+  topics: DocAssistantTopic[];
 }

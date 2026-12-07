@@ -1,8 +1,8 @@
-import clsx from "clsx";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFlowCheck, useStats } from "../../api/queries";
 import type { StatsDay, StatsPeriod } from "../../api/types";
+import { BarChart, Tile } from "../../components/charts";
 import { AgentSquare, PageHead, Segmented, Spinner } from "../../components/ui";
 import { useShell } from "../layout/shell-context";
 
@@ -10,7 +10,6 @@ const RANGES = [7, 30, 90];
 const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const money = (value: number) => `$${value.toFixed(2)}`;
 const count = (value: number) => compact.format(value);
-const shortDate = (date: string) => new Date(`${date}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 const sum = (days: StatsDay[], pick: (day: StatsDay) => number) => days.reduce((total, day) => total + pick(day), 0);
 
 function useDuration() {
@@ -140,15 +139,6 @@ export function StatsView() {
   );
 }
 
-function Tile({ label, value, hint }: { label: string; value: string; hint?: string }) {
-  return (
-    <div className="border-b border-line py-2.5">
-      <div className="text-fg-3">{label}</div>
-      <div className="font-extrabold">{value}</div>
-      {hint && <div className="text-fg-3">{hint}</div>}
-    </div>
-  );
-}
 
 /** What PlainBoard's own checks found in the last day that slows the team down. No model looks for
  *  these: each is a query with a threshold. The manager sees the same list (flow_check). */
@@ -226,90 +216,3 @@ function Speed({ days, current, previous, range, updates }: { days: StatsDay[]; 
   );
 }
 
-interface Series {
-  label: string;
-  color: string;
-  /** null: nothing to show for that day (e.g. a time when nothing landed). */
-  pick: (day: StatsDay) => number | null;
-}
-
-function BarChart({ title, days, series, format }: { title: string; days: StatsDay[]; series: Series[]; format: (value: number) => string }) {
-  const { t } = useTranslation();
-  const [hovered, setHovered] = useState<number | null>(null);
-  const highest = Math.max(0, ...days.flatMap((day) => series.map((s) => s.pick(day) ?? 0)));
-  const place = hovered === null ? 0 : ((hovered + 0.5) / days.length) * 100;
-  const shown = (value: number | null) => (value === null ? "–" : format(value));
-
-  // relative: the table for screen readers is positioned absolutely. Without a positioned box around
-  // it, it sits in the page itself, far below the fold, and the whole page scrolls.
-  return (
-    <figure className="relative min-w-0">
-      <figcaption className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rule-b pb-1.5">
-        <span className="caps">{title}</span>
-        {series.length > 1 && (
-          <span className="flex flex-wrap gap-3 text-fg-3">
-            {series.map((s) => (
-              <span key={s.label} className="flex items-center gap-1.5">
-                <span className={clsx("size-[7px] rounded-[1px]", s.color)} />
-                {s.label}
-              </span>
-            ))}
-          </span>
-        )}
-      </figcaption>
-      <div className="relative" aria-hidden onMouseLeave={() => setHovered(null)}>
-        <div className="absolute inset-x-0 top-0 border-t border-dashed border-line" />
-        <span className="absolute top-0.5 left-0 z-[1] bg-bg pr-1 text-fg-3">{format(highest)}</span>
-        <div className="flex h-28 items-stretch border-b border-line">
-          {days.map((day, index) => (
-            <div key={day.date} onMouseEnter={() => setHovered(index)} onClick={() => setHovered(index)} className={clsx("relative flex min-w-0 flex-1 items-end justify-center gap-px px-px", hovered === index && "bg-sunk")}>
-              {/* PlainBoard itself was updated that day: what comes after ran on another version. */}
-              {day.updates > 0 && <span className="absolute inset-y-0 left-0 border-l border-dashed border-fg-3" />}
-              {series.map((s) => {
-                const value = s.pick(day) ?? 0;
-                return <div key={s.label} className={clsx("max-w-3 min-w-0 flex-1", s.color)} style={{ height: highest ? `${(value / highest) * 100}%` : 0, minHeight: value > 0 ? 2 : 0 }} />;
-              })}
-            </div>
-          ))}
-        </div>
-        {hovered !== null && (
-          <div className="pointer-events-none absolute top-1 z-10 rounded-sm bg-bg px-2.5 py-1.5 whitespace-nowrap shadow-lg ring-1 ring-line-2" style={{ left: `${place}%`, transform: `translateX(-${place}%)` }}>
-            <div className="font-medium">{shortDate(days[hovered].date)}</div>
-            {series.map((s) => (
-              <div key={s.label} className="flex items-center gap-1.5 text-fg-2">
-                <span className={clsx("size-[7px] rounded-[1px]", s.color)} />
-                {s.label}: <span className="font-semibold text-fg">{shown(s.pick(days[hovered]))}</span>
-              </div>
-            ))}
-            {days[hovered].updates > 0 && <div className="text-fg-3">{t("stats.updated", { count: days[hovered].updates })}</div>}
-          </div>
-        )}
-        <div className="mt-1 flex justify-between text-fg-3">
-          <span>{shortDate(days[0].date)}</span>
-          <span>{shortDate(days[days.length - 1].date)}</span>
-        </div>
-      </div>
-      <table className="sr-only">
-        <caption>{title}</caption>
-        <thead>
-          <tr>
-            <th>{t("stats.date")}</th>
-            {series.map((s) => (
-              <th key={s.label}>{s.label}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {days.map((day) => (
-            <tr key={day.date}>
-              <td>{shortDate(day.date)}</td>
-              {series.map((s) => (
-                <td key={s.label}>{shown(s.pick(day))}</td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </figure>
-  );
-}
