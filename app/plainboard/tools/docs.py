@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from ..models import Assignment, DocPage, DocSite, utcnow
 from ..services import board as board_service
 from ..services import docs as docs_service
-from ..services import docs_api, docs_areas, docs_changes, docs_proposals, docs_public, docs_releases
+from ..services import docs_api, docs_areas, docs_changes, docs_proposals, docs_public, docs_questions, docs_releases
 from ..services.util import truncate
 from .registry import ALL, DOC_AGENT, DOCS, MANAGER, SEARCH, ToolContext, ToolError, local_tool, tool
 
@@ -496,6 +496,35 @@ async def doc_api_keys(ctx: ToolContext, args: DocApiKeysArgs) -> str:
     listed = "\n".join(_key_line(k) for k in keys)
     legend = "limits: requests/min, by meaning/min, searches/day (* own; searches by meaning use the local model, no tokens)"
     return done + (f"API keys of {site.slug} ({legend}):\n{listed}" if keys else f"{site.slug} has no API keys.")
+
+
+class DocAssistantStatsArgs(BaseModel):
+    site: str = Field(description="Site slug/id")
+    days: int = Field(default=30, ge=1, le=366)
+    query: str | None = Field(default=None, max_length=200, description="List the questions with these words instead (with answers)")
+
+
+@tool(
+    "doc_assistant_stats",
+    "What visitors asked a doc site's assistant: counts, cost, topics, latest unanswered questions (gaps in the docs).",
+    DocAssistantStatsArgs,
+    roles=(MANAGER,),
+    feature=DOCS,
+)
+async def doc_assistant_stats(ctx: ToolContext, args: DocAssistantStatsArgs) -> str:
+    site = await docs_service.find_site(ctx.session, ctx.project.id, args.site)
+    if args.query:
+        found, total = await docs_questions.recent(ctx.session, site, days=args.days, query=args.query, limit=10)
+        if not found:
+            return f"No question with {args.query!r} in the last {args.days} days."
+        lines = [f"{total} questions with {args.query!r}, latest {len(found)}:"]
+        for q in found:
+            full = await docs_questions.get(ctx.session, site, q.id)
+            lines.append(f"- {q.at:%m-%d} [{q.status}] {docs_questions.short(q.question)}\n  → {docs_questions.short(full.answer, 300)}")
+        return "\n".join(lines)
+    stats = await docs_questions.stats(ctx.session, site, args.days)
+    latest, _ = await docs_questions.recent(ctx.session, site, days=args.days, status="declined", limit=10)
+    return docs_questions.summary_text(site, stats, latest)
 
 
 class OrderDocsArgs(BaseModel):

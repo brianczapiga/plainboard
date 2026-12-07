@@ -12,11 +12,11 @@ from __future__ import annotations
 from fastapi import APIRouter, File, Query, Request, UploadFile
 
 from ..schemas import (
-    AttachmentOut, DocAreaIn, DocAreaOut, DocGroupIn, DocGroupOut, DocOutlineOut, DocApiKeyCreate, DocApiKeyCreated, DocApiKeyOut, DocApiKeyUpdate, DocCloudflareIn, DocCustomPageCreate, DocCustomPageOut, DocCustomPageUpdate, DocTheme, DocThemePreviewOut, DocCrumb, DocDnsOut, DocDomainIn, DocDomainOut, DocKeysIn, DocPageCreate, DocPageItem, DocPageOut, DocPagesOut,
+    AttachmentOut, DocAssistantStatsOut, DocQuestionOut, DocQuestionsOut, DocAreaIn, DocAreaOut, DocGroupIn, DocGroupOut, DocOutlineOut, DocApiKeyCreate, DocApiKeyCreated, DocApiKeyOut, DocApiKeyUpdate, DocCloudflareIn, DocCustomPageCreate, DocCustomPageOut, DocCustomPageUpdate, DocTheme, DocThemePreviewOut, DocCrumb, DocDnsOut, DocDomainIn, DocDomainOut, DocKeysIn, DocPageCreate, DocPageItem, DocPageOut, DocPagesOut,
     DocPageUpdate, DocReleaseCreate, DocReleaseOut, DocReleaseUpdate, DocSiteCreate, DocSiteOut, DocSiteUpdate, DocTranslationIn, DocTranslationItem, DocTranslationModelOut, DocTranslationOut, DocVerifyOut, DocVersionOut,
 )  # fmt: skip
 from ..services import docs as docs_service
-from ..services import docs_api, docs_areas, docs_custom, docs_domains, docs_releases, docs_theme, docs_translate
+from ..services import docs_api, docs_areas, docs_questions, docs_custom, docs_domains, docs_releases, docs_theme, docs_translate
 from ..services import projects as project_service
 from ..services.errors import NotFound
 from .deps import Runs, Session, Who
@@ -100,11 +100,33 @@ async def delete_site(project_id: int, site_id: int, session: Session) -> None:
 
 @router.put("/sites/{site_id}/translator-keys", response_model=DocSiteOut)
 async def set_keys(project_id: int, site_id: int, body: DocKeysIn, session: Session, request: Request) -> DocSiteOut:
-    """DeepL and Google Translate API keys: stored encrypted, never shown again ("" removes one)."""
+    """DeepL and Google Translate API keys and the assistant's Jev AI key: stored encrypted, never shown again ("" removes one)."""
     site = await docs_service.get_site(session, project_id, site_id)
-    await docs_translate.set_keys(session, site, body.deepl, body.google)
+    await docs_translate.set_keys(session, site, body.deepl, body.google, body.jev)
     _translate_soon(request)
     return await _site_out(session, site)
+
+
+@router.get("/sites/{site_id}/assistant/stats", response_model=DocAssistantStatsOut)
+async def assistant_stats(project_id: int, site_id: int, session: Session, days: int = Query(default=30, ge=1, le=366)) -> DocAssistantStatsOut:
+    """What visitors asked its assistant (#225): per day, in total, the most frequent topics. Members only."""
+    return await docs_questions.stats(session, await docs_service.get_site(session, project_id, site_id), days)
+
+
+@router.get("/sites/{site_id}/assistant/questions", response_model=DocQuestionsOut)
+async def assistant_questions(
+    project_id: int, site_id: int, session: Session, days: int = Query(default=30, ge=1, le=366), q: str = Query(default="", max_length=200),
+    status: str = Query(default="", max_length=20), offset: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=200),
+) -> DocQuestionsOut:  # fmt: skip
+    """The latest questions, newest first, searched in question, answer and page; without their answers."""
+    site = await docs_service.get_site(session, project_id, site_id)
+    items, total = await docs_questions.recent(session, site, days=days, query=q, status=status, offset=offset, limit=limit)
+    return DocQuestionsOut(items=items, total=total)
+
+
+@router.get("/sites/{site_id}/assistant/questions/{question_id}", response_model=DocQuestionOut)
+async def assistant_question(project_id: int, site_id: int, question_id: int, session: Session) -> DocQuestionOut:
+    return await docs_questions.get(session, await docs_service.get_site(session, project_id, site_id), question_id)
 
 
 @router.get("/sites/{site_id}/translation-model", response_model=DocTranslationModelOut)

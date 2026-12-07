@@ -1071,3 +1071,71 @@ def test_an_idea_model_the_project_may_not_use_is_shown_and_never_swapped(client
     assert ideas_of(client, pid)["model_blocked"] is None
     wait_for(lambda: ideas_of(client, pid)["ideas"][0]["sort_state"] == "sorted")
     assert (asked["sort"][0].provider, asked["sort"][0].model) == ("codex", "gpt-6-luna")
+
+
+def test_ideas_get_customer_texts_public_while_open_and_their_ticket_takes_them_over(client, project):
+    """#220: customer texts on ideas, served by GET /api/public/ideas in the customer languages like tickets'. Taken
+    ideas show as their ticket (which gets the texts if it has none), left out ones not at all."""
+    pid = project["id"]
+    answer(client)
+    client.patch(f"/api/projects/{pid}", json={"customer_languages": ["en", "de"]})
+    dark = add(client, pid, "Dark mode for the night")
+    fonts = add(client, pid, "Bigger fonts")
+    pay = add(client, pid, "Pay by card")
+    add(client, pid, "Internal refactoring")  # no customer title: never public
+    settled(client, pid)
+    patched = client.patch(f"/api/projects/{pid}/ideas/{dark['id']}", json={"customer_title": "Dark mode", "customer_description": "Easier on the eyes.", "customer_texts": {"de": {"title": "Dunkelmodus"}}, "votes": 3})
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["customer_texts"] == {"de": {"title": "Dunkelmodus", "description": ""}} and patched.json()["sort_state"] != "pending"  # no new sorting
+    assert client.patch(f"/api/projects/{pid}/ideas/{dark['id']}", json={"customer_texts": {"fr": {"title": "x"}}}).status_code == 400
+    client.patch(f"/api/projects/{pid}/ideas/{fonts['id']}", json={"customer_title": "Bigger fonts"})
+    client.patch(f"/api/projects/{pid}/ideas/{pay['id']}", json={"customer_title": "Pay by card", "customer_texts": {"de": {"title": "Mit Karte zahlen", "description": "Visa und Mastercard."}}})
+    assert client.get(f"/api/projects/{pid}/customer-texts").json() == {"en": 3, "de": 2}
+
+    key = client.post(f"/api/projects/{pid}/public-api-keys", json={"label": "Web"}).json()["key"]
+    headers = {"Authorization": f"Bearer {key}"}
+
+    def public(lang=None):
+        resp = client.get("/api/public/ideas", params={"lang": lang} if lang else {}, headers=headers)
+        assert resp.status_code == 200, resp.text
+        assert resp.headers["access-control-allow-origin"] == "*" and "max-age=60" in resp.headers["cache-control"]
+        return resp.json()
+
+    data = public()
+    assert data["languages"] == ["en", "de"] and data["default_language"] == "en"
+    assert [(i["id"], i["lang"], i["title"], i["votes"]) for i in data["ideas"]] == [(dark["id"], "en", "Dark mode", 3), (pay["id"], "en", "Pay by card", 0), (fonts["id"], "en", "Bigger fonts", 0)]
+    assert set(data["ideas"][0]) == {"id", "lang", "title", "description", "votes", "created_at", "updated_at"}  # nothing internal
+    assert [(i["lang"], i["title"], i["description"]) for i in public("de")["ideas"]] == [("de", "Dunkelmodus", ""), ("de", "Mit Karte zahlen", "Visa und Mastercard."), ("en", "Bigger fonts", "")]
+    assert client.get("/api/public/ideas", headers={"Authorization": "Bearer pb_wrong"}).status_code == 401
+    assert client.get("/api/public/ideas").status_code == 401
+    assert client.options("/api/public/ideas").status_code == 204
+
+    # Taken by a person: the new ticket carries the texts, the idea is no longer public.
+    ticket = client.post(f"/api/projects/{pid}/ideas/{dark['id']}/ticket", json={"status": "backlog"}).json()["ticket"]
+    on_ticket = client.get(f"/api/tasks/{ticket['id']}").json()
+    assert (on_ticket["customer_title"], on_ticket["customer_description"], on_ticket["customer_texts"]["de"]["title"]) == ("Dark mode", "Easier on the eyes.", "Dunkelmodus")
+    # Taken by the manager into a ticket with texts of its own: those stay. Its tool sets an idea's texts.
+    manager = agents_by_slug(client, pid)["manager"]
+    own = client.post(f"/api/projects/{pid}/tasks", json={"title": "Payments", "customer_title": "Payments"}).json()
+    lines = [
+        "TOOL set_idea_customer_texts " + json.dumps({"idea": fonts["id"], "customer_title": "Larger text", "customer_texts": {"de": {"title": "Größere Schrift"}}}),
+        "TOOL take_ideas " + json.dumps({"ticket": own["number"], "ideas": [pay["id"]]}),
+        "TOOL get_idea " + json.dumps({"idea": fonts["id"]}),
+    ]
+    chat(client, manager["id"], "Ideas\n" + "\n".join(lines))
+    wait_for(lambda: idle(client, pid))
+    saved, taken, detail = tool_results(client, manager["id"])[-3:]
+    assert saved == f"i{fonts['id']} customer texts saved." and taken == "1 idea(s) taken into #" + str(own["number"]) + "."
+    assert "For customers (public while open): Larger text; de: Größere Schrift" in detail
+    assert client.get(f"/api/tasks/{own['id']}").json()["customer_title"] == "Payments"
+    assert [(i["id"], i["title"]) for i in public("de")["ideas"]] == [(fonts["id"], "Größere Schrift")]
+
+    # A new default language moves the ideas' texts like the tickets'.
+    client.patch(f"/api/projects/{pid}", json={"customer_languages": ["de", "en"]})
+    moved = by_id(ideas_of(client, pid))[fonts["id"]]
+    assert moved["customer_title"] == "Größere Schrift" and moved["customer_texts"] == {"en": {"title": "Larger text", "description": ""}}
+
+    # Back from the ticket: the texts go with it to the idea, so they show once.
+    back = client.post(f"/api/tasks/{ticket['id']}/to-idea").json()
+    assert back[0]["id"] == dark["id"] and back[0]["customer_title"] == "Dunkelmodus"
+    assert client.get(f"/api/tasks/{ticket['id']}").json()["customer_title"] == ""

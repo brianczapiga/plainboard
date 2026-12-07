@@ -566,6 +566,10 @@ class Idea(Timestamps, Base):
     question_answer: Mapped[str] = mapped_column(Text, default="", server_default="")
     question_at: Mapped[datetime | None] = mapped_column(DateTime)
     handed_over_at: Mapped[datetime | None] = mapped_column(DateTime)  # handed to the manager to make tickets of (#163)
+    # Public via the API like a ticket's (#220): no title = hidden from customers. Other languages in customer_texts.
+    customer_title: Mapped[str] = mapped_column(String(150), default="", server_default="")
+    customer_description: Mapped[str] = mapped_column(Text, default="", server_default="")
+    customer_texts: Mapped[dict[str, dict[str, str]]] = mapped_column(JSON, default=dict, server_default="{}")
 
 
 class IdeaLink(Base):
@@ -698,6 +702,13 @@ class DocSite(Timestamps, Base):
     assistant_daily_messages: Mapped[int] = mapped_column(Integer, default=300, server_default="300")  # of all visitors
     assistant_daily_cost: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")  # USD; 0: no cap
     assistant_max_tokens: Mapped[int] = mapped_column(Integer, default=1024, server_default="1024")  # per answer
+    assistant_keep_days: Mapped[int] = mapped_column(Integer, default=90, server_default="90")  # its stored questions (#225)
+    # Its check of visitors' questions before an answer (#226, services/docs_check.py): "" off, "model" or "jev"
+    assistant_check: Mapped[str] = mapped_column(String(20), default="", server_default="")
+    assistant_check_model: Mapped[str] = mapped_column(String(100), default="", server_default="")  # "": the small one
+    assistant_check_threshold: Mapped[float] = mapped_column(Float, default=0.7, server_default="0.7")
+    assistant_check_fail_open: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())  # answer when it fails
+    assistant_check_key_enc: Mapped[str | None] = mapped_column(Text)  # write-only: Jev AI through DefAPI
     # Its look (#121, services/docs_theme.py): logos, colours, font, corners, header links, custom CSS. Empty: the
     # look every site has.
     theme: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
@@ -732,6 +743,38 @@ class DocProposal(Timestamps, Base):
     pages: Mapped[list[int]] = mapped_column(JSON, default=list)  # the pages concerned
     fingerprint: Mapped[str] = mapped_column(String(64), default="")  # of the proposed outline: the same one again
     status: Mapped[str] = mapped_column(String(20), default="open")  # open | approved | declined
+
+
+class DocQuestion(Base):
+    """A visitor's question to a doc site's assistant and its answer (#225, services/docs_questions.py): the site's
+    statistics. No address: ``visitor`` and ``conversation`` are keyed hashes. Kept ``DocSite.assistant_keep_days``."""
+
+    __tablename__ = "doc_questions"
+    __table_args__ = (Index("ix_doc_questions_site_at", "site_id", "at"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    site_id: Mapped[int] = mapped_column(ForeignKey("doc_sites.id", ondelete="CASCADE"))
+    release_id: Mapped[int | None] = mapped_column(ForeignKey("doc_releases.id", ondelete="SET NULL"))
+    release: Mapped[str] = mapped_column(String(80), default="")  # the version's name ("": the working one)
+    lang: Mapped[str] = mapped_column(String(20), default="")
+    page: Mapped[str] = mapped_column(String(500), default="")  # the page the visitor was on, if known
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    conversation: Mapped[str] = mapped_column(String(32), default="")
+    visitor: Mapped[str] = mapped_column(String(32), default="")
+    question: Mapped[str] = mapped_column(Text, default="")
+    answer: Mapped[str] = mapped_column(Text, default="")  # cut to services/docs_questions.ANSWER_CHARS
+    status: Mapped[str] = mapped_column(String(20), default="answered")  # answered | declined | blocked | error | limit | cancelled
+    category: Mapped[str] = mapped_column(String(40), default="")  # blocked: why; "check_failed": its check failed (#226)
+    check_error: Mapped[str] = mapped_column(String(300), default="")
+    seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    model: Mapped[str] = mapped_column(String(100), default="")
+    size: Mapped[int] = mapped_column(Integer, default=0)  # bytes of its texts and vector: the project's storage
+    # The question's meaning (float16), where semantic search runs: questions about the same thing are grouped by it
+    vector: Mapped[bytes | None] = mapped_column(LargeBinary)
+    vector_model: Mapped[str] = mapped_column(String(100), default="")
 
 
 class DocPage(Timestamps, Base):
@@ -1271,6 +1314,70 @@ class ActionRun(Base):
     output: Mapped[str] = mapped_column(Text, default="")  # the end of its output once it ended, secrets taken out
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class Dashboard(Timestamps, Base):
+    """A dashboard (#217): a JSON spec of blocks and sources (``schemas.DashboardSpec``) that the AI writes and
+    a watcher without a model fills (``orchestration/dashboards.py``)."""
+
+    __tablename__ = "dashboards"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    spec: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    # An AI change with a new or changed script waits here for the user: {spec, summary, by, at}.
+    draft: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    share_token: Mapped[str | None] = mapped_column(String(64), unique=True)  # a secret read-only link
+    created_by: Mapped[str] = mapped_column(String(200), default="")
+
+
+class DashboardVersion(Base):
+    """Every spec a dashboard had: its history, from which an older one is brought back."""
+
+    __tablename__ = "dashboard_versions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    dashboard_id: Mapped[int] = mapped_column(ForeignKey("dashboards.id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    spec: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    by: Mapped[str] = mapped_column(String(200), default="")
+    summary: Mapped[str] = mapped_column(String(500), default="")
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class DashboardValue(Base):
+    """The latest value of one source of a dashboard for one set of filter values. ``key``: the source's
+    definition and those values (``services/dashboards.value_key``), so a changed source starts anew; a failed
+    fetch keeps the last data and sets ``error``."""
+
+    __tablename__ = "dashboard_values"
+    __table_args__ = (UniqueConstraint("dashboard_id", "key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    dashboard_id: Mapped[int] = mapped_column(ForeignKey("dashboards.id", ondelete="CASCADE"), index=True)
+    source: Mapped[str] = mapped_column(String(100))
+    key: Mapped[str] = mapped_column(String(64))
+    data: Mapped[Any] = mapped_column(JSON, nullable=True)
+    at: Mapped[datetime | None] = mapped_column(DateTime)  # of the data
+    error: Mapped[str | None] = mapped_column(Text)
+    error_at: Mapped[datetime | None] = mapped_column(DateTime)
+    tried_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)  # the last fetch, good or not
+    size: Mapped[int] = mapped_column(Integer, default=0)  # bytes of the data, for the project's storage
+
+
+class DashboardPoint(Base):
+    """History of a chart's source (#217): one row per fetch, thinned to one per hour after 7 days and one per
+    day after 90 (``grain`` 0, 1, 2)."""
+
+    __tablename__ = "dashboard_points"
+    __table_args__ = (Index("ix_dashboard_points_series", "dashboard_id", "source", "params", "at"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    dashboard_id: Mapped[int] = mapped_column(ForeignKey("dashboards.id", ondelete="CASCADE"))
+    source: Mapped[str] = mapped_column(String(100))
+    params: Mapped[str] = mapped_column(String(64), default="")  # the hash of the filter values; "": none
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    grain: Mapped[int] = mapped_column(Integer, default=0)
+    data: Mapped[Any] = mapped_column(JSON, nullable=True)
+    size: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class PreviewShare(Base):

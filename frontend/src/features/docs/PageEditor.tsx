@@ -38,6 +38,7 @@ import { diffLines, type Row } from "../chat/ToolCode";
 import { DocMarkdown } from "./DocMarkdown";
 import { findTable, TableEditor, type FoundTable } from "./TableEditor";
 import { base, rel, releaseHref, releaseOf, useDocPage, useDocsRefresh, useDocTranslation, useDocVersion, useDocVersions, useFindPages, useRelease } from "./queries";
+import { droppedFiles } from "../../lib/drag";
 
 // The editor for those who write (#203), loaded only for them.
 const RichPage = lazy(() => import("./editor/RichPage").then((m) => ({ default: m.RichPage })));
@@ -330,7 +331,7 @@ export function MarkdownArea({ pid, site, area, value, onChange }: { pid: number
           }
         }}
         onDrop={(e) => {
-          const files = Array.from(e.dataTransfer.files);
+          const files = droppedFiles(e);
           if (files.length) {
             e.preventDefault();
             void drop(files);

@@ -28,6 +28,7 @@ import { upload } from "../PageEditor";
 import { LinkDialog } from "./LinkDialog";
 import { CALLOUT_KINDS, fileSrc, keeper, richExtensions } from "./rich";
 import "./editor.css";
+import { droppedFiles } from "../../../lib/drag";
 
 // --- how nodes look while they are edited ---------------------------------------------------------------------
 
@@ -226,7 +227,7 @@ export function RichEditor({ pid, site, value, onChange, placeholder, toolbar }:
         return true;
       },
       handleDrop: (view, event) => {
-        const files = Array.from(event.dataTransfer?.files ?? []);
+        const files = droppedFiles(event);
         if (!files.length) return false;
         const at = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
         void insertRef.current(files, at);

@@ -59,6 +59,8 @@ SETTINGS: dict[str, SettingDef] = {
     # working unless the admin also switches them off (``own_accounts_off``, permissions.switched_off), reversibly.
     "own_accounts": SettingDef(True),
     "own_accounts_off": SettingDef(False),
+    # Dashboards (#217) may fetch HTTP sources from private addresses (the local network, this machine).
+    "dashboards_private_http": SettingDef(False),
     "update_check": SettingDef(True),  # ask now and then whether a newer PlainBoard exists
     # The admin has gone through the basic settings once (the set-up in the browser). Until then the UI asks for them.
     "setup_done": SettingDef(False),

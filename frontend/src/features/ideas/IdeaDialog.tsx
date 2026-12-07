@@ -10,11 +10,14 @@ import { Button, ErrorText, Field, Input, Modal, Select, Spinner, Textarea } fro
 import { timeAgo } from "../../lib/format";
 import { isMediaFile, isVideoFile } from "../../lib/media";
 import { useDraft } from "../../lib/drafts";
+import { CustomerTexts, type CustomerBody } from "../board/TaskModal";
+import { useShell } from "../layout/shell-context";
 import { IdeaQuestion, ideaTitle } from "./IdeaCard";
 
 /** An idea opened: its title and text to edit in place, its topic, and its earlier versions to restore. */
 export function IdeaDialog({ idea, topics, canWrite, onClose }: { idea: Idea; topics: IdeaTopic[]; canWrite: boolean; onClose: () => void }) {
   const { t } = useTranslation();
+  const { project } = useShell();
   const [title, setTitle] = useState(idea.title);
   const [text, setText, clearText] = useDraft(canWrite ? `idea-edit:${idea.id}` : null, idea.text);
   const [topic, setTopic] = useState(idea.topic_id === null ? "" : String(idea.topic_id));
@@ -60,6 +63,8 @@ export function IdeaDialog({ idea, topics, canWrite, onClose }: { idea: Idea; to
     for (const file of Array.from(files)) form.append("files", file, file.name || "pasted.png");
     return run(() => api.post(`${base}/attachments`, form), false);
   };
+  // Saved at once like a ticket's (#220); the board learns of it through the idea's live event.
+  const saveCustomer = (body: CustomerBody) => run(() => api.patch(base, body), false);
   const removeFile = (a: Attachment) => run(() => api.del(`/attachments/${a.id}`), false);
   const onPaste = (e: ClipboardEvent) => {
     const files = Array.from(e.clipboardData.files);
@@ -117,6 +122,13 @@ export function IdeaDialog({ idea, topics, canWrite, onClose }: { idea: Idea; to
         ) : (
           <p className="whitespace-pre-line">{idea.text}</p>
         )}
+        <CustomerTexts
+          task={idea}
+          languages={project.customer_languages?.length ? project.customer_languages : ["en"]}
+          onSave={saveCustomer}
+          canWrite={canWrite && (idea.status === "open" || idea.status === "reading")}
+          hints={{ hint: "ideas.edit.customerHint", defaultHint: "ideas.edit.customerDefaultHint" }}
+        />
         {idea.question_status === "open" && <IdeaQuestion idea={idea} canWrite={canWrite} />}
         {idea.question_status === "answered" && (
           <p className="text-fg-2">

@@ -22,6 +22,10 @@ import type {
   Run,
   Schedule,
   ActionsData,
+  Dashboard,
+  DashboardSummary,
+  DashValues,
+  DashVersion,
   Secret,
   SettingsResponse,
   FlowFinding,
@@ -67,6 +71,10 @@ export const qk = {
   notes: (pid: number) => ["notes", pid] as const,
   schedules: (pid: number) => ["schedules", pid] as const,
   actions: (pid: number) => ["actions", pid] as const,
+  dashboards: (pid: number) => ["dashboards", pid] as const,
+  dashboard: (pid: number, id: number) => ["dashboard", pid, id] as const,
+  dashValues: (pid: number, id: number) => ["dashValues", pid, id] as const,
+  dashVersions: (pid: number, id: number) => ["dashVersions", pid, id] as const,
   mcp: (pid: number) => ["mcp", pid] as const,
   repos: (pid: number) => ["repos", pid] as const,
   previews: (pid: number) => ["previews", pid] as const,
@@ -185,6 +193,22 @@ export const useSchedules = (pid: number) =>
   useQuery({ queryKey: qk.schedules(pid), queryFn: () => api.get<Schedule[]>(`/projects/${pid}/schedules`) });
 export const useActions = (pid: number) =>
   useQuery({ queryKey: qk.actions(pid), queryFn: () => api.get<ActionsData>(`/projects/${pid}/actions`) });
+export const useDashboards = (pid: number) =>
+  useQuery({ queryKey: qk.dashboards(pid), queryFn: () => api.get<DashboardSummary[]>(`/projects/${pid}/dashboards`) });
+export const useDashboard = (pid: number, id: number | null) =>
+  useQuery({ queryKey: qk.dashboard(pid, id ?? 0), queryFn: () => api.get<Dashboard>(`/projects/${pid}/dashboards/${id}`), enabled: !!id });
+/** The values of a dashboard's sources for these filter values. Asking also tells the server someone looks, which
+ *  keeps the sources fresh: so it asks again every minute, and at once when a source has new values. */
+export const useDashValues = (pid: number, id: number | null, filters: string, draft: boolean) =>
+  useQuery({
+    queryKey: [...qk.dashValues(pid, id ?? 0), filters, draft],
+    queryFn: () => api.get<DashValues>(`/projects/${pid}/dashboards/${id}/values?filters=${encodeURIComponent(filters)}&draft=${draft}`),
+    enabled: !!id,
+    refetchInterval: 60_000,
+    placeholderData: (previous) => previous,
+  });
+export const useDashVersions = (pid: number, id: number, enabled: boolean) =>
+  useQuery({ queryKey: qk.dashVersions(pid, id), queryFn: () => api.get<DashVersion[]>(`/projects/${pid}/dashboards/${id}/versions`), enabled });
 export const useMcpServers = (pid: number) =>
   useQuery({ queryKey: qk.mcp(pid), queryFn: () => api.get<McpServer[]>(`/projects/${pid}/mcp-servers`) });
 

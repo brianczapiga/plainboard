@@ -95,9 +95,10 @@ async def allowed_methods(credentials: Credentials, repo: str) -> tuple[str, ...
     return _allowed[repo]
 
 
-async def merge(credentials: Credentials, repo: str, number: int, methods: tuple[str, ...] | list[str] = MERGE_METHODS) -> CheckResult:
+async def merge(credentials: Credentials, repo: str, number: int, methods: tuple[str, ...] | list[str] = MERGE_METHODS, subject: str = "") -> CheckResult:
     """Merge a pull request with the first of ``methods`` the repository allows. A rebase GitHub cannot
-    replay (a branch with a merge commit that resolved a conflict: "can't be rebased") goes on to the next."""
+    replay (a branch with a merge commit that resolved a conflict: "can't be rebased") goes on to the next.
+    ``subject``: the merge or squash commit's subject instead of GitHub's ("Merge pull request #… from …")."""
     env = git_env(credentials)
     order = list(methods or MERGE_METHODS)
     allowed = await allowed_methods(credentials, repo)
@@ -106,7 +107,8 @@ async def merge(credentials: Credentials, repo: str, number: int, methods: tuple
     error = ""
     for method in order:
         try:
-            await run_cmd(["gh", "pr", "merge", str(number), "--repo", repo, f"--{method}", "--delete-branch"], cwd=None, env=env, timeout=120)
+            named = ["--subject", subject] if subject and method != "rebase" else []
+            await run_cmd(["gh", "pr", "merge", str(number), "--repo", repo, *named, f"--{method}", "--delete-branch"], cwd=None, env=env, timeout=120)
             return CheckResult(ok=True, detail=method)
         except WorkspaceError as exc:
             error = str(exc)

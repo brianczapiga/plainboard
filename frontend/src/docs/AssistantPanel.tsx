@@ -197,7 +197,7 @@ export default function AssistantPanel({
             method: "POST",
             credentials: "same-origin",
             headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
-            body: JSON.stringify({ text, conversation: conversation.current, lang, ...(site.version && !site.version.default ? { release: site.version.slug } : {}) }),
+            body: JSON.stringify({ text, conversation: conversation.current, lang, page: page?.path ?? "", ...(site.version && !site.version.default ? { release: site.version.slug } : {}) }),
             signal: ctrl.signal,
           });
           if (r.ok) resp = r;
@@ -267,7 +267,7 @@ export default function AssistantPanel({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [busy, site.api, lang, onAnswer],
+    [busy, site.api, lang, onAnswer, page?.path],
   );
 
   const restart = () => {

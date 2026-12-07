@@ -59,12 +59,12 @@ export function StopRun({ run }: { run: ActionRun }) {
 }
 
 /** Asks for the action's options, starts it and then shows its run live. */
-export function RunActionDialog({ action, onClose }: { action: Action; onClose: () => void }) {
+export function RunActionDialog({ action, onClose, preset }: { action: Action; onClose: () => void; preset?: Record<string, string> }) {
   const { t } = useTranslation();
   const { project } = useShell();
   const qc = useQueryClient();
   const actions = useActions(project.id);
-  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(action.options.map((o) => [o.key, o.default || (o.type === "choice" ? (o.choices[0] ?? "") : o.type === "switch" ? "false" : "")])));
+  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(action.options.map((o) => [o.key, preset?.[o.key] ?? (o.default || (o.type === "choice" ? (o.choices[0] ?? "") : o.type === "switch" ? "false" : ""))])));
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [runId, setRunId] = useState<number>();

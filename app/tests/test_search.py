@@ -603,3 +603,72 @@ def test_text_files_of_tickets_are_found_with_their_ticket_once_and_leave_when_d
     assert {d.source_id for d in rows(client, SearchDocument, kind="file")} == {str(a.id) for a in rows(client, Attachment, task_id=other["id"])}
     assert len(rows(client, SearchVector, project_id=pid)) == len(rows(client, SearchDocument, project_id=pid))
     assert rows(client, SearchCursor, project_id=pid, source="file")[0].value
+
+
+def test_a_commit_gets_the_ticket_and_work_it_came_from_in_the_index_only(client, project):
+    """Commit messages name no tickets: the index knows them from the landed branch (its head and the commits
+    merged with it) or, for a direct push by the agents, from the one assignment that ran then."""
+    from datetime import timedelta
+
+    from test_docs import db
+
+    from plainboard.models import Assignment, AssignmentStatus, Decision, DecisionStatus, Landing, LandingStatus, Repository
+    from plainboard.services.search import indexers
+
+    pid = project["id"]
+    repo_id = client.post(f"/api/projects/{pid}/repositories", json={"name": "api", "url": "https://github.com/acme/api.git"}).json()["id"]
+    login = ticket(client, pid, "Anmeldung schlägt fehl", "Nach dem Token-Refresh fliegt man beim SSO-Login raus.")
+    other = ticket(client, pid, "Dunkles Design")
+    manager = manager_of(client, pid)
+    start = datetime(2026, 12, 1, 9, 0)
+
+    async def setup(s):
+        work = Assignment(project_id=pid, task_id=login["id"], agent_id=manager["id"], title="Refresh-Cookie erneuern", instructions="", status=AssignmentStatus.DONE,
+                          result="Cookie wird beim Refresh neu gesetzt (auth/session.py).", run_id=1, created_at=start, finished_at=start + timedelta(hours=1))  # fmt: skip
+        direct = Assignment(project_id=pid, task_id=other["id"], agent_id=manager["id"], title="Dark Mode", instructions="", status=AssignmentStatus.DONE,
+                            result="Schalter eingebaut.", run_id=2, created_at=start + timedelta(hours=2), finished_at=start + timedelta(hours=3))  # fmt: skip
+        s.add_all([work, direct])
+        await s.flush()
+        s.add(Landing(project_id=pid, repository_id=repo_id, branch="fix-cookie", task_id=login["id"], assignment_id=work.id, status=LandingStatus.MERGED, head_sha="h" * 40))
+        s.add(Decision(project_id=pid, task_id=login["id"], question="Cookie oder Token?", options=[{"label": "Cookie"}], status=DecisionStatus.ANSWERED, answer_option=0, answered_at=start))
+        await s.commit()
+        return work.id, direct.id
+
+    work_id, direct_id = db(client, setup)
+    agent = "PlainBoard Agent"
+    commits = [
+        GitCommit(sha="h" * 40, author=agent, date="2026-12-01T09:40:00+00:00", message="Renew the session cookie on refresh", parents=["p" * 40], mainline=False),
+        GitCommit(sha="p" * 40, author=agent, date="2026-12-01T09:20:00+00:00", message="Session: read the refresh token once", parents=["b" * 40], mainline=False),
+        GitCommit(sha="b" * 40, author="Dev", date="2026-11-30T09:00:00+00:00", message="Someone's own commit", parents=[], mainline=True),
+        GitCommit(sha="d" * 40, author=agent, date="2026-12-01T11:30:00+00:00", message="Dark mode switch in the settings", parents=["b" * 40], mainline=True),
+        GitCommit(sha="e" * 40, author="Dev", date="2026-12-01T11:30:00+00:00", message="A person's commit meanwhile", parents=["d" * 40], mainline=True),
+    ]
+
+    async def contexts(s):
+        return await indexers.commit_contexts(s, pid, repo_id, commits, agent)
+
+    found = db(client, contexts)
+    assert {sha[0]: c.ticket_number for sha, c in found.items()} == {"h": login["number"], "p": login["number"], "d": other["number"]}
+    text = found["h" * 40].text
+    assert text.startswith(f"Ticket #{login['number']}: Anmeldung schlägt fehl\nNach dem Token-Refresh")
+    assert "Work order: Refresh-Cookie erneuern" in text and "Report: Cookie wird beim Refresh neu gesetzt" in text and "Decision: Cookie oder Token? Cookie" in text
+    assert "Work order: Dark Mode" in found["d" * 40].text and work_id != direct_id
+
+    async def repo(s):
+        return await s.get(Repository, repo_id)
+
+    docs = {d.source_id.split(":")[1][0]: d for d in indexers.commit_docs(db(client, repo), "main", commits, found)}
+    assert docs["h"].title == "Renew the session cookie on refresh" and docs["h"].ticket_number == login["number"]  # the message itself as it is
+    assert "Report: Cookie wird" in docs["h"].body and docs["b"].ticket_number is None and "Ticket" not in docs["b"].body
+    # A runner from before it says nothing of the line a commit is on: of the branch only its landed head (by another author: no time to go by).
+    old = [c.model_copy(update={"mainline": None, "author": "Dev"}) for c in commits[:3]]
+    assert set(db(client, lambda s: indexers.commit_contexts(s, pid, repo_id, old, agent))) == {"h" * 40}
+
+
+def test_the_commit_rule_is_the_same_for_the_manager_and_the_members_and_names_no_tickets():
+    from plainboard.orchestration import prompts
+
+    for guide in (prompts.MANAGER_GUIDE, prompts.WORKER_GUIDE):
+        flat = " ".join(guide.split())
+        assert "Commit messages describe the change itself" in flat and "no ticket numbers" in flat and "a ticket number is fine" not in flat
+        assert "PlainBoard links every commit to its ticket in the search by itself" in flat and "Branch names only say what changes" in flat

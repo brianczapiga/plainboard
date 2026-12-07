@@ -22,6 +22,7 @@ import { AskDialog } from "./AskDialog";
 import { LimitsRing } from "./LimitsRing";
 import { CHAT_ROW, Head, MessageItem, usePeople, writtenParts } from "./MessageItem";
 import { StoppingAgents } from "./StoppingAgents";
+import { dragsFiles, droppedFiles } from "../../lib/drag";
 
 const GROUP_MS = 5 * 60_000;
 
@@ -253,14 +254,13 @@ export function ChatPanel({
   const membersOff = !!agent && !agent.is_manager && !!settings.data && !settings.data.values.member_chat;
   const column = variant === "page" ? "mx-auto w-full max-w-3xl" : "";
   const contextText = `${formatTokens(conversation.data?.context_tokens ?? agent.context_tokens)} / ${formatTokens(agent.context_limit_tokens)}`;
-  const hasFiles = (e: DragEvent) => e.dataTransfer.types.includes("Files");
   const onDragOver = (e: DragEvent) => {
-    if (hasFiles(e)) e.preventDefault();
+    if (dragsFiles(e)) e.preventDefault();
   };
   const onDrop = (e: DragEvent) => {
-    if (!hasFiles(e)) return;
+    if (!dragsFiles(e)) return;
     e.preventDefault();
-    if (agent.enabled) setFiles((cur) => [...cur, ...Array.from(e.dataTransfer.files)]);
+    if (agent.enabled) setFiles((cur) => [...cur, ...droppedFiles(e)]);
   };
 
   return (

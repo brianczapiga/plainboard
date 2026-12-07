@@ -36,6 +36,7 @@ from ..events import bus
 from ..models import Agent, Attachment, DocCustomPage, DocPage, DocPageVersion, DocRelease, DocSite, DocTranslation, utcnow
 from ..schemas import AgentCreate, AgentUpdate, AttachmentOut, DocAgentOut, DocPageItem, DocSiteOut, DocTheme
 from . import board as board_service
+from . import docs_check
 from . import thumbnails as thumbnail_service
 from .errors import NotFound, ServiceError
 from .util import slugify
@@ -91,7 +92,8 @@ def site_out(site: DocSite, pages: int = 0, stale: int = 0, agent: Agent | None 
         translator=site.translator, translate_provider=site.translate_provider, translate_model=site.translate_model,
         deepl_key_set=bool(site.deepl_key_enc), google_key_set=bool(site.google_key_enc),
         domain=site.domain, domain_verified_at=site.domain_verified_at,
-        cloudflare_token_set=bool(site.cloudflare_token_enc), **{k: getattr(site, k) for k in ASSISTANT_FIELDS}, assistant_warning=ASSISTANT_WARNING, theme=DocTheme(**(site.theme or {})), url=f"/docs/{site.slug}/", pages=pages, stale_pages=stale,
+        cloudflare_token_set=bool(site.cloudflare_token_enc), **{k: getattr(site, k) for k in ASSISTANT_FIELDS}, assistant_warning=ASSISTANT_WARNING,
+        assistant_check_key_set=bool(site.assistant_check_key_enc), assistant_check_warning=docs_check.JEV_WARNING, theme=DocTheme(**(site.theme or {})), url=f"/docs/{site.slug}/", pages=pages, stale_pages=stale,
         agent=DocAgentOut(id=agent.id, slug=agent.slug, name=agent.name, provider=agent.provider, model=agent.model, effort=agent.effort, enabled=agent.enabled) if agent else None,
         created_at=site.created_at, updated_at=site.updated_at,
     )  # fmt: skip
@@ -243,7 +245,8 @@ async def ensure_agent(session: AsyncSession, site: DocSite, *, provider: str | 
 
 ASSISTANT_FIELDS = (
     "assistant_enabled", "assistant_provider", "assistant_model", "assistant_effort", "assistant_code", "assistant_daily_messages",
-    "assistant_daily_cost", "assistant_max_tokens",
+    "assistant_daily_cost", "assistant_max_tokens", "assistant_keep_days", "assistant_check", "assistant_check_model", "assistant_check_threshold",
+    "assistant_check_fail_open",
 )  # fmt: skip
 SITE_FIELDS = ("name", "description", "spec", "published", "public", "versioned", "restructure_check", "check_budget", "translator", "translate_provider", "translate_model", *ASSISTANT_FIELDS)
 ASSISTANT_PROVIDERS = ("", "claude_code")  # a provider whose runs can go without any built-in tool (toolset "none")
@@ -271,6 +274,7 @@ async def update_site(session: AsyncSession, site: DocSite, *, author: Author | 
         raise ServiceError("Translator: llm, deepl, google or none.")
     if site.assistant_provider not in ASSISTANT_PROVIDERS:
         raise ServiceError("The assistant runs on Claude only: other providers' runs always have a shell.")
+    docs_check.check_settings(site.assistant_check, site.assistant_check_threshold)
     if changes.get("languages") is not None:
         site.languages = clean_languages(changes["languages"], site.language)
     if changes.get("theme") is not None:

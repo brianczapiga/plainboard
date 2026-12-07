@@ -1519,20 +1519,28 @@ def test_a_busy_agent_reads_a_chat_message_right_away_and_answers_it_next(client
     assert answered["read_at"] is None and sent["created_at"] >= answered["started_at"] >= waiting["created_at"]
 
 
-def test_a_waiting_chat_message_is_shown_where_the_busy_agent_read_it(client, project):
+def test_a_chat_message_the_busy_agent_got_is_answered_in_that_turn_only(client, project):
+    """#219: told about a chat message mid-turn, the agent answered it there, and its own turn answered it once more."""
     pid = project["id"]
     dev = make_dev(client, pid)
-    chat(client, dev["id"], "HOLD" + chr(10) + "TOOL list_tasks" + chr(10) + "SAY done with the old work")
+    chat(client, dev["id"], "HOLD" + chr(10) + "TOOL list_tasks" + chr(10) + "READ" + chr(10) + "SAY the answer")
     wait_for(lambda: runs_of(client, pid, agent_id=dev["id"])[0]["status"] == "running")
-    waiting = client.post(f"/api/agents/{dev['id']}/messages", json={"text": "SAY from the user"}).json()
-    assert waiting["status"] == "queued" and waiting["read_at"] is None  # at the bottom of the chat until it is read
+    waiting = client.post(f"/api/agents/{dev['id']}/messages", json={"text": "a question"}).json()
+    assert waiting["status"] == "queued" and waiting["read_at"] is None  # at the bottom of the chat until the agent gets it
+    ((_, text),) = runner(client).notices
+    assert "The user just wrote to you: a question" in text and "Answer it in this turn" in text
     runner(client).released = True  # the agent's step ends: that is where it gets the message
     wait_for(lambda: idle(client, pid))
+    assert len(runner(client).specs) == 1  # no turn of its own
     answered = next(r for r in runs_of(client, pid) if r["id"] == waiting["id"])
-    assert answered["read_at"] is not None and waiting["created_at"] <= answered["read_at"] <= answered["started_at"]
+    assert answered["status"] == "succeeded" and answered["read_at"] is not None
     messages = conversation(client, dev["id"])["messages"]
-    sent = next(m for m in messages if m["content"] == "SAY from the user")
-    assert sent["created_at"] == answered["read_at"]  # above what the agent wrote after reading it, although its own turn began later
+    asked = next(i for i, m in enumerate(messages) if m["content"] == "a question")
+    reply = next(i for i, m in enumerate(messages) if m["role"] == "assistant" and m["kind"] == "text" and "the answer" in m["content"])
+    assert messages[asked]["run_id"] == waiting["id"] and asked < reply  # shown with the user's message, above the answer
+    chat(client, dev["id"], "SAY next")  # a later message has its own turn again
+    wait_for(lambda: idle(client, pid))
+    assert len(runner(client).specs) == 2
 
 
 def waiting_started(client, pid, run_id):

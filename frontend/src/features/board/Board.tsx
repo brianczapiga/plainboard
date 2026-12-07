@@ -14,14 +14,14 @@ import {
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Archive, Check, ChevronDown, Plus, Search } from "lucide-react";
+import { Archive, ArrowDownUp, Check, ChevronDown, Plus, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../api/client";
-import { qk, useTasks } from "../../api/queries";
+import { qk, useMe, useTasks } from "../../api/queries";
 import type { Task, TaskStatus } from "../../api/types";
-import { Button, ChatPanelToggle, IconButton, Input, Spinner } from "../../components/ui";
-import { useAutoGrow, useMediaQuery, useStored } from "../../lib/hooks";
+import { Button, ChatPanelToggle, IconButton, Input, Select, Spinner } from "../../components/ui";
+import { useAutoGrow, useMediaQuery, useSharedStored, useStored } from "../../lib/hooks";
 import { useShell } from "../layout/shell-context";
 import { ArchiveDialog } from "./ArchiveDialog";
 import { TaskCard } from "./TaskCard";
@@ -30,7 +30,13 @@ import { useTicketFilter } from "./ticketFilter";
 
 export const STATUSES: TaskStatus[] = ["backlog", "todo", "in_progress", "review", "done"];
 
+/** How cards stand in a column: by their saved position, or the most recently changed first. */
+type BoardOrder = "manual" | "updated";
+const ORDERS: BoardOrder[] = ["manual", "updated"];
+
 const taskKey = (id: number) => `t-${id}`;
+/** In the "updated" order cards never shift aside while one is dragged: only a move to another column counts. */
+const noSorting = () => null;
 const columnKey = (s: TaskStatus) => `c-${s}`;
 
 export function Board() {
@@ -50,6 +56,9 @@ export function Board() {
   // Side by side from here; below, the statuses stack and can be folded.
   const columnsLayout = useMediaQuery("(min-width: 768px)");
   const [shut, setShut] = useStored<TaskStatus[]>("plainboard.boardShut", ["backlog", "done"]);
+  const me = useMe();
+  const [order, setOrder] = useSharedStored<BoardOrder>(`plainboard.boardOrder.${me?.id ?? 0}.${project.id}`, "manual");
+  const manual = order !== "updated";
   const [filter, setFilter] = useState("");
   const [activeId, setActiveId] = useState<number | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
@@ -65,9 +74,9 @@ export function Board() {
   const columns = useMemo(() => {
     const byStatus = Object.fromEntries(STATUSES.map((s) => [s, [] as Task[]])) as Record<TaskStatus, Task[]>;
     for (const task of visible) byStatus[task.status]?.push(task);
-    for (const s of STATUSES) byStatus[s].sort((a, b) => a.position - b.position);
+    for (const s of STATUSES) byStatus[s].sort(manual ? (a, b) => a.position - b.position : (a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) || b.id - a.id);
     return byStatus;
-  }, [visible]);
+  }, [visible, manual]);
 
   const findTask = (key: string | number) => tasks.data?.find((task) => taskKey(task.id) === key);
 
@@ -81,6 +90,18 @@ export function Board() {
     const overKey = String(e.over.id);
     const overTask = findTask(overKey);
     const status = overTask ? overTask.status : (overKey.replace("c-", "") as TaskStatus);
+    if (!manual) {
+      // Only the column changes; the server puts the card at the end of the saved order there.
+      if (status === task.status) return;
+      const now = new Date().toISOString();
+      qc.setQueryData<Task[]>(qk.tasks(project.id), (old) => old?.map((x) => (x.id === task.id ? { ...x, status, updated_at: now } : x)));
+      try {
+        await api.patch(`/tasks/${task.id}`, { status });
+      } finally {
+        qc.invalidateQueries({ queryKey: qk.tasks(project.id) });
+      }
+      return;
+    }
 
     let list = columns[status].filter((x) => x.id !== task.id);
     let index = overTask ? list.findIndex((x) => x.id === overTask.id) : list.length;
@@ -126,6 +147,24 @@ export function Board() {
           <Input type="search" className="pl-8" placeholder={t("board.filter")} aria-label={t("board.filter")} value={filter} onChange={(e) => setFilter(e.target.value)} />
         </div>
         <div className="hidden flex-1 sm:block" />
+        <Select
+          value={order}
+          aria-label={t("board.order.label")}
+          className="!w-auto shrink-0"
+          onChange={(e) => setOrder(e.target.value as BoardOrder)}
+          trigger={
+            <span data-part="board-order" title={manual ? undefined : t("board.order.updatedHint")} className="flex h-8 items-center justify-center gap-1.5 rounded-sm px-3 font-medium text-fg-2 transition-colors hover:bg-sunk hover:text-fg max-sm:w-11 max-sm:px-0 touch:h-11">
+              <ArrowDownUp className="size-4 shrink-0" />
+              <span className="label-line max-sm:hidden">{t(`board.order.${order}`)}</span>
+            </span>
+          }
+        >
+          {ORDERS.map((o) => (
+            <option key={o} value={o}>
+              {t(`board.order.${o}`)}
+            </option>
+          ))}
+        </Select>
         <Button variant="ghost" className="max-sm:w-11 max-sm:px-0" icon={<Archive className="size-4" />} aria-label={t("archive.title")} onClick={() => setArchiveOpen(true)}>
           <span className="label-line max-sm:hidden">{t("archive.title")}</span>
         </Button>
@@ -166,6 +205,7 @@ export function Board() {
               folded={folded(status)}
               foldable={!columnsLayout}
               onToggle={() => toggle(status)}
+              manual={manual}
               adding={adding === status}
               setAdding={(on) => setAdding(on ? status : null)}
             />
@@ -183,6 +223,7 @@ function Column({
   folded,
   foldable,
   onToggle,
+  manual,
   adding,
   setAdding,
 }: {
@@ -191,6 +232,7 @@ function Column({
   folded: boolean;
   foldable: boolean;
   onToggle: () => void;
+  manual: boolean;
   adding: boolean;
   setAdding: (on: boolean) => void;
 }) {
@@ -231,7 +273,7 @@ function Column({
       {!folded && (
         <div ref={setNodeRef} data-part="column-body" data-over={isOver || undefined} className={clsx("min-h-6 md:scroll-thin md:min-h-0 md:flex-1 md:overflow-y-auto", isOver && "bg-sunk")}>
           {adding && <NewTicket status={status} onDone={() => setAdding(false)} />}
-          <SortableContext items={tasks.map((x) => taskKey(x.id))} strategy={verticalListSortingStrategy}>
+          <SortableContext items={tasks.map((x) => taskKey(x.id))} strategy={manual ? verticalListSortingStrategy : noSorting}>
             {tasks.map((task) => (
               <TaskCard key={task.id} task={task} done={status === "done"} />
             ))}
