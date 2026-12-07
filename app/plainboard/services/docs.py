@@ -243,7 +243,7 @@ async def ensure_agent(session: AsyncSession, site: DocSite, *, provider: str | 
 
 ASSISTANT_FIELDS = (
     "assistant_enabled", "assistant_provider", "assistant_model", "assistant_effort", "assistant_code", "assistant_daily_messages",
-    "assistant_daily_cost", "assistant_max_tokens",
+    "assistant_daily_cost", "assistant_max_tokens", "assistant_keep_days",
 )  # fmt: skip
 SITE_FIELDS = ("name", "description", "spec", "published", "public", "versioned", "restructure_check", "check_budget", "translator", "translate_provider", "translate_model", *ASSISTANT_FIELDS)
 ASSISTANT_PROVIDERS = ("", "claude_code")  # a provider whose runs can go without any built-in tool (toolset "none")

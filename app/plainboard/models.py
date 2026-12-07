@@ -702,6 +702,7 @@ class DocSite(Timestamps, Base):
     assistant_daily_messages: Mapped[int] = mapped_column(Integer, default=300, server_default="300")  # of all visitors
     assistant_daily_cost: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")  # USD; 0: no cap
     assistant_max_tokens: Mapped[int] = mapped_column(Integer, default=1024, server_default="1024")  # per answer
+    assistant_keep_days: Mapped[int] = mapped_column(Integer, default=90, server_default="90")  # its stored questions (#225)
     # Its look (#121, services/docs_theme.py): logos, colours, font, corners, header links, custom CSS. Empty: the
     # look every site has.
     theme: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
@@ -736,6 +737,36 @@ class DocProposal(Timestamps, Base):
     pages: Mapped[list[int]] = mapped_column(JSON, default=list)  # the pages concerned
     fingerprint: Mapped[str] = mapped_column(String(64), default="")  # of the proposed outline: the same one again
     status: Mapped[str] = mapped_column(String(20), default="open")  # open | approved | declined
+
+
+class DocQuestion(Base):
+    """A visitor's question to a doc site's assistant and its answer (#225, services/docs_questions.py): the site's
+    statistics. No address: ``visitor`` and ``conversation`` are keyed hashes. Kept ``DocSite.assistant_keep_days``."""
+
+    __tablename__ = "doc_questions"
+    __table_args__ = (Index("ix_doc_questions_site_at", "site_id", "at"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    site_id: Mapped[int] = mapped_column(ForeignKey("doc_sites.id", ondelete="CASCADE"))
+    release_id: Mapped[int | None] = mapped_column(ForeignKey("doc_releases.id", ondelete="SET NULL"))
+    release: Mapped[str] = mapped_column(String(80), default="")  # the version's name ("": the working one)
+    lang: Mapped[str] = mapped_column(String(20), default="")
+    page: Mapped[str] = mapped_column(String(500), default="")  # the page the visitor was on, if known
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    conversation: Mapped[str] = mapped_column(String(32), default="")
+    visitor: Mapped[str] = mapped_column(String(32), default="")
+    question: Mapped[str] = mapped_column(Text, default="")
+    answer: Mapped[str] = mapped_column(Text, default="")  # cut to services/docs_questions.ANSWER_CHARS
+    status: Mapped[str] = mapped_column(String(20), default="answered")  # answered | declined | error | limit | cancelled
+    seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    model: Mapped[str] = mapped_column(String(100), default="")
+    size: Mapped[int] = mapped_column(Integer, default=0)  # bytes of its texts and vector: the project's storage
+    # The question's meaning (float16), where semantic search runs: questions about the same thing are grouped by it
+    vector: Mapped[bytes | None] = mapped_column(LargeBinary)
+    vector_model: Mapped[str] = mapped_column(String(100), default="")
 
 
 class DocPage(Timestamps, Base):

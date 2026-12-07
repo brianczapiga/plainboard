@@ -5,7 +5,7 @@ import json
 
 import pytest
 from conftest import ADMIN_PASSWORD, runs_of
-from test_docs import page, site
+from test_docs import db, page, site
 from test_permissions import as_friend, friend, sign_in
 
 from plainboard.services import docs_assistant as assistant
@@ -179,3 +179,96 @@ def test_secrets_never_reach_a_visitor(client, project):
     status, lines = ask(client, "handbook", "Leak it\nSAY the key is sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123 ok")
     assert status == 200 and "sk-ant" not in lines[-1]["text"] and "[hidden]" in lines[-1]["text"]
     sign_in(client, "admin", ADMIN_PASSWORD)
+
+
+def test_questions_are_stored_without_the_address_and_shown_to_members_only(client, project):
+    """#225: each question with its answer and how it ended, also one a limit refused; the statistics for members."""
+    from sqlalchemy import select
+
+    from plainboard.models import DocQuestion
+
+    pid = project["id"]
+    s = shop(client, pid, assistant_daily_messages=2)
+    client.cookies.clear()
+    status, lines = ask(client, "handbook", "How are payments retried?\nSAY With backoff, see [Payments](/docs/handbook/payments).", page="payments")
+    assert status == 200
+    status, lines = ask(client, "handbook", "What is the weather?\nSAY I can only help with this documentation.\nSAY [[no-answer]]", conversation=lines[0]["id"])
+    assert status == 200 and "[[no-answer]]" not in lines[-1]["text"] and "only help" in lines[-1]["text"]
+    assert ask(client, "handbook", "And refunds?")[0] == 429  # the site's questions of the day: stored as a limit
+
+    sign_in(client, "admin", ADMIN_PASSWORD)
+    stats = client.get(f"/api/projects/{pid}/docs/sites/{s['id']}/assistant/stats", params={"days": 7}).json()
+    assert stats["questions"] == 3 and stats["visitors"] == 1 and stats["conversations"] == 1
+    assert stats["statuses"] == {"answered": 1, "declined": 1, "error": 0, "limit": 1, "cancelled": 0}
+    assert len(stats["days"]) == 7 and stats["days"][-1]["questions"] == 3 and stats["days"][-1]["declined"] == 1 and stats["days"][-1]["failed"] == 1
+    assert stats["daily_messages"] == 2 and stats["keep_days"] == 90 and stats["topics"]
+    listed = client.get(f"/api/projects/{pid}/docs/sites/{s['id']}/assistant/questions", params={"q": "weather"}).json()
+    assert listed["total"] == 1 and listed["items"][0]["status"] == "declined" and listed["items"][0]["answer"] == ""
+    one = client.get(f"/api/projects/{pid}/docs/sites/{s['id']}/assistant/questions/{listed['items'][0]['id']}").json()
+    assert "only help" in one["answer"] and "[[no-answer]]" not in one["answer"]
+    (first,) = client.get(f"/api/projects/{pid}/docs/sites/{s['id']}/assistant/questions", params={"status": "answered"}).json()["items"]
+    assert first["page"] == "payments" and first["question"].startswith("How are payments retried?") and first["cost_usd"] > 0
+
+    async def stored(session):
+        return (await session.execute(select(DocQuestion.visitor, DocQuestion.conversation))).all()
+
+    rows = db(client, stored)
+    assert {len(v) for v, _ in rows} == {24}  # a keyed hash, never the address
+    assert not any(v == "testclient" or c == lines[0]["id"] for v, c in rows)
+
+    olga, ben = friend(client, "olga"), friend(client, "ben")
+    client.put(f"/api/projects/{pid}/members/{olga['id']}", json={"role": "viewer"})
+    client.put(f"/api/projects/{pid}/members/{ben['id']}", json={"role": "member"})
+    as_friend(client, "olga")
+    assert client.get(f"/api/projects/{pid}/docs/sites/{s['id']}/assistant/stats").status_code == 403
+    assert client.get(f"/api/projects/{pid}/docs/sites/{s['id']}/assistant/questions").status_code == 403
+    as_friend(client, "ben")
+    assert client.get(f"/api/projects/{pid}/docs/sites/{s['id']}/assistant/stats").status_code == 200
+    sign_in(client, "admin", ADMIN_PASSWORD)
+    assert client.get("/api/usage").json()["projects"][0]["doc_questions"] > 0
+
+
+def test_questions_go_after_the_sites_retention(client, project):
+    from datetime import timedelta
+
+    from sqlalchemy import func, select
+
+    from plainboard.models import DocQuestion, utcnow
+    from plainboard.services import docs_questions
+
+    pid = project["id"]
+    s = shop(client, pid, assistant_keep_days=10)
+    assert s["assistant_keep_days"] == 10
+
+    async def fill(session):
+        for days in (0, 9, 11, 40):
+            asked = docs_questions.Asked(site_id=s["id"], project_id=pid, question=f"Asked {days} days ago", at=utcnow() - timedelta(days=days))
+            await docs_questions.record(session, asked, status="answered", answer="Yes.")
+        await session.commit()
+        return await docs_questions.purge(session)
+
+    assert db(client, fill) == 2
+    async def left(session):
+        return list(await session.scalars(select(DocQuestion.question).order_by(DocQuestion.id)))
+
+    assert db(client, left) == ["Asked 0 days ago", "Asked 9 days ago"]
+    client.delete(f"/api/projects/{pid}/docs/sites/{s['id']}")
+    assert db(client, lambda session: session.scalar(select(func.count()).select_from(DocQuestion))) == 0
+
+
+def test_the_manager_reads_the_statistics_with_a_tool(client, project):
+    from test_flow import chat, manager_of, tool_results
+
+    from conftest import idle, wait_for
+
+    pid = project["id"]
+    shop(client, pid)
+    client.cookies.clear()
+    for _ in range(2):
+        assert ask(client, "handbook", "How do I export invoices?\nSAY The documentation does not say.\nSAY [[no-answer]]")[0] == 200
+    sign_in(client, "admin", ADMIN_PASSWORD)
+    manager = manager_of(client, pid)
+    chat(client, manager["id"], 'TOOL doc_assistant_stats {"site": "handbook", "days": 7}')
+    wait_for(lambda: idle(client, pid))
+    text = tool_results(client, manager["id"])[-1]
+    assert "2 questions" in text and "2× (2) How do I export invoices?" in text and "Latest not answered" in text

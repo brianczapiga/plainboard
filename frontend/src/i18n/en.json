@@ -1602,7 +1602,8 @@
       "cleanup": "Cleanup & retention",
       "tokens": "Tokens"
     },
-    "cpuDetails": "CPU per project and agent"
+    "cpuDetails": "CPU per project and agent",
+    "docQuestions": "Doc assistant questions"
   },
   "cleanup": {
     "title": "Disk space",
@@ -2153,7 +2154,10 @@
       "dailyCostHint": "0: no cap",
       "maxTokens": "Answer length (tokens)",
       "maxTokensHint": "128 to 8192 per answer",
-      "try": "Try it on the site"
+      "try": "Try it on the site",
+      "stored": "Stored questions",
+      "storedHint": "Every question is stored with its answer, the page and language, for the statistics under Assistant usage: kept {{count}} days, then deleted. No IP address is stored, only an anonymous key to count visitors.",
+      "keepDays": "Keep for (days)"
     },
     "title": "Docs",
     "new": "New doc site",
@@ -2844,6 +2848,57 @@
         "undo": "Undo my changes",
         "save": "Save"
       }
+    },
+    "usage": {
+      "section": "Assistant usage",
+      "sectionHint": "What visitors ask the assistant: questions per day, cost, topics and the latest questions with their answers.",
+      "kept_one": "Questions are kept {{count}} day.",
+      "kept_other": "Questions are kept {{count}} days.",
+      "empty": "No questions yet",
+      "emptyHint": "Questions visitors ask the assistant appear here.",
+      "off": "The assistant is off: switch it on under Assistant.",
+      "questions": "Questions",
+      "median": "median answer {{seconds}} s",
+      "conversations": "Conversations",
+      "visitors_one": "{{count}} visitor",
+      "visitors_other": "{{count}} visitors",
+      "notAnswered": "Not answered by the docs",
+      "failed": "{{share}} errors or limits",
+      "cost": "Cost",
+      "capHint": "cap {{cost}} a day",
+      "noCap": "no cap per day",
+      "perDay": "Questions per day",
+      "costPerDay": "Cost per day",
+      "cap": "cap {{value}}",
+      "answered": "Answered",
+      "declined": "Not answered",
+      "errors": "Errors and limits",
+      "topics": "Frequent topics",
+      "topicsHint": "Similar questions grouped by meaning (locally, no tokens). Topics the docs did not answer are gaps worth a page.",
+      "topicDeclined_one": "{{count}} not answered",
+      "topicDeclined_other": "{{count}} not answered",
+      "latest": "Latest questions",
+      "search": "Search questions and answers",
+      "status": "Status",
+      "allStatuses": "All",
+      "statuses": {
+        "answered": "Answered",
+        "declined": "Not answered",
+        "error": "Error",
+        "limit": "Limit",
+        "cancelled": "Cancelled"
+      },
+      "noQuestions": "No question matches.",
+      "more": "Show more",
+      "of": "{{shown}} of {{total}}",
+      "question": "Question",
+      "noAnswer": "No answer was given.",
+      "when": "Asked",
+      "page": "On page",
+      "where": "Language, version",
+      "current": "current",
+      "model": "Model",
+      "modelLine": "{{model}} · {{seconds}} s · {{tokens}} tokens · {{cost}}"
     }
   },
   "tokens": {

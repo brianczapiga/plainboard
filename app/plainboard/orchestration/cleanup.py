@@ -40,7 +40,7 @@ from ..services import flow_log
 from ..services import jobs as job_service
 from ..services import board as board_service
 from ..services import preview as preview_service
-from ..services import retention
+from ..services import docs_questions, retention
 from ..services import scratchpad as scratchpad_service
 from ..services import settings as settings_service
 from ..services import storage
@@ -115,6 +115,11 @@ class CleanupWatcher:
             self._details_at = now
             await self._tool_details(settings, now)
             await self._retention(now)
+            try:
+                async with self._sm() as s:
+                    await docs_questions.purge(s, now)  # visitors' questions past their doc site's retention (#225)
+            except Exception:
+                log.exception("Doc question retention failed")
         hub = self._runs.runners
         waits = [self._interval]
         for runner_id in hub.in_use():
