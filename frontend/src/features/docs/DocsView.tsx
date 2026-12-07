@@ -32,6 +32,7 @@ import { PageTree } from "./PageTree";
 import { base, rel, ReleaseContext, releaseHref, releaseOf, siteHref, useDocFiles, useDocPage, useDocSites, useDocsRefresh, useRelease } from "./queries";
 import { ReleaseBadges, ReleasePicker, ReleasesTab } from "./Releases";
 import { SiteSettings, Visibility } from "./SiteSettings";
+import { dragsFiles, droppedFiles } from "../../lib/drag";
 
 type Tab = "pages" | "rules" | "files" | "versions" | "settings";
 
@@ -642,11 +643,11 @@ function FilesTab({ site }: { site: DocSite }) {
   return (
     <div
       className="scroll-thin min-h-0 flex-1 overflow-y-auto"
-      onDragOver={(e) => canWrite && e.preventDefault()}
+      onDragOver={(e) => canWrite && dragsFiles(e) && e.preventDefault()}
       onDrop={(e) => {
-        if (!canWrite) return;
+        if (!canWrite || !dragsFiles(e)) return;
         e.preventDefault();
-        void upload(Array.from(e.dataTransfer.files));
+        void upload(droppedFiles(e));
       }}
     >
       <div className="mx-auto max-w-4xl space-y-4 px-4 py-6 sm:px-8">

@@ -9,7 +9,6 @@ import {
   useSyncExternalStore,
   type ClipboardEvent,
   type CSSProperties,
-  type DragEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -29,6 +28,7 @@ import { IdeaDialog } from "./IdeaDialog";
 import { HandOverBar } from "./HandOverBar";
 import { Outbox } from "./outbox";
 import "./ideas.css";
+import { dragsFiles, droppedFiles } from "../../lib/drag";
 
 const DRAG_TYPE = "application/x-plainboard-idea";
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -164,7 +164,6 @@ export function IdeasView({ focus }: { focus?: { id: number; n: number } }) {
       setError(t("ideas.tooLong", { max: IDEA_TEXT_MAX.toLocaleString() }));
     }
   };
-  const hasFiles = (e: DragEvent) => e.dataTransfer.types.includes("Files");
   const rearrange = async () => {
     try {
       showIdeaNote(null);
@@ -210,13 +209,13 @@ export function IdeasView({ focus }: { focus?: { id: number; n: number } }) {
     <div
       data-part="ideas"
       className="flex h-full flex-col"
-      onDragOver={canWrite ? (e) => hasFiles(e) && e.preventDefault() : undefined}
+      onDragOver={canWrite ? (e) => dragsFiles(e) && e.preventDefault() : undefined}
       onDrop={
         canWrite
           ? (e) => {
-              if (!hasFiles(e)) return;
+              if (!dragsFiles(e)) return;
               e.preventDefault();
-              setFiles((cur) => [...cur, ...Array.from(e.dataTransfer.files)]);
+              setFiles((cur) => [...cur, ...droppedFiles(e)]);
               inputRef.current?.focus();
             }
           : undefined
