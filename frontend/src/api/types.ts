@@ -1328,6 +1328,10 @@ export interface Idea {
   closed_reason: string;
   /** Handed to the manager to make tickets of, not yet taken or left out (#163). */
   handed_over_at: string | null;
+  /** Public via the API while open (#220); customer_texts: the other customer languages. */
+  customer_title: string;
+  customer_description: string;
+  customer_texts: Record<string, { title: string; description: string }>;
   created_at: string;
   updated_at: string;
 }

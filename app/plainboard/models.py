@@ -566,6 +566,10 @@ class Idea(Timestamps, Base):
     question_answer: Mapped[str] = mapped_column(Text, default="", server_default="")
     question_at: Mapped[datetime | None] = mapped_column(DateTime)
     handed_over_at: Mapped[datetime | None] = mapped_column(DateTime)  # handed to the manager to make tickets of (#163)
+    # Public via the API like a ticket's (#220): no title = hidden from customers. Other languages in customer_texts.
+    customer_title: Mapped[str] = mapped_column(String(150), default="", server_default="")
+    customer_description: Mapped[str] = mapped_column(Text, default="", server_default="")
+    customer_texts: Mapped[dict[str, dict[str, str]]] = mapped_column(JSON, default=dict, server_default="{}")
 
 
 class IdeaLink(Base):

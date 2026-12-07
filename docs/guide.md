@@ -578,8 +578,22 @@ curl -H "Authorization: Bearer pb_..." https://your-plainboard/api/public/tasks
 {"project": "Kiosk", "tasks": [{"number": 12, "title": "Faster search", "description": "Search finds products despite typos.", "status": "in_progress", "updated_at": "2026-10-30T09:00:00Z"}]}
 ```
 
-`status` is `backlog`, `todo`, `in_progress`, `review` or `done`. The endpoint allows calls from any
-website, and responses may be cached for 60 seconds. The server must be reachable from where you call
+`status` is `backlog`, `todo`, `in_progress`, `review` or `done`. Add `?lang=de` for the texts in one
+of the customer languages (a ticket without them there comes in the default language and says so in
+`lang`). Archived tickets are left out unless you add `?archived=include` (after the others, newest
+first) or `?archived=only`; `archived_at` says when one was archived.
+
+Ideas get customer texts the same way (the **For customers** section of an idea). Open ideas with a
+customer title come from `/api/public/ideas`, most votes first:
+
+```json
+{"project": "Kiosk", "languages": ["en"], "default_language": "en", "ideas": [{"id": 7, "lang": "en", "title": "Dark mode", "description": "Easier on the eyes at night.", "votes": 3, "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-02T09:00:00Z"}]}
+```
+
+An idea taken into a ticket is no longer listed there: the ticket carries its texts on (it gets them
+when it has none of its own). Ideas left out or merged are not listed either.
+
+Both endpoints allow calls from any website, and responses may be cached for 60 seconds. The server must be reachable from where you call
 it (see [On a server](#on-a-server)).
 
 ## MCP server: PlainBoard in your own AI client

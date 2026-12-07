@@ -6,13 +6,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_config
 from ..events import bus
-from ..models import Attachment, InboxItem, Project, ProjectMember, ProjectRole, User, utcnow
+from ..models import Attachment, Idea, InboxItem, Project, ProjectMember, ProjectRole, Task, User, utcnow
 from ..schemas import AgentCreate, ProjectCreate, ProjectOut, ProjectUpdate, TaskCreate
 from ..security import decrypt, encrypt
 from . import accounts as account_service
 from . import agents as agent_service
 from . import board as board_service
 from . import customer_texts
+from . import ideas as idea_service
 from . import repositories as repo_service
 from . import schedules as schedule_service
 from . import permissions
@@ -166,7 +167,10 @@ async def update(session: AsyncSession, project: Project, data: ProjectUpdate) -
     await session.commit()
     bus.publish(project.id, "project.updated", to_out(project))
     for task in changed:
-        await board_service.publish_task(session, task)
+        if isinstance(task, Task):
+            await board_service.publish_task(session, task)
+    if ideas := [i for i in changed if isinstance(i, Idea)]:
+        await idea_service.publish(session, project.id, ideas)
     return project
 
 

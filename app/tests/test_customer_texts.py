@@ -92,3 +92,27 @@ def test_removing_a_language_keeps_its_texts_and_switching_the_default_moves_the
     client.patch(f"/api/projects/{pid}", json={"customer_languages": ["de", "en"]})
     switched = client.get(f"/api/tasks/{task['id']}").json()
     assert switched["customer_title"] == "Hallo" and switched["customer_texts"] == {"en": {"title": "Hello", "description": ""}}
+
+
+def test_archived_tickets_come_from_the_public_api_only_when_asked(client, project):
+    """#220: ?archived=include adds the archive after the board, ?archived=only gives just it; without, as before."""
+    pid = project["id"]
+    shown = client.post(f"/api/projects/{pid}/tasks", json={"title": "A", "customer_title": "On the board"}).json()
+    gone = client.post(f"/api/projects/{pid}/tasks", json={"title": "B", "customer_title": "Shipped long ago", "status": "done"}).json()
+    client.post(f"/api/projects/{pid}/tasks", json={"title": "C", "status": "done"})  # no customer title: never
+    hidden = client.post(f"/api/projects/{pid}/tasks", json={"title": "D", "status": "done"}).json()
+    for task in (gone, hidden):
+        assert client.patch(f"/api/tasks/{task['id']}", json={"archived": True}).status_code == 200
+    key = client.post(f"/api/projects/{pid}/public-api-keys", json={"label": "Web"}).json()["key"]
+    headers = {"Authorization": f"Bearer {key}"}
+
+    def public(**params):
+        resp = client.get("/api/public/tasks", params=params, headers=headers)
+        assert resp.status_code == 200, resp.text
+        return [(t["number"], t["title"], bool(t["archived_at"])) for t in resp.json()["tasks"]]
+
+    assert public() == public(archived="exclude") == [(shown["number"], "On the board", False)]
+    assert public(archived="include") == [(shown["number"], "On the board", False), (gone["number"], "Shipped long ago", True)]
+    assert public(archived="only") == [(gone["number"], "Shipped long ago", True)]
+    assert client.get("/api/public/tasks", params={"archived": "all"}, headers=headers).status_code == 422
+    assert client.get("/api/public/tasks", params={"archived": "only"}, headers={"Authorization": "Bearer pb_wrong"}).status_code == 401
