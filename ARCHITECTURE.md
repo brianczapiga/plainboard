@@ -196,8 +196,12 @@ the extension) its tables are never made, the tool and the switch are absent and
 - **Sources** are indexers (`indexers.py`, one class per kind: tickets with where they stand, reports,
   decisions with their answer, comments, notes). Each reads what changed after its cursor (stamp and id,
   keyset), oldest first, 200 at a time; the first pass is the backfill. Commits come from the runner
-  (`/git/log`: base branch, no merges, message, changed paths, line counts), per repository from the last
-  commit read, every 10 min.
+  (`/git/log`: base branch, no merges, message, changed paths, line counts, parents, whether it is on the
+  branch's own first-parent line), per repository from the last commit read, every 10 min. Commit messages
+  name no tickets (the agents' commit rule in `prompts.py`); the index adds the ticket, work order, report
+  and latest decision a commit came from (`indexers.commit_contexts`): a landed branch's head
+  (`Landing.head_sha`) and the commits merged with it, else for the agents' git author the one assignment
+  that ran when it was made (a direct push). Only in the index, never in git; the hit names the ticket.
 - **Deleted is gone at once.** Every chunk names its source by foreign key with `ON DELETE CASCADE`
   (`task_id`, `assignment_id`, `decision_id`, `comment_id`, `note_id`, `repository_id`, `project_id`):
   deleting a ticket (with its comments, decisions and reports), a note, an agent (its reports), a

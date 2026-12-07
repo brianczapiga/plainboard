@@ -134,7 +134,7 @@ async def assemble(spec: TrainSpec) -> TrainResult:
             ref = f"refs/remotes/origin/{branch}"
             if busy and busy & set(_files(await git("diff", "--name-only", "-z", f"{base_sha}...{ref}"))):
                 result.held.append(branch)
-            elif not await git.ok("merge", "-q", "--no-ff", "--no-edit", "-m", f"Land {branch}", ref):
+            elif not await git.ok("merge", "-q", "--no-ff", "--no-edit", "-m", f"Merge branch '{branch}'", ref):
                 unmerged = _files(await git("diff", "--name-only", "-z", "--diff-filter=U"))
                 if not await git.ok("merge", "--abort"):
                     await git("reset", "-q", "--hard", before)
@@ -298,10 +298,12 @@ async def commit_log(spec: GitLogSpec) -> GitLogResult:
         span = head
         if spec.since and await git.ok("merge-base", "--is-ancestor", spec.since, head):
             span = f"{spec.since}..{head}"
-        out = await git("log", "--no-merges", f"-n{spec.limit}", f"--skip={skip}", "--format=%x1e%H%x1f%an%x1f%cI%x1f%B%x1f", "--numstat", "-M", span, timeout=300)
+        out = await git("log", "--no-merges", f"-n{spec.limit}", f"--skip={skip}", "--format=%x1e%H%x1f%P%x1f%an%x1f%cI%x1f%B%x1f", "--numstat", "-M", span, timeout=300)
+        mainline = set((await git("rev-list", "--first-parent", head, timeout=120)).split())  # made on the branch, not merged into it
         for record in (r for r in out.split("\x1e") if r.strip()):  # the output comes stripped, and \x1e counts as a space
-            sha, author, date, message, stats = (record.split("\x1f", 4) + [""] * 5)[:5]
-            commit = GitCommit(sha=sha.strip(), author=author, date=date, message=message.strip())
+            sha, parents, author, date, message, stats = (record.split("\x1f", 5) + [""] * 6)[:6]
+            sha = sha.strip()
+            commit = GitCommit(sha=sha, author=author, date=date, message=message.strip(), parents=parents.split(), mainline=sha in mainline)
             for line in stats.strip().splitlines():
                 added, _, rest = line.partition("\t")
                 deleted, _, path = rest.partition("\t")

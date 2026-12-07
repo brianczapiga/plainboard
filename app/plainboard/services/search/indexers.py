@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -20,8 +21,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from ...config import get_config
-from ...models import Agent, Assignment, Attachment, Comment, Decision, DocPage, DocSite, Idea, IdeaStatus, Note, Repository, SearchDocument, Task, TicketState, utcnow
-from .documents import Doc
+from ...models import (
+    Agent, Assignment, Attachment, Comment, Decision, DocPage, DocSite, Idea, IdeaStatus, Landing, LandingStatus, Note, Repository, SearchDocument, Task, TicketState, utcnow,
+)  # fmt: skip
+from .documents import Doc, clean
 
 
 class Indexer(ABC):
@@ -307,8 +310,9 @@ COMMIT = "commit"
 KINDS = tuple(i.kind for i in INDEXERS) + (COMMIT,)
 
 
-def commit_docs(repo: Repository, branch: str, commits: list[GitCommit]) -> list[Doc]:
-    """Commits of a repository's base branch: the message, the paths it changed and how much."""
+def commit_docs(repo: Repository, branch: str, commits: list[GitCommit], contexts: dict[str, CommitContext] | None = None) -> list[Doc]:
+    """Commits of a repository's base branch: the message, the paths it changed and how much; with the
+    ticket and work they came from (``commit_contexts``), which their messages leave out."""
     docs = []
     for c in commits:
         subject, _, rest = c.message.partition("\n")
@@ -316,8 +320,112 @@ def commit_docs(repo: Repository, branch: str, commits: list[GitCommit]) -> list
         body = rest.strip()
         if files:
             body += f"\n\nChanged {c.file_count} file{'s' if c.file_count != 1 else ''} (+{c.insertions} -{c.deletions}): {files}"
-        docs.append(Doc(kind=COMMIT, source_id=f"{repo.id}:{c.sha}", ref=c.sha[:10], title=subject.strip(), body=body.strip(), at=_utc(c.date), facts=_facts(f"{repo.name} ({branch})", c.author), repo=repo.name, paths=c.files or None, links={"repository_id": repo.id}))
+        context = (contexts or {}).get(c.sha)
+        if context is not None:
+            body += f"\n\n{context.text}"
+        docs.append(Doc(
+            kind=COMMIT, source_id=f"{repo.id}:{c.sha}", ref=c.sha[:10], title=subject.strip(), body=body.strip(), at=_utc(c.date),
+            facts=_facts(f"{repo.name} ({branch})", c.author), ticket_number=context.ticket_number if context else None, repo=repo.name,
+            paths=c.files or None, links={"repository_id": repo.id},
+        ))  # fmt: skip
     return docs
+
+
+# --- what a commit came from ----------------------------------------------------------------------------
+# Commit messages name no tickets, decisions or work orders (they say what changed in the code). PlainBoard
+# knows them: a commit is found by them through this context, which goes into the search index only.
+
+BRANCH_COMMITS = 50  # of one landed branch, from its head down
+TICKET_CHARS, REPORT_CHARS, DECISION_CHARS = 300, 500, 250
+
+
+@dataclass
+class CommitContext:
+    ticket_number: int | None
+    text: str
+
+
+async def commit_contexts(s: AsyncSession, project_id: int, repo_id: int, commits: list[GitCommit], agent_author: str = "") -> dict[str, CommitContext]:
+    """The ticket and work order each commit belongs to, where PlainBoard knows it. A landed branch's head
+    (``Landing.head_sha``) and the commits below it that were merged with it (not on the base branch's own
+    line); else, for a commit by the agents' git author, the one work order that ran when it was made (a
+    direct push)."""
+    by_sha = {c.sha: c for c in commits}
+    if not by_sha:
+        return {}
+    heads: dict[str, Landing] = {}
+    landed = await s.scalars(select(Landing).where(Landing.project_id == project_id, Landing.repository_id == repo_id, Landing.head_sha.in_(list(by_sha))).order_by(Landing.id))
+    for landing in landed:
+        if landing.status == LandingStatus.MERGED or landing.head_sha not in heads:
+            heads[landing.head_sha] = landing  # the newest one, a merged one first
+    owner: dict[str, tuple[int | None, int | None]] = {}  # sha -> (task id, assignment id)
+    for head, landing in heads.items():
+        sha = head
+        for _ in range(BRANCH_COMMITS):
+            commit = by_sha.get(sha)
+            if commit is None or sha in owner or (sha != head and (commit.mainline is not False or sha in heads)):
+                break  # read on another page, the base branch's own line (or unknown: a runner from before it), another branch
+            owner[sha] = (landing.task_id, landing.assignment_id)
+            sha = commit.parents[0] if commit.parents else ""
+    rest = [c for c in commits if c.sha not in owner and agent_author and c.author == agent_author]
+    if rest:
+        times = {c.sha: _utc(c.date) for c in rest}
+        ran = list(await s.execute(
+            select(Assignment.id, Assignment.task_id, Assignment.created_at, Assignment.finished_at).where(
+                Assignment.project_id == project_id, Assignment.run_id.is_not(None), Assignment.created_at <= max(times.values()),
+                or_(Assignment.finished_at.is_(None), Assignment.finished_at >= min(times.values())),
+            )
+        ))  # fmt: skip
+        now = utcnow()
+        for sha, at in times.items():
+            during = [a for a in ran if a.created_at <= at <= (a.finished_at or now)]
+            if len(during) == 1:
+                owner[sha] = (during[0].task_id, during[0].id)
+    if not owner:
+        return {}
+    task_ids = {t for t, _ in owner.values() if t}
+    tasks = {t.id: t for t in await s.scalars(select(Task).where(Task.id.in_(task_ids)))} if task_ids else {}
+    work_ids = {a for _, a in owner.values() if a}
+    work = {a.id: a for a in await s.scalars(select(Assignment).where(Assignment.id.in_(work_ids), Assignment.project_id == project_id))} if work_ids else {}
+    decided: dict[int, Decision] = {}
+    if tasks:
+        for d in await s.scalars(select(Decision).where(Decision.task_id.in_(list(tasks)), Decision.answered_at.is_not(None)).order_by(Decision.answered_at)):
+            decided[d.task_id] = d  # the latest answer
+    texts: dict[tuple[int | None, int | None], CommitContext] = {}
+    out = {}
+    for sha, key in owner.items():
+        if key not in texts:
+            task, assignment = tasks.get(key[0]) if key[0] else None, work.get(key[1]) if key[1] else None
+            texts[key] = _context(task, assignment, decided.get(task.id) if task else None)
+        if texts[key].text:
+            out[sha] = texts[key]
+    return out
+
+
+def _short(text: str | None, size: int) -> str:
+    flat = " ".join(clean(text or "").split())
+    if len(flat) <= size:
+        return flat
+    cut = flat.rfind(" ", 0, size)
+    return flat[: cut if cut > size // 2 else size] + " …"
+
+
+def _context(task: Task | None, assignment: Assignment | None, decision: Decision | None) -> CommitContext:
+    lines = []
+    if task is not None:
+        lines.append(f"Ticket #{task.number}: {task.title}")
+        if task.description:
+            lines.append(_short(task.description, TICKET_CHARS))
+    if assignment is not None:
+        lines.append(f"Work order: {assignment.title}")
+        if assignment.result:
+            lines.append("Report: " + _short(assignment.result, REPORT_CHARS))
+    if decision is not None:
+        answer = decision.answer_text
+        if decision.answer_option is not None and 0 <= decision.answer_option < len(decision.options or []):
+            answer = f"{decision.options[decision.answer_option].get('label', '')} {answer}".strip()
+        lines.append("Decision: " + _short(f"{decision.question} {answer}", DECISION_CHARS))
+    return CommitContext(task.number if task else None, "\n".join(lines))
 
 
 def _utc(iso: str) -> datetime:
