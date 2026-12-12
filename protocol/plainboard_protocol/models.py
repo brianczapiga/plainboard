@@ -597,6 +597,18 @@ class GitPresentResult(BaseModel):
     unmatched: list[str] | None = None  # of the patterns asked: those that match no file at the tip (None: a runner from before it)
 
 
+class FolderMove(BaseModel):
+    source: str
+    target: str
+
+
+class FolderMoves(BaseModel):
+    """Folders renamed on the runner when a project or repository gets a new name: all of them, or none.
+    A source that is not there is left out; a target that is there already refuses all."""
+
+    moves: list[FolderMove] = Field(default_factory=list)
+
+
 class ProjectFiles(BaseModel):
     """What a deleted project leaves on the runner."""
 

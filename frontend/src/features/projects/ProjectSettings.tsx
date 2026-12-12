@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, errorMessage } from "../../api/client";
 import { checks, patchProject, qk, useAccounts, useAgents, useMeta, useRepositories, useSettings } from "../../api/queries";
-import type { CheckResult, RetentionPreview } from "../../api/types";
+import type { CheckResult, RenameResult, Repository, RetentionPreview } from "../../api/types";
 import { ApiKeyEditor } from "../../components/ApiKeyEditor";
 import { SaveRow, SavedAtOnce, SettingsLayout, type SettingsSection } from "../../components/SettingsLayout";
 import { Button, ErrorText, Field, Input, Modal, PageHead, Select, Textarea, Toggle } from "../../components/ui";
@@ -15,6 +15,7 @@ import { CheckBadge } from "../settings/SettingsDialog";
 import { MembersEditor } from "./MembersEditor";
 import { ProjectAccounts, allowedAccounts, sameAccounts, useUsableAccounts } from "./ProjectAccounts";
 import { ProjectPauseSwitch } from "./ProjectPause";
+import { ProjectRename, RenameResultView } from "./ProjectRename";
 import { RetentionConfirm, retentionText } from "./RetentionConfirm";
 import { ProjectRunnerEditor } from "./ProjectRunner";
 import { ExportProject } from "./MoveProject";
@@ -41,7 +42,6 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
   const agents = useAgents(project.id);
   const defaultParallel = Number(settings.data?.values.max_parallel_runs ?? 3);
   const [form, setForm] = useState({
-    name: project.name,
     description: project.description,
     language: project.language ?? "",
     workspace_path: project.workspace_path ?? "",
@@ -67,6 +67,7 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
     cleanup_effort: project.cleanup_effort ?? "",
   });
   const [check, setCheck] = useState<CheckResult | null>(null);
+  const [renamed, setRenamed] = useState<RenameResult | null>(null);
   const [error, setError] = useState<unknown>(null);
   const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
   const stored: Record<string, unknown> = {
@@ -199,16 +200,14 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
       description: t("projectSettings.general.description"),
       content: (
         <div className="space-y-4">
-          <Field label={t("projects.name")}>
-            <Input value={form.name} onChange={(e) => set({ name: e.target.value })} />
-          </Field>
+          <ProjectRename project={project} />
           <Field label={t("projects.description")} hint={t("projects.descriptionHint")}>
             <Textarea rows={7} value={form.description} onChange={(e) => set({ description: e.target.value })} />
           </Field>
           <Field label={t("projects.language")} hint={t("projects.languageHint")}>
             <Input className="sm:w-64" placeholder={t("projects.languagePlaceholder")} value={form.language} onChange={(e) => set({ language: e.target.value })} />
           </Field>
-          <SaveRow dirty={dirty("name", "description", "language") && form.name.trim() !== ""} onSave={() => save("name", "description", "language")} />
+          <SaveRow dirty={dirty("description", "language")} onSave={() => save("description", "language")} />
         </div>
       ),
     },
@@ -226,7 +225,7 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
               refreshRepos();
             }}
             onSave={async (d) => {
-              await api.patch(`/repositories/${d.key}`, { ...toBody(d), new_ssh_key: d.new_ssh_key });
+              setRenamed((await api.patch<Repository>(`/repositories/${d.key}`, { ...toBody(d), new_ssh_key: d.new_ssh_key })).renamed ?? null);
               refreshRepos();
             }}
             onRemove={async (d) => {
@@ -234,6 +233,7 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
               refreshRepos();
             }}
           />
+          {renamed && <RenameResultView result={renamed} />}
           {repos.data?.length === 0 && <p className="text-fg-3">{t("projectSettings.repositories.none")}</p>}
           {(repos.data?.length ?? 0) > 0 && (
             <div className="flex flex-wrap items-center gap-3">

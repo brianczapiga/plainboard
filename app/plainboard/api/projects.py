@@ -12,7 +12,7 @@ from starlette.background import BackgroundTask
 from ..events import bus
 from ..models import ACTIVE_RUN_STATUSES, ProjectRole, Run, utcnow
 from ..orchestration.runner_client import RunnerError
-from ..schemas import AgentCreate, AgentOut, AgentUpdate, CheckOut, ExportIn, ImportOut, PreviewOut, ProjectAccountBlockIn, ProjectAccountGiveIn, ProjectAccountOut, ProjectAccountsIn, ProjectCreate, ProjectOut, ProjectUpdate, PublicApiKeyIn, PublicApiKeyOut, RetentionPreviewOut
+from ..schemas import AgentCreate, AgentOut, AgentUpdate, CheckOut, ExportIn, ImportOut, PreviewOut, ProjectAccountBlockIn, ProjectAccountGiveIn, ProjectAccountOut, ProjectAccountsIn, ProjectCreate, ProjectOut, ProjectRename, ProjectUpdate, PublicApiKeyIn, PublicApiKeyOut, RenameOut, RetentionPreviewOut
 from ..services import accounts as account_service
 from ..services import agents as agent_service
 from ..services import api_keys as api_key_service
@@ -23,6 +23,7 @@ from ..services import permissions
 from ..services import preview as preview_service
 from ..services import projects as project_service
 from ..services import repositories as repo_service
+from ..services import renames
 from ..services import retention as retention_service
 from ..services import transfer as transfer_service
 from ..services.errors import ServiceError
@@ -89,6 +90,15 @@ async def update_project(project_id: int, body: ProjectUpdate, session: Session,
     out = project_service.to_out(await project_service.update(session, project, body), role)
     runs.recheck()  # more parallel agents: waiting turns may start now
     return out
+
+
+@router.post("/projects/{project_id}/rename", response_model=RenameOut)
+async def rename_project(project_id: int, body: ProjectRename, session: Session, runs: Runs) -> RenameOut:
+    """A new name and, if given, a new folder: renamed in place on the runner, nothing is cloned again."""
+    project = await project_service.get(session, project_id)
+    renamed = await renames.rename_project(session, runs.runners, project, body.name, body.folder)
+    runs.recheck()  # what waited while its folders were renamed
+    return renames.to_out(renamed)
 
 
 @router.get("/projects/{project_id}/attachment-retention", response_model=RetentionPreviewOut)

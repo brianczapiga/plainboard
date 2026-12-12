@@ -11,7 +11,7 @@ import shutil
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from plainboard_protocol import SCRATCH, Credentials, RepoSpec, WorkspaceSpec
+from plainboard_protocol import SCRATCH, Credentials, FolderMove, RepoSpec, WorkspaceSpec
 
 from .config import WORKSPACES_ROOT
 
@@ -55,6 +55,41 @@ def remove_folder(path: Path) -> bool:
         return False
     shutil.rmtree(path)
     return True
+
+
+def _movable(path: str) -> Path:
+    """A folder below the workspaces root, never the root itself. A link is moved as a link."""
+    found = Path(os.path.abspath(path))
+    root = WORKSPACES_ROOT.resolve()
+    parent = found.parent.resolve()
+    if found.name in ("", ".", "..") or (parent != root and root not in parent.parents):
+        raise WorkspaceError(f"{path} is not a folder below {root}")
+    return parent / found.name
+
+
+def move_folders(moves: list[FolderMove]) -> int:
+    """Rename folders in place (a project's or repository's new name), so everything in them stays:
+    uncommitted work, stashes, local branches, snapshots. All or none: a target that exists refuses
+    all of them, and a rename that fails takes back the ones before it. Returns how many moved."""
+    todo: list[tuple[Path, Path]] = []
+    for move in moves:
+        source, target = _movable(move.source), _movable(move.target)
+        if source == target or not (source.exists() or source.is_symlink()):
+            continue
+        if target.exists() or target.is_symlink():
+            raise WorkspaceError(f"{target} exists already")
+        todo.append((source, target))
+    done: list[tuple[Path, Path]] = []
+    try:
+        for source, target in todo:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(source, target)
+            done.append((source, target))
+    except OSError:
+        for source, target in reversed(done):
+            os.rename(target, source)
+        raise
+    return len(done)
 
 
 def git_env(creds: Credentials) -> dict[str, str]:
@@ -170,12 +205,31 @@ async def run_cmd(args: list[str], cwd: Path | None, env: dict[str, str], timeou
     return text
 
 
+async def _follow_url(target: Path, repo: RepoSpec, env: dict[str, str]) -> None:
+    """The repository got another address: only origin changes, the clone and its work stay."""
+    try:
+        current = await run_cmd(["git", "remote", "get-url", "origin"], cwd=target, env=env)
+    except WorkspaceError:
+        return  # no origin: not ours to set
+    if not current or current == repo.url:
+        return
+    log.info("Origin of %s: %s -> %s", target, current, repo.url)
+    await run_cmd(["git", "remote", "set-url", "origin", repo.url], cwd=target, env=env)
+    if current.startswith(("https://", "http://")) and _header_key(current) != (_header_key(repo.url) if repo.url.startswith(("https://", "http://")) else None):
+        try:  # the old host's token header goes with the old address
+            await run_cmd(["git", "config", "--local", "--unset-all", _header_key(current)], cwd=target, env=env)
+        except WorkspaceError:
+            pass  # was not set
+
+
 async def _update_clone(repo: RepoSpec, target: Path, env: dict[str, str], *, shared: bool, creds: Credentials | None = None) -> str | None:
     """Bring an existing clone up to date without touching local work. Returns a problem, if any."""
     name = repo.name
     if not (target / ".git").exists():
         return None
     try:
+        if not shared:
+            await _follow_url(target, repo, env)
         await _sync_auth(target, repo, env, creds)
         await run_cmd(["git", "fetch", "--all", "--prune"], cwd=target, env=env, timeout=FETCH_TIMEOUT_SECONDS)
     except WorkspaceError as exc:

@@ -270,14 +270,14 @@ export function RepositoriesEditor({
         <div data-part="repo-form" className="space-y-5 rounded-sm bg-sunk p-3 sm:p-4">
           <div className="space-y-3">
             <h3 className="font-semibold">{isNew ? t("projects.repoNew") : editing.name || t("projects.repoEdit")}</h3>
-            <Field label={t("projects.repoUrl")} hint={t("projects.repoUrlHint")}>
+            <Field label={t("projects.repoUrl")} hint={t(isNew ? "projects.repoUrlHint" : "projects.repoUrlChangeHint")}>
               <Input autoFocus placeholder="https://github.com/owner/repo.git" value={editing.url} onChange={(e) => setEditing({ ...editing, url: e.target.value })} className="font-mono" />
             </Field>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label={t("projects.repoBranch")} hint={t("projects.repoBranchHint")}>
                 <Input placeholder="main" value={editing.default_branch} onChange={(e) => setEditing({ ...editing, default_branch: e.target.value })} />
               </Field>
-              <Field label={t("projects.repoName")} hint={t("projects.repoNameHint")}>
+              <Field label={t("projects.repoName")} hint={t(isNew ? "projects.repoNameHint" : "projects.repoNameChangeHint")}>
                 <Input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} />
               </Field>
             </div>

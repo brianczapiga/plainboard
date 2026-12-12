@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from ..orchestration.runner_client import RunnerError
 from ..schemas import PromoteIn, PromotionOut, PromotionPreview, RepositoryCreate, RepositoryOut, RepositoryUpdate
-from ..services import ownership, permissions
+from ..services import ownership, permissions, renames
 from ..services import projects as project_service
 from ..services import promotions as promotion_service
 from ..services import repositories as repo_service
@@ -75,11 +75,15 @@ async def create_repository(project_id: int, body: RepositoryCreate, session: Se
 
 
 @router.patch("/repositories/{repo_id}", response_model=RepositoryOut)
-async def update_repository(repo_id: int, body: RepositoryUpdate, session: Session, who: Who) -> RepositoryOut:
+async def update_repository(repo_id: int, body: RepositoryUpdate, session: Session, runs: Runs, who: Who) -> RepositoryOut:
+    """A new name renames its folder in every workspace on the runner (services/renames.py)."""
     repo = await repo_service.get(session, repo_id)
     holder = ownership.holds(await project_service.get(session, repo.project_id), who.user)
-    repo = await repo_service.update(session, repo, body, keep_access=holder)
+    renamed = await renames.rename_repository(session, runs.runners, repo, body, keep_access=holder)
+    runs.recheck()  # what waited while its folders were renamed
     (out,) = await repo_service.to_out(session, [repo])
+    if renamed.changes:
+        out.renamed = renames.to_out(renamed)
     return out
 
 

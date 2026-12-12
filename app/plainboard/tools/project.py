@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from ..schemas import ProjectUpdate
 from ..services import preview as preview_service
 from ..services import projects as project_service
+from ..services import renames
 from ..services import repositories as repo_service
 from ..services import settings as settings_service
 from .registry import MANAGER, ToolContext, tool
@@ -14,6 +15,7 @@ from .registry import MANAGER, ToolContext, tool
 
 class UpdateProjectArgs(BaseModel):
     name: str | None = None
+    folder: str | None = Field(default=None, description="New short name = the project's folder below the workspaces root; renamed in place, not while other turns or jobs run")
     description: str | None = None
     language: str | None = Field(default=None, description="What people are written to in, e.g. German")
     workspace_path: str | None = None
@@ -37,10 +39,14 @@ async def get_project(ctx: ToolContext, _args) -> str:
     )
 
 
-@tool("update_project", "Update project name, description, language, shared workspace folder, setup script, auto-wake or whether the Backlog is worked on.", UpdateProjectArgs, roles=(MANAGER,))
+@tool("update_project", "Update project name, folder, description, language, shared workspace folder, setup script, auto-wake or whether the Backlog is worked on.", UpdateProjectArgs, roles=(MANAGER,))
 async def update_project(ctx: ToolContext, args: UpdateProjectArgs) -> str:
-    await project_service.update(ctx.session, ctx.project, ProjectUpdate(**args.model_dump(exclude_unset=True)))
-    return "Project updated."
+    fields = args.model_dump(exclude_unset=True)
+    name, folder = fields.pop("name", None), fields.pop("folder", None)
+    renamed = await renames.rename_project(ctx.session, ctx.runs.runners, ctx.project, name, folder, own_run=ctx.run.run_id) if name or folder else None
+    if fields:
+        await project_service.update(ctx.session, ctx.project, ProjectUpdate(**fields))
+    return "Project updated." + (renames.summary(renamed) if renamed else "")
 
 
 class ParallelArgs(BaseModel):

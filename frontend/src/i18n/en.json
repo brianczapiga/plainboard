@@ -275,10 +275,12 @@
     "repoSave": "Save repository",
     "repoUrl": "Git address",
     "repoUrlHint": "The address you would clone it from, HTTPS or SSH.",
+    "repoUrlChangeHint": "The address you would clone it from, HTTPS or SSH. A new one only changes origin in the existing clones: their work stays.",
     "repoBranch": "Base branch",
     "repoBranchHint": "Where finished work ends up. Empty: the repository's default branch.",
     "repoName": "Folder name",
     "repoNameHint": "The folder agents find it in. Empty: taken from the address.",
+    "repoNameChangeHint": "The folder agents find it in. A new name renames it in place in every workspace on the runner (nothing is cloned again); only while nothing of the project runs.",
     "repoDescription": "What is in it",
     "repoDescriptionHint": "One line. Helps the manager give the right work to the right agent.",
     "repoLanding": "Finished work",
@@ -1392,6 +1394,26 @@
     "general": {
       "description": "Time zone, messages to members and updates.",
       "timezoneHint": "For schedules and for the times agents see."
+    }
+  },
+  "projectRename": {
+    "hint": "Its folder on the runner, which holds the agents' workspaces: {{folder}}",
+    "alsoFolder": "Also rename the folder (short name)",
+    "folder": "New folder",
+    "folderHint": "Lower-case letters, digits and '-'. The folder is renamed in place on the runner: work, branches and snapshots stay, nothing is cloned again. Only while no agent, job or check run of the project runs.",
+    "folderHintShared": "The project works in a folder of your own, which stays as it is; this renames only PlainBoard's folder for questions and dashboards.",
+    "rename": "Rename",
+    "renaming": "Renaming…",
+    "done": "Renamed. The manager was told what changed.",
+    "moved_one": "{{count}} folder was renamed in place on the runner.",
+    "moved_other": "{{count}} folders were renamed in place on the runner.",
+    "mentions": "These still name the old path or address; the manager was asked to check them:",
+    "noMentions": "Nothing else names the old path or address.",
+    "what": {
+      "name": "Name",
+      "folder": "Folder",
+      "repository": "Repository folder",
+      "url": "Repository URL"
     }
   },
   "projectSettings": {

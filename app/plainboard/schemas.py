@@ -161,6 +161,26 @@ class RepositoryCreate(BaseModel):
     ssh_private_key: str | None = None  # write-only; empty with auth "ssh": a key pair is created
 
 
+class RenameChange(BaseModel):
+    what: Literal["name", "folder", "repository", "url"]
+    old: str
+    new: str
+
+
+class RenameOut(BaseModel):
+    """What a rename changed (services/renames.py): the folders moved on the runner, and where the old path
+    or address is still named."""
+
+    changes: list[RenameChange] = []
+    moved: int = 0
+    mentions: list[str] = []
+
+
+class ProjectRename(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    folder: str | None = Field(default=None, max_length=60)  # its short name and folder below the workspaces root
+
+
 class RepositoryUpdate(BaseModel):
     url: str | None = Field(default=None, min_length=1, max_length=500)
     name: str | None = Field(default=None, max_length=100)
@@ -514,6 +534,7 @@ class RepositoryOut(ORM):
     has_token: bool = False
     ssh_public_key: str = ""  # to add at the git host, e.g. as a deploy key
     red_base: str | None = None  # the base branch, while its checks fail
+    renamed: RenameOut | None = None  # the answer to a change that renamed it (services/renames.py)
     created_at: UTCDateTime
 
 
