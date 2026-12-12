@@ -1354,3 +1354,27 @@ def test_the_error_log_keeps_only_the_last_errors(tmp_path, monkeypatch):
         errors.record(f"Run {i}", ValueError("x" * 50))
     text = (tmp_path / "runner-errors.log").read_text()
     assert len(text) < 3500 and text.startswith("=== ") and "Run 39: ValueError" in text
+
+
+def test_renamed_folders_move_in_place_all_or_none(tmp_path, monkeypatch):
+    from plainboard_protocol import FolderMove
+
+    from plainboard_runner import workspace
+
+    monkeypatch.setattr(workspace, "WORKSPACES_ROOT", tmp_path)
+    (tmp_path / "old" / "dev" / "app" / ".git").mkdir(parents=True)
+    (tmp_path / "old" / "dev" / "app" / "work.txt").write_text("not committed")
+    (tmp_path / "taken").mkdir()
+
+    def move(*pairs):
+        return workspace.move_folders([FolderMove(source=str(tmp_path / a), target=str(tmp_path / b)) for a, b in pairs])
+
+    with pytest.raises(workspace.WorkspaceError, match="exists already"):
+        move(("old/dev/app", "old/dev/api"), ("old", "taken"))
+    assert (tmp_path / "old" / "dev" / "app" / "work.txt").exists() and not (tmp_path / "old" / "dev" / "api").exists()
+    for outside in (("old", "../elsewhere"), ("old", "")):
+        with pytest.raises(workspace.WorkspaceError):
+            workspace.move_folders([FolderMove(source=str(tmp_path / outside[0]), target=str(tmp_path / outside[1]) if outside[1] else str(tmp_path))])
+    assert move(("old/dev/app", "old/dev/api"), ("old/qa/app", "old/qa/api")) == 1  # a folder that is not there is left out
+    assert move(("old", "new")) == 1
+    assert (tmp_path / "new" / "dev" / "api" / "work.txt").read_text() == "not committed" and not (tmp_path / "old").exists()

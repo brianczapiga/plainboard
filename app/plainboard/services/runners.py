@@ -192,9 +192,10 @@ async def created(session: AsyncSession, hub, runner: Runner, token: str, url: s
     return RunnerCreated(runner=out, token=token, command=command(url, token), compose=compose(url, token))
 
 
-async def busy(session: AsyncSession, project_id: int) -> str:
-    """Why the project can't move to another runner now; empty: it can."""
-    turns = await session.scalar(select(func.count(Run.id)).where(Run.project_id == project_id, Run.status == RunStatus.RUNNING))
+async def busy(session: AsyncSession, project_id: int, own_run: int | None = None) -> str:
+    """Why the project can't move to another runner (or rename its folders) now; empty: it can.
+    ``own_run``: the turn that asks, which is not in the way."""
+    turns = await session.scalar(select(func.count(Run.id)).where(Run.project_id == project_id, Run.status == RunStatus.RUNNING, Run.id != (own_run or 0)))
     jobs = await session.scalar(select(func.count(Job.id)).where(Job.project_id == project_id, Job.status == JobStatus.RUNNING))
     trains = await session.scalar(select(func.count(Train.id)).where(Train.project_id == project_id, Train.status == TrainStatus.CHECKING))
     parts = [f"{n} {what}" for n, what in ((turns, "running turn(s)"), (jobs, "running job(s)"), (trains, "check run(s) of its branches")) if n]

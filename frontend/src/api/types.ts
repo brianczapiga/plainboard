@@ -127,6 +127,15 @@ export interface PublicApiKey extends ApiKey {
 /** How git reaches a repository: the general GitHub token (or none), its own token, or its own SSH key. */
 export type RepoAuth = "default" | "token" | "ssh";
 
+/** What renaming a project or repository changed (POST /projects/{id}/rename, PATCH /repositories/{id}). */
+export interface RenameResult {
+  changes: { what: "name" | "folder" | "repository" | "url"; old: string; new: string }[];
+  /** Folders renamed in place on the runner. */
+  moved: number;
+  /** Where the old path or address is still named (notes, actions, ...). */
+  mentions: string[];
+}
+
 export interface Repository {
   id: number;
   project_id: number;
@@ -150,6 +159,8 @@ export interface Repository {
   ssh_public_key: string;
   /** The base branch, while its checks fail. */
   red_base?: string | null;
+  /** The answer to a change that renamed it: what changed, folders moved, where the old name is still used. */
+  renamed?: RenameResult | null;
   created_at: string;
 }
 

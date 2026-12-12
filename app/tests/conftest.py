@@ -490,6 +490,12 @@ class FakeRunner:
             await asyncio.sleep(0.01)
         return CheckResult(ok=not getattr(self, "remove_fails", False), detail="2 folders removed" if not getattr(self, "remove_fails", False) else "Permission denied")
 
+    async def move_files(self, spec):
+        self.moves = getattr(self, "moves", []) + [spec]
+        if getattr(self, "move_fails", None):
+            return CheckResult(ok=False, detail=self.move_fails)
+        return CheckResult(ok=True, detail=f"{len(spec.moves)} folders moved")
+
     async def check_github(self, credentials, repos=None):
         return CheckResult(ok=bool(credentials.github_token), detail="fake")
 
