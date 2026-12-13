@@ -35,6 +35,7 @@ import { useProjectEvents } from "../../api/events";
 import {
   useAccounts,
   useAgents,
+  useDashboards,
   useMe,
   useMeta,
   useProjects,
@@ -475,12 +476,15 @@ function ProjectWorkspace({
     count: id === "signals" ? signalCount : undefined,
   });
   const reachable = views.map((v) => v.id);
+  // Dashboards join the main navigation once the project has one; until then they wait in the "…" menu.
+  const dashboards = useDashboards(project.id);
+  const main = MAIN.filter((id) => id !== "dashboards" || (dashboards.data?.length ?? 0) > 0);
   // The inbox has its icon at the foot of the desktop sidebar, next to the settings; on phones it stays in the "…".
-  const rare = [...(isDesktop ? [] : MAIN.filter((id) => !PHONE_MAIN.includes(id))), ...RARE].filter(
+  const rare = [...MAIN.filter((id) => !(isDesktop ? main : PHONE_MAIN).includes(id)), ...RARE].filter(
     (id) => reachable.includes(id) && !(isDesktop && id === "signals"),
   );
   // The browser joins the main navigation while a preview runs, the open rare view while it is open.
-  const mainIds = [...MAIN, ...rare.filter((id) => (id === "browser" && marked(id)) || id === view)];
+  const mainIds = [...main, ...rare.filter((id) => (id === "browser" && marked(id)) || id === view)];
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
