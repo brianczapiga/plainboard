@@ -38,6 +38,7 @@ import {
   useMe,
   useMeta,
   useProjects,
+  useSignalCounts,
 } from "../../api/queries";
 import type { Agent, Project } from "../../api/types";
 import { Button, EmptyState, IconButton, Spinner } from "../../components/ui";
@@ -402,6 +403,9 @@ function ProjectWorkspace({
     [agents.data],
   );
   const previews = useActivePreviews(project.id, agents.data ?? NO_AGENTS);
+  // Signals waiting in the inbox: a small number at its menu entry, nothing while it is empty.
+  const signalCounts = useSignalCounts(project.id);
+  const signalCount = Object.values(signalCounts.data ?? {}).reduce((sum, n) => sum + (n ?? 0), 0);
   const api: ShellApi = useMemo(
     () => ({
       project,
@@ -468,6 +472,7 @@ function ProjectWorkspace({
     label: t(`nav.${id}`),
     icon: VIEWS.find((v) => v.id === id)!.icon,
     marked: marked(id),
+    count: id === "signals" ? signalCount : undefined,
   });
   const reachable = views.map((v) => v.id);
   // The inbox has its icon at the foot of the desktop sidebar, next to the settings; on phones it stays in the "…".
@@ -605,12 +610,17 @@ function ProjectWorkspace({
             >
               <LookButton />
               <IconButton
-                label={t("nav.signals")}
+                label={signalCount ? `${t("nav.signals")} (${signalCount})` : t("nav.signals")}
                 aria-current={view === "signals" ? "page" : undefined}
-                className={clsx(view === "signals" && "bg-sunk text-fg")}
+                className={clsx("relative", view === "signals" && "bg-sunk text-fg")}
                 onClick={() => setView("signals")}
               >
                 <Inbox className="size-4" />
+                {signalCount > 0 && (
+                  <span className="pointer-events-none absolute -top-0.5 -right-0.5 min-w-3.5 rounded-full bg-fg-2 px-1 text-center text-[10px] leading-3.5 font-semibold text-bg tabular-nums">
+                    {signalCount > 99 ? "99+" : signalCount}
+                  </span>
+                )}
               </IconButton>
               <IconButton label={t("nav.settings")} onClick={onSettings}>
                 <Settings className="size-4" />

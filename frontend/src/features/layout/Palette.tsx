@@ -35,6 +35,8 @@ export interface NavEntry {
   icon: (cls: string) => ReactNode;
   /** Something runs behind it (the browser while previews run): a dot on its icon in the rail, which has no list of it. */
   marked?: boolean;
+  /** Something waits in it (signals in the inbox): a small number next to it, nothing at 0. */
+  count?: number;
 }
 
 /** One line of the sidebar: icon and label, or the icon alone in the rail. */
@@ -54,6 +56,7 @@ export function NavButton({ entry, active, wide, onClick }: { entry: NavEntry; a
     >
       {entry.icon("size-4 shrink-0")}
       {wide && <span className="label-line">{entry.label}</span>}
+      {wide && !!entry.count && <span className="ml-auto text-fg-3 tabular-nums">{entry.count}</span>}
       {entry.marked && !wide && <span className="mk mk-run absolute top-1 right-1 scale-75 bg-current" />}
     </button>
   );
@@ -85,8 +88,8 @@ export function ProjectMenu({
   useEffect(() => {
     if (open) ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]')[active]?.focus();
   }, [open, active]);
-  const items: { key: string; label: string; icon: ReactNode; kbd?: string; run: () => void }[] = [
-    ...entries.map((e) => ({ key: e.id, label: e.label, icon: e.icon("size-4 shrink-0 text-fg-2"), run: () => onSelect(e.id) })),
+  const items: { key: string; label: string; icon: ReactNode; kbd?: string; count?: number; run: () => void }[] = [
+    ...entries.map((e) => ({ key: e.id, label: e.label, icon: e.icon("size-4 shrink-0 text-fg-2"), count: e.count, run: () => onSelect(e.id) })),
     ...(onSettings ? [{ key: "settings", label: t("nav.settings"), icon: <Settings className="size-4 shrink-0 text-fg-2" />, run: onSettings }] : []),
     ...(onLook ? [{ key: "theme", label: t("nav.theme"), icon: <Palette className="size-4 shrink-0 text-fg-2" />, run: onLook }] : []),
   ];
@@ -138,6 +141,7 @@ export function ProjectMenu({
               >
                 {it.icon}
                 <span className="flex-1">{it.label}</span>
+                {!!it.count && <span className="text-fg-3 tabular-nums">{it.count}</span>}
                 {it.kbd && <kbd className="kbd">{it.kbd}</kbd>}
               </button>
             </div>
