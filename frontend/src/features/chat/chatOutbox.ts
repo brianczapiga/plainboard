@@ -15,9 +15,13 @@ export interface OutgoingChat {
   attachment_ids: number[];
   /** Set when the server turned it down. */
   error?: string;
+  /** When the server took it: it is not sent again, and stays in the chat until the chat shows it. */
+  sent?: number;
 }
 
 const RETRY_MS = 3000;
+/** A sent one the chat never shows (its turn was dropped before it was written down) is let go after this. */
+const SENT_KEEP_MS = 30000;
 
 const unreachable = (err: unknown) => !(err instanceof ApiError) || err.status === 502 || err.status === 503 || err.status === 504;
 
@@ -39,7 +43,7 @@ class ChatOutbox {
   ) {
     const items = load(storageKey);
     this.stored = items !== null;
-    this.items = items ?? [];
+    this.items = (items ?? []).filter((i) => !i.sent || Date.now() - i.sent < SENT_KEEP_MS);
     window.addEventListener("storage", (e) => {
       if (e.key !== this.storageKey || !this.stored) return;
       this.items = load(this.storageKey) ?? this.items; // another tab added, sent or took back one
@@ -66,7 +70,7 @@ class ChatOutbox {
     this.update((items) => items.filter((i) => i.key !== key));
   }
 
-  /** The server has these (the chat shows them): done, also while the request for one is still open. */
+  /** The chat shows these: done, also while the request for one is still open. */
   settle(keys: Set<string>) {
     if (this.items.some((i) => keys.has(i.key))) this.update((items) => items.filter((i) => !keys.has(i.key)));
   }
@@ -94,7 +98,10 @@ class ChatOutbox {
         try {
           await api.post(`/agents/${this.agentId}/messages`, { text: item.text, attachment_ids: item.attachment_ids, client_key: item.key });
           this.waiting = false;
-          this.remove(item.key);
+          // Until the chat shows it, it stays where it is: no gap between the two.
+          const key = item.key;
+          this.update((items) => items.map((i) => (i.key === key ? { ...i, sent: Date.now() } : i)));
+          setTimeout(() => this.remove(key), SENT_KEEP_MS);
           this.onSent();
         } catch (err) {
           if (!unreachable(err)) {
@@ -123,7 +130,7 @@ class ChatOutbox {
       this.items = load(this.storageKey) ?? this.items; // what another tab sent meanwhile is not sent again
       this.notify();
     }
-    return this.items.find((i) => !i.error);
+    return this.items.find((i) => !i.error && !i.sent);
   }
 
   /** Changes the latest stored list, not this tab's copy of it: another tab may have changed it. */
