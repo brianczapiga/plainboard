@@ -505,6 +505,7 @@
     "membersOffSettings": "Open settings",
     "send": "Send",
     "waitingForServer": "The server can't be reached right now. Your message goes out as soon as it is back.",
+    "sending": "Sending…",
     "takeBack": "Take back into the field",
     "filesOnly_one": "{{count}} file",
     "filesOnly_other": "{{count}} files",

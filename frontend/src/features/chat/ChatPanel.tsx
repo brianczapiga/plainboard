@@ -76,16 +76,25 @@ export function ChatPanel({
   const running = activeRuns.find((r) => r.status === "running");
   const queued = activeRuns.filter((r) => r.status === "queued" && r.trigger === "chat");
   const messages = conversation.data?.messages ?? [];
-  // Sent messages the server has (by the sender's key): the outbox lets go of them, also before or
-  // without the answer to their request (#179).
+  // Sent messages the chat shows (by the sender's key): the outbox lets go of them, also before or
+  // without the answer to their request (#179). Only what is shown counts: until then the message
+  // stands below as on its way, so it never leaves the view for a moment (#233).
   const arrivedKeys = [
-    ...(runs.data ?? []).filter((r) => r.agent_id === agentId).flatMap((r) => r.parts ?? []),
+    ...queued.flatMap((r) => r.parts ?? []),
     ...messages.flatMap((m) => (m.role === "user" && Array.isArray(m.meta?.parts) ? (m.meta.parts as ChatPart[]) : [])),
   ]
     .map((p) => p.key)
     .filter((key): key is string => !!key)
     .join(" ");
   const arrived = useMemo(() => new Set(arrivedKeys ? arrivedKeys.split(" ") : []), [arrivedKeys]);
+  // What one sent stands in the chat at once, while it is still on its way: uploading its files, or in
+  // the outbox until the chat shows it as the server has it.
+  const { items: outbox } = useChatOutbox(me?.id ?? 0, agentId, () => qc.invalidateQueries({ queryKey: qk.runs(project.id) }));
+  const [uploading, setUploading] = useState<{ text: string; files: number } | null>(null);
+  const outgoing = [
+    ...outbox.filter((i) => !i.error && !arrived.has(i.key)).map((i) => ({ key: i.key, text: i.text, files: i.attachment_ids.length })),
+    ...(uploading ? [{ key: "uploading", ...uploading }] : []),
+  ];
   // A message the agent has not read yet stays at the very bottom, below whatever the agent still
   // writes, in the order it was sent. Once read it takes its place: at the time it was read, above
   // what the agent wrote after that. (By time, not by id: a busy agent can read a message and react
@@ -187,7 +196,7 @@ export function ChatPanel({
     anchor.current = row ? { row, fromEnd: inner.getBoundingClientRect().bottom - row.getBoundingClientRect().top } : null;
   };
 
-  useLayoutEffect(keepView, [messages, streaming, queued.length, agentId, activeRuns.length]);
+  useLayoutEffect(keepView, [messages, streaming, queued.length, agentId, activeRuns.length, outgoing.length]);
 
   // Heights also change on their own: pictures load, diagrams render, details open.
   useEffect(() => {
@@ -309,7 +318,7 @@ export function ChatPanel({
             <Spinner />
           </div>
         )}
-        {!conversation.isLoading && messages.length === 0 && !queued.length && (
+        {!conversation.isLoading && messages.length === 0 && !queued.length && !outgoing.length && (
           <ChatIntro isManager={agent.is_manager} onPick={canWrite && agent.enabled ? (text) => setSeed((last) => ({ text, n: (last?.n ?? 0) + 1 })) : undefined} />
         )}
         {timeline.map(({ message, run: r }) =>
@@ -322,6 +331,21 @@ export function ChatPanel({
           </div>
         )}
         {unread.map(waitingRow)}
+        {outgoing.map((o) => (
+          <div key={`out-${o.key}`} data-part="msg" data-role="queued" className={clsx(CHAT_ROW, "bg-sunk")}>
+            <Head name={me?.name || t("chat.you")} avatar={me?.name ? <Avatar name={me.name} person={people.get(me.name.toLowerCase())} /> : undefined}>
+              <Loader2 className="size-4 shrink-0 self-center text-fg-3 motion-safe:animate-spin" />
+              <span className="min-w-0 flex-1 truncate text-fg-3">{t("chat.sending")}</span>
+            </Head>
+            {o.text && <div className="break-words whitespace-pre-wrap text-fg-2">{o.text}</div>}
+            {o.files > 0 && (
+              <span className="mt-1 flex items-center gap-1 text-fg-3">
+                <Paperclip className="size-4" />
+                {t("chat.fileCount", { count: o.files })}
+              </span>
+            )}
+          </div>
+        ))}
         </div>
       </div>
       {(away || newCount > 0) && (
@@ -373,6 +397,7 @@ export function ChatPanel({
         files={files}
         onFilesChange={setFiles}
         arrived={arrived}
+        onUploading={setUploading}
       />
       )}
     </div>
@@ -541,6 +566,7 @@ function Composer({
   files,
   onFilesChange,
   arrived,
+  onUploading,
 }: {
   /** A text to start from, put into the field when it changes. */
   seed?: { text: string; n: number } | null;
@@ -554,8 +580,10 @@ function Composer({
   runningSince?: string;
   files: File[];
   onFilesChange: (files: File[]) => void;
-  /** Keys of sent messages the server has. */
+  /** Keys of sent messages the chat shows. */
   arrived: Set<string>;
+  /** A message whose files are being uploaded before it goes out; null when done. */
+  onUploading: (message: { text: string; files: number } | null) => void;
 }) {
   const { t } = useTranslation();
   const { project } = useShell();
@@ -611,6 +639,7 @@ function Composer({
       return;
     }
     setSending(true);
+    onUploading({ text: value, files: pending.length });
     try {
       const form = new FormData();
       for (const file of pending) form.append("files", file, file.name || "pasted.png");
@@ -623,6 +652,7 @@ function Composer({
       setError(errorMessage(err));
     } finally {
       setSending(false);
+      onUploading(null);
     }
   };
 
@@ -657,14 +687,14 @@ function Composer({
     <div className="shrink-0 border-t border-line px-3 pt-2.5 pb-3">
       <div className={className}>
       {error && <p className="mb-2 text-you-fg">{error}</p>}
-      {waiting && outgoing.some((i) => !i.error) && (
+      {waiting && outgoing.some((i) => !i.error && !i.sent) && (
         <div role="status" data-part="outbox" className="mb-2 flex flex-col gap-1">
           <p className="flex items-center gap-2 font-semibold">
             <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" />
             {t("chat.waitingForServer")}
           </p>
           {outgoing
-            .filter((i) => !i.error)
+            .filter((i) => !i.error && !i.sent)
             .map((i) => (
               <div key={i.key} className="flex items-center gap-2 text-fg-2">
                 <span className="min-w-0 flex-1 truncate">{i.text || t("chat.filesOnly", { count: i.attachment_ids.length })}</span>
