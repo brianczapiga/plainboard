@@ -604,6 +604,26 @@ interface Column {
   key: string;
   label?: string;
   type?: "text" | "number" | "status" | "date" | "link" | "code";
+  format?: "relative" | "datetime" | "date" | "time";
+}
+
+/** A cell's point in time: an ISO 8601 string or a Unix time (seconds or milliseconds); null if it is none. */
+function timeOf(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v)) return v < 1e11 ? v * 1000 : v;
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(v.trim())) return null;
+  const ms = Date.parse(v.trim());
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function formatTime(ms: number, format: Column["format"]): string {
+  const d = new Date(ms);
+  const otherYear = d.getFullYear() !== new Date().getFullYear();
+  const day: Intl.DateTimeFormatOptions = { day: "2-digit", month: "2-digit", ...(otherYear ? { year: "numeric" } : {}) };
+  const clock: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit" };
+  if (format === "date") return d.toLocaleDateString(undefined, day);
+  if (format === "time") return d.toLocaleTimeString(undefined, clock);
+  if (format === "datetime") return d.toLocaleString(undefined, { ...day, ...clock });
+  return timeAgo(d.toISOString());
 }
 
 function Cell({ value, column, o }: { value: unknown; column: Column; o: Opts }) {
@@ -619,8 +639,11 @@ function Cell({ value, column, o }: { value: unknown; column: Column; o: Opts })
         </span>
       );
     }
-    case "date":
-      return <span title={exactTime(text(value))}>{timeAgo(text(value))}</span>;
+    case "date": {
+      const ms = timeOf(value);
+      if (ms === null) return <>{text(value)}</>;
+      return <span title={new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}>{formatTime(ms, column.format)}</span>;
+    }
     case "link": {
       const link = value && typeof value === "object" ? (value as Row) : { url: value };
       const url = text(link.url);
@@ -653,10 +676,19 @@ function Table({ data, o }: { data: Row[]; o: Opts }) {
             .map((key) => ({ key, type: num(data[0][key]) !== null && typeof data[0][key] === "number" ? "number" : "text" })),
     [o.columns, data],
   );
+  // Columns without a type whose values are ISO timestamps sort by time, too.
+  const timed = (c: Column) => c.type === "date" || ((!c.type || c.type === "text") && data.some((r) => r[c.key] != null && r[c.key] !== "") && data.every((r) => r[c.key] == null || r[c.key] === "" || (typeof r[c.key] === "string" && timeOf(r[c.key]) !== null)));
+  const sortColumn = sort ? columns.find((c) => c.key === sort.key) : undefined;
+  const byTime = sortColumn ? timed(sortColumn) : false;
   const filtered = query ? data.filter((r) => columns.some((c) => text(r[c.key]).toLowerCase().includes(query.toLowerCase()))) : data;
   const sorted = sort
     ? [...filtered].sort((a, b) => {
         const [x, y] = [a[sort.key], b[sort.key]];
+        if (byTime) {
+          const [p, q] = [timeOf(x), timeOf(y)];
+          if (p === null || q === null) return p === q ? 0 : p === null ? 1 : -1;
+          return sort.desc ? q - p : p - q;
+        }
         const cmp = num(x) !== null && num(y) !== null ? num(x)! - num(y)! : text(x).localeCompare(text(y));
         return sort.desc ? -cmp : cmp;
       })
