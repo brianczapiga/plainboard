@@ -94,7 +94,7 @@ from ..services.util import truncate
 from ..tools import registry
 from . import actions as action_flow
 from . import inbox, prompts, tool_code
-from .context import ContextManager, workspace_path
+from .context import ContextManager, hard_limit, should_compress, workspace_path
 from .runner_client import RunnerClient, RunnerError, RunnerStreamBroken, RunnerUnavailable
 from .runner_updates import RunnerUpdates
 from .runners import Runners
@@ -210,6 +210,8 @@ class RunManager:
         self.updates = RunnerUpdates(self)  # external runners update themselves when free
         self.runners.on_connect = lambda _runner_id: self._wake.set()
         self.context = ContextManager(self.runners)
+        self._summary_tasks: set[asyncio.Task[None]] = set()  # summaries taken over while their agent is free
+        agent_service.waits_for = self.waits_for
         from .questions import Questions  # it builds on this module
 
         self.questions = Questions(self)  # people's questions beside the chat: no queue, read only
@@ -605,6 +607,8 @@ class RunManager:
                     *self._state_tasks.values(),
                     *self._resting,
                     *self._orphan_checks,
+                    *self.context.summarizing.values(),
+                    *self._summary_tasks,
                 )
                 if task is not None and not task.done()
             ]
@@ -1698,6 +1702,8 @@ class RunManager:
                 # An external runner that is away: its turns wait for it in the queue. One that runs idle to
                 # update itself still starts what a running turn waits for (an answer) and what wraps up.
                 and (self.runners.ready(r.project_id) if r.parent_run_id is not None or r.stop_requested_at else self.runners.accepts(r.project_id))
+                # Past the hard limit its next turn waits for the summary being made (_compress_later).
+                and r.agent_id not in self.context.holding
             ]
             if candidates:
                 held = await self._held_by_limits(s, [r for r in queued if r.id in {c[0] for c in candidates}])
@@ -1819,6 +1825,8 @@ class RunManager:
             self._told.pop(agent_id, None)  # what it did not get stays in its inbox for the next turn
             self._busy_agents.discard(agent_id)
             self._wake.set()
+            if agent_id in self.context.ready:
+                self._take_summary_soon(agent_id)
             try:
                 async with self._sm() as s:
                     rests = select(Project.id, Project.paused_at, Project.limit_paused_at).join(Agent, Agent.project_id == Project.id).where(Agent.id == agent_id)
@@ -2180,13 +2188,85 @@ class RunManager:
             except Exception:
                 log.exception("Post-run hook failed for run %s", run_id)
             if agent and conv and run.status == RunStatus.SUCCEEDED:
+                await self._compress_later(s, agent, conv)
+
+    # ------------------------------------------------------------------ context compression
+
+    async def _compress_later(self, s: AsyncSession, agent: Agent, conv: Conversation) -> None:
+        """A conversation that outgrew its agent's limit is summarized in the background: the agent stays
+        free, a turn that starts meanwhile goes on in the old session, and its next turn change takes the
+        summary over (ContextManager.take_summary). Only past the hard limit does its next turn wait for it."""
+        ctx = self.context
+        if agent.id in ctx.summarizing or agent.id in ctx.ready:
+            return
+        if not should_compress(conv.context_tokens, conv.session_base_tokens, agent.context_limit_tokens):
+            return
+        ctx.summarizing[agent.id] = asyncio.create_task(self._summarize(agent.id), name=f"summary-{agent.id}")
+        if conv.context_tokens >= hard_limit(agent.context_limit_tokens):
+            ctx.holding.add(agent.id)
+            await agent_service.publish(s, agent)
+
+    async def _summarize(self, agent_id: int) -> None:
+        ctx = self.context
+        try:
+            async with self._sm() as s:
+                agent = await s.get(Agent, agent_id)
+                conv = await s.scalar(select(Conversation).where(Conversation.agent_id == agent_id))
+                if agent is None or conv is None:
+                    return
                 try:
-                    await self.context.maybe_compress(s, agent, conv)
+                    if summary := await ctx.summarize(s, agent, conv):
+                        ctx.ready[agent_id] = summary
                 except Exception as exc:
-                    log.exception("Compression failed for agent %s", agent.id)
-                    await self._add_message(
-                        s, RunContext(run.id, run.project_id, run.agent_id, ""), conv.id, role="system", kind="error", content=f"Context compression failed: {exc}"
-                    )
+                    log.exception("Compression failed for agent %s", agent_id)
+                    msg = Message(conversation_id=conv.id, role="system", kind="error", content=f"Context compression failed: {exc}")
+                    s.add(msg)
+                    await s.commit()
+                    bus.publish(agent.project_id, "message.created", MessageOut.model_validate(msg))
+        finally:
+            ctx.summarizing.pop(agent_id, None)
+            held = agent_id in ctx.holding
+            ctx.holding.discard(agent_id)
+            self._wake.set()
+            if agent_id in ctx.ready:
+                self._take_summary_soon(agent_id)
+            elif held:
+                async with self._sm() as s:
+                    await agent_service.publish_by_id(s, agent_id)
+
+    def _take_summary_soon(self, agent_id: int) -> None:
+        """Take over a finished summary while the agent is free, so its chat shows it at once."""
+        if agent_id in self._busy_agents:
+            return  # its turn takes it over when it starts (build_turn)
+        self._busy_agents.add(agent_id)
+        task = asyncio.create_task(self._take_summary(agent_id), name=f"take-summary-{agent_id}")
+        self._summary_tasks.add(task)
+        task.add_done_callback(self._summary_tasks.discard)
+
+    async def _take_summary(self, agent_id: int) -> None:
+        try:
+            async with self._sm() as s:
+                agent = await s.get(Agent, agent_id)
+                conv = await s.scalar(select(Conversation).where(Conversation.agent_id == agent_id))
+                if agent and conv:
+                    await self.context.take_summary(s, agent, conv)
+        except Exception:
+            log.exception("Summary of agent %s not taken over", agent_id)
+        finally:
+            self._busy_agents.discard(agent_id)
+            self._wake.set()
+
+    def waits_for(self, agent: Agent) -> str | None:
+        """Why a queued turn of the agent has not started, if not for another turn of it (shown in its chat)."""
+        if agent.id in self.context.holding:
+            return "summary"
+        if self.paused:
+            return "paused"
+        if not self.runners.ready(agent.project_id):
+            return "runner"
+        if self.runners.updating_for(agent.project_id):
+            return "update"
+        return None
 
     async def _after_run(self, s: AsyncSession, run: Run) -> None:
         """Route results: answers to waiting askers, reports to requesters, comments to tickets."""

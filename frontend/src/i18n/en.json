@@ -496,6 +496,12 @@
     "working": "{{name}} is working…",
     "copying": "{{name}} is working… Copying attachments to the runner: {{done}} of {{total}}",
     "waiting": "{{name}} is waiting to start…",
+    "waits": {
+      "summary": "{{name}} is summarizing its conversation…",
+      "paused": "{{name}} waits: work is paused",
+      "runner": "{{name}} waits for its runner to connect…",
+      "update": "{{name}} waits while its runner updates itself…"
+    },
     "readWaiting": "{{name}} has read this and answers next",
     "jobsRunning_one": "{{count}} background job running",
     "jobsRunning_other": "{{count}} background jobs running",

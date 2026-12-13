@@ -125,6 +125,8 @@ export function ChatPanel({
   const follows = new Set(
     shown.filter((item, i) => i > 0 && said(item.message) && said(shown[i - 1].message) && item.at - shown[i - 1].at < GROUP_MS).map((item) => item.message!.id),
   );
+  // Why its turn has not started yet, when the app knows more than "waiting".
+  const waitingText = agent?.waits_for ? t(`chat.waits.${agent.waits_for}`, { name: agent.name }) : t("chat.waiting", { name: agent?.name ?? "" });
   // Works only until the agent's turn starts; if it just did, the refreshed list shows the message as sent.
   const deleteWaiting = (runId: number, part?: number) =>
     api
@@ -142,7 +144,7 @@ export function ChatPanel({
           avatar={p.author ? <Avatar name={p.author} person={people.get(p.author.toLowerCase())} /> : undefined}
         >
           <span className="mk mk-plan self-center" />
-          <span className="min-w-0 flex-1 truncate text-fg-3">{t(r.read_at ? "chat.readWaiting" : "chat.waiting", { name: agent?.name ?? "" })}</span>
+          <span className="min-w-0 flex-1 truncate text-fg-3">{r.read_at ? t("chat.readWaiting", { name: agent?.name ?? "" }) : waitingText}</span>
           {!r.read_at && (
             <IconButton label={t("chat.deleteWaiting")} onClick={() => deleteWaiting(r.id, p.id)} className="-my-1 self-center">
               <Trash2 className="size-4" />
@@ -387,7 +389,9 @@ export function ChatPanel({
           activeRuns.length > 0
             ? running && copying
               ? t("chat.copying", { name: agent.name, done: copying.done, total: copying.total })
-              : t(running ? "chat.working" : "chat.waiting", { name: agent.name })
+              : running
+                ? t("chat.working", { name: agent.name })
+                : waitingText
             : agent.running_jobs > 0
               ? t("chat.jobsRunning", { count: agent.running_jobs })
               : undefined

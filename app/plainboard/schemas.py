@@ -727,6 +727,8 @@ class AgentOut(ORM):
     account_id: int | None = None
     # live state
     status: Literal["idle", "queued", "running", "background"] = "idle"
+    # queued: what its turn waits for, if not for another turn of it (a summary, a pause, its runner away or updating)
+    waits_for: Literal["summary", "paused", "runner", "update"] | None = None
     running_jobs: int = 0
     job_commands: list[str] = Field(default_factory=list)  # what the running jobs are (shortened)
     open_todos: int = 0

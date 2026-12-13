@@ -500,6 +500,49 @@ def test_compression_resets_session_and_carries_memory(client, project):
     assert runner(client).specs[-1].resume_session_id is not None
 
 
+def test_a_chat_starts_while_the_summary_is_made_and_loses_nothing(client, project):
+    pid = project["id"]
+    dev = make_dev(client, pid, context_limit_tokens=5000, keep_recent_messages=1)
+    fake = runner(client)
+    chat(client, dev["id"], "SAY first answer")
+    wait_for(lambda: idle(client, pid))
+    fake.summary_hold = True
+    chat(client, dev["id"], "SAY grown\nCONTEXT 6000")  # past the limit, below the hard limit (7500)
+    wait_for(lambda: idle(client, pid) and fake.completions)
+    chat(client, dev["id"], "SAY in between")  # starts at once, in the old session
+    wait_for(lambda: idle(client, pid) and len(fake.specs) == 3)
+    assert fake.specs[-1].resume_session_id is not None
+    assert conversation(client, dev["id"])["compressions"] == 0
+    fake.summary_hold = False
+    wait_for(lambda: conversation(client, dev["id"])["compressions"] == 1)  # taken over while the agent is free
+    chat(client, dev["id"], "SAY after")
+    wait_for(lambda: idle(client, pid) and len(fake.specs) == 4)
+    spec = fake.specs[-1]
+    assert spec.resume_session_id is None and "SUMMARY #1" in spec.system_prompt
+    # What was said while the summary was made is not in it: the new session gets it verbatim, without another summary.
+    assert "grown" in spec.prompt and "SAY in between" in spec.prompt and "in between" in spec.prompt.split("SAY in between", 1)[1]
+    assert len(fake.completions) == 1
+
+
+def test_past_the_hard_limit_the_next_turn_waits_for_the_summary_and_says_so(client, project):
+    pid = project["id"]
+    dev = make_dev(client, pid, context_limit_tokens=5000, keep_recent_messages=1)
+    fake = runner(client)
+    chat(client, dev["id"], "SAY first answer")
+    wait_for(lambda: idle(client, pid))
+    fake.summary_hold = True
+    chat(client, dev["id"], "SAY grown\nCONTEXT 9000")  # past the hard limit
+    wait_for(lambda: idle(client, pid) and fake.completions)
+    chat(client, dev["id"], "SAY next")
+    wait_for(lambda: agents_by_slug(client, pid)["dev"]["waits_for"] == "summary")
+    assert agents_by_slug(client, pid)["dev"]["status"] == "queued" and len(fake.specs) == 2
+    fake.summary_hold = False
+    wait_for(lambda: idle(client, pid) and len(fake.specs) == 3)
+    spec = fake.specs[-1]
+    assert spec.resume_session_id is None and "SUMMARY #1" in spec.system_prompt
+    assert agents_by_slug(client, pid)["dev"]["waits_for"] is None
+
+
 def test_no_compression_below_base_context(client, project):
     """A limit below the fixed base context must not compress (and reset the session) every turn."""
     pid = project["id"]
