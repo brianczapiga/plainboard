@@ -125,6 +125,7 @@ class FakeRunner:
         self.listening: dict[str, list[int]] = {}  # job id -> further ports it listens on (no web server)
         self.reachable = True
         self.released = False
+        self.summary_hold = False  # summaries wait until it is False again
         # Landing: what the git host would say.
         self.branches: dict[str, str] = {}  # branch -> head commit on the remote
         self.conflicting: set[str] = set()  # branches that cannot be merged onto the base
@@ -235,6 +236,8 @@ class FakeRunner:
 
     async def complete(self, spec: CompletionSpec) -> CompletionResult:
         self.completions.append(spec)
+        while self.summary_hold:
+            await asyncio.sleep(0.01)
         return CompletionResult(text=f"SUMMARY #{len(self.completions)}", input_tokens=100, output_tokens=10, cost_usd=0.0001)
 
     async def cancel(self, run_id: int) -> None:

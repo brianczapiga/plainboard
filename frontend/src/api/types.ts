@@ -221,6 +221,7 @@ export interface Agent {
   repository_ids: number[];
   account_id: number | null;
   status: "idle" | "queued" | "running" | "background";
+  waits_for?: "summary" | "paused" | "runner" | "update" | null; // queued: why its turn has not started yet
   running_jobs: number;
   job_commands: string[];
   open_todos: number;
