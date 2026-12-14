@@ -1101,6 +1101,8 @@ class Assignment(Timestamps, Base):
     result: Mapped[str | None] = mapped_column(Text)
     run_id: Mapped[int | None] = mapped_column(Integer)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # Task.updated_at when the manager entrusted this member with the whole ticket.
+    finish_on_landing_at: Mapped[datetime | None] = mapped_column(DateTime)
     # Set when PlainBoard itself ordered this work: repairing that branch, which broke a train or conflicts.
     landing_id: Mapped[int | None] = mapped_column(Integer, index=True)
     # Or repairing the branches of that train, which did not pass together.

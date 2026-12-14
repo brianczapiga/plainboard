@@ -909,6 +909,7 @@ class RunManager:
         landing_id: int | None = None,
         train_id: int | None = None,
         source: str | None = None,
+        finish_on_landing: bool = False,
     ) -> Assignment:
         """``source``: who ordered it when no agent did (e.g. "PlainBoard"); else the user or PlainBoard's landing."""
         if task is not None and task.project_id != target.project_id:
@@ -923,6 +924,7 @@ class RunManager:
             created_by_agent_id=caller.id if caller else None,
             title=title,
             instructions=instructions,
+            finish_on_landing_at=task.updated_at if finish_on_landing and task and caller and caller.is_manager and get_config().automatic_landing_completion else None,
             effort=effort,
             landing_id=landing_id,
             train_id=train_id,
@@ -1882,12 +1884,16 @@ class RunManager:
             run.status, run.started_at = RunStatus.RUNNING, utcnow()
             await s.commit()
             await s.refresh(run)  # a chat message may have joined until now
+            assignment = await s.get(Assignment, run.assignment_id) if run.assignment_id else None
             if run.trigger == RunTrigger.ASSIGNMENT and run.task_id:
                 # Someone really works on the ticket now. Only this first move waits for the start: a ticket
                 # whose work is queued again (a limit pause) stays in progress.
                 task = await s.get(Task, run.task_id)
                 if task is not None and task.status in (TaskStatus.BACKLOG, TaskStatus.TODO):
+                    previous = task.updated_at
                     await board_service.update_task(s, task, TaskUpdate(status="in_progress"))
+                    if assignment and assignment.finish_on_landing_at == previous:
+                        assignment.finish_on_landing_at = task.updated_at
 
             updates = await inbox.consume(s, agent.id)
             self._job_news.discard(agent.id)
@@ -1922,7 +1928,6 @@ class RunManager:
                 # chat shows it where it was read, above those replies. Otherwise it is read now.
                 message.created_at = run.read_at
             s.add(message)
-            assignment = await s.get(Assignment, run.assignment_id) if run.assignment_id else None
             if assignment:
                 assignment.status = AssignmentStatus.RUNNING
             await s.commit()
@@ -2366,6 +2371,15 @@ class RunManager:
             RunStatus.SUCCEEDED: AssignmentStatus.DONE,
             RunStatus.CANCELLED: AssignmentStatus.CANCELLED,
         }.get(run.status, AssignmentStatus.FAILED)  # type: ignore[call-overload]
+        shown = None
+        if assignment.finish_on_landing_at:
+            shown = await agent_service.files_shown(s, assignment.id)
+            report, _, tail = text.rstrip().rpartition(prompts.LANDING_CONFIRMATION)
+            if ok and report.strip() and not tail and not shown and project.auto_wake_manager and get_config().automatic_landing_completion:
+                text = report.rstrip()
+                outcome_text = truncate(text, 2000)
+            else:
+                assignment.finish_on_landing_at = None
         assignment.result = text if ok else run.error
         assignment.finished_at = utcnow()
         await s.commit()
@@ -2401,13 +2415,30 @@ class RunManager:
             todos_note = f" [{agent.name} still has {still_open} open task(s) on its list: check that they are still right.]" if still_open else ""
             # A member shows a file in its own chat, and the user reads the manager's: without this the file is
             # somewhere the user does not look, and the manager cannot say where.
-            shown = await agent_service.files_shown(s, assignment.id)
+            if shown is None:
+                shown = await agent_service.files_shown(s, assignment.id)
             listed = ", ".join(f"{name} (attachment {attachment_id})" for attachment_id, name in shown[:8])
             files_note = f" [{agent.name} showed files in its own chat, which the user may not have open: {listed}. What is for the user, show in your chat: send_files attachment_ids.]" if shown else ""
+            automatic = await board_service.automatic_completion(s, assignment)
+            if automatic:
+                outcome_text += " [Ticket closed automatically.]" if automatic.status == TaskStatus.DONE else " [PlainBoard will close it on successful landing if unchanged.]"
             await inbox.push(
                 s, recipient, f'Assignment #{assignment.id} "{assignment.title}" ({agent.name}{ref}) {assignment.status} after {took}: {outcome_text}{todos_note}{files_note}'
             )
-            await self._maybe_wake(s, project, recipient)
+            if automatic:
+                await self.wake_for_open_work(s, project, recipient)
+            else:
+                await self._maybe_wake(s, project, recipient)
+
+    async def wake_for_open_work(self, s: AsyncSession, project: Project, manager_id: int) -> None:
+        """A routine update stays in the inbox, unless the manager can start other work now."""
+        limit = await project_service.parallel_limit(s, project)
+        capacity = await board_service.capacity(s, project.id, limit, except_run_id=0, waiting=self.waiting_for_job(), backlog=project.continue_with_backlog)
+        columns = (TaskStatus.IN_PROGRESS, TaskStatus.TODO) + ((TaskStatus.BACKLOG,) if project.continue_with_backlog else ())
+        if capacity.free and capacity.open_work and await board_service.untouched(s, project.id, columns):
+            await self.request_wake(s, manager_id)
+        else:
+            await flow_log.record(s, project.id, "manager.update_deferred", agent_id=manager_id, free=capacity.free)
 
     async def decision_answered(self, s: AsyncSession, decision: Decision, author: str | None = None) -> None:
         """Tell the agent that asked (or the manager, if it is gone) what the user decided."""
