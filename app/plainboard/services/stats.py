@@ -9,11 +9,12 @@ from statistics import median
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
-from ..models import Account, Agent, Assignment, Landing, TrainStatus, AssignmentStatus, Comment, Conversation, FlowEvent, InboxItem, Message, Project, Run, RunStatus, Task, TaskStatus, TaskTransition, Train, utcnow
+from ..models import Account, Agent, Assignment, Landing, TrainStatus, AssignmentStatus, Comment, Conversation, FlowEvent, InboxItem, Message, Project, Run, RunStatus, RunTrigger, Task, TaskStatus, TaskTransition, Train, utcnow
 from ..schemas import StatsAgent, StatsDay, StatsOut, StatsPeriod, StatsVersion, TokenProject, TokenUsageOut
 from . import version as version_service
-from . import timing
+from . import limits, permissions, timing
 
 
 async def overview(session: AsyncSession, project_id: int, days: int = 30, now: datetime | None = None) -> StatsOut:
@@ -129,59 +130,136 @@ def _seconds(start: datetime | None, end: datetime | None) -> int:
     return int((end - start).total_seconds()) if start and end else 0
 
 
+def _ratio(value: float, count: int) -> float | None:
+    return round(value / count, 6) if count else None
+
+
+def _metrics(item: dict) -> dict:
+    context = item["input_tokens"] + item["cache_creation_tokens"] + item["cache_read_tokens"]
+    return {
+        **item,
+        "cost_usd": round(item["cost_usd"], 6),
+        "context_tokens": context,
+        "estimated_context_per_turn": _ratio(item["context_with_turns"], item["turns"]),
+        "mean_last_context": _ratio(item["last_context_sum"], item["runs_with_last_context"]),
+        "mean_sampled_context": _ratio(item["context_sum"], item["samples"]),
+        "cache_read_fraction": _ratio(item["cache_read_tokens"], context),
+        "mean_fresh_start_context": _ratio(item["fresh_start_context"], item["fresh_starts_sampled"]),
+    }
+
+
+def _totals() -> dict:
+    return dict.fromkeys((
+        "runs", "failed", "turns", "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens",
+        "cost_usd", "busy_seconds", "wait_seconds", "job_wait_seconds", "runs_with_cost", "runs_without_tokens",
+        "runs_with_last_context", "last_context_sum", "runs_without_turns", "context_with_turns", "samples", "context_sum", "peak_context", "fresh_starts_sampled",
+        "fresh_start_context", "automatic_runs", "tool_calls", "tool_results", "preview_chars", "measured_results", "output_chars",
+    ), 0)
+
+
+def _add(item: dict, run: Run, outputs: Counter) -> None:
+    details = run.usage_details or {}
+    item["runs"] += 1
+    item["failed"] += run.status == RunStatus.FAILED
+    item["automatic_runs"] += run.started_at is not None and run.trigger in (RunTrigger.WAKE, RunTrigger.SCHEDULE, RunTrigger.CLEANUP)
+    item["turns"] += run.num_turns
+    for key in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "cost_usd", "job_wait_seconds"):
+        item[key] += getattr(run, key)
+    item["runs_with_cost"] += run.cost_usd > 0
+    context = run.input_tokens + run.cache_read_tokens + run.cache_creation_tokens
+    item["runs_without_tokens"] += not (context or run.output_tokens)
+    item["runs_without_turns"] += not run.num_turns
+    if run.context_tokens:
+        item["runs_with_last_context"] += 1
+        item["last_context_sum"] += run.context_tokens
+    if run.num_turns:
+        item["context_with_turns"] += context
+    item["samples"] += details.get("samples", 0)
+    item["context_sum"] += details.get("context_sum", 0)
+    item["peak_context"] = max(item["peak_context"], details.get("peak_context", 0))
+    if details.get("first_context") and not details["resumed"]:
+        item["fresh_starts_sampled"] += 1
+        item["fresh_start_context"] += details["first_context"]
+    item["busy_seconds"] += _seconds(run.started_at, run.finished_at)
+    item["wait_seconds"] += _seconds(run.created_at, run.started_at)
+    for key, value in outputs.items():
+        item[key] += value
+
+
 async def work_report(session: AsyncSession, project_id: int, days: int = 14) -> dict:
-    """Where time, turns and money went, to find overhead. Numbers and tool names only: no prompts,
-    messages, ticket texts or code."""
-    since = utcnow() - timedelta(days=days)
+    """Two adjacent rolling windows. Attribute a run and all its tools to the start of the same run."""
+    now = utcnow()
+    since = now - timedelta(days=days)
+    before = since - timedelta(days=days)
     agents = list(await session.scalars(select(Agent).where(Agent.project_id == project_id).order_by(Agent.id)))
     is_manager = {a.id: a.is_manager for a in agents}
-
-    def totals() -> dict:
-        return {"runs": 0, "failed": 0, "turns": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_creation_tokens": 0, "cost_usd": 0.0, "busy_seconds": 0, "wait_seconds": 0, "job_wait_seconds": 0}
-
-    def add(item: dict, run: Run) -> None:
-        item["runs"] += 1
-        item["failed"] += run.status == RunStatus.FAILED
-        item["turns"] += run.num_turns
-        for key in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens"):
-            item[key] += getattr(run, key)
-        item["cost_usd"] = round(item["cost_usd"] + run.cost_usd, 4)
-        item["busy_seconds"] += _seconds(run.started_at, run.finished_at)
-        item["wait_seconds"] += _seconds(run.created_at, run.started_at)
-        item["job_wait_seconds"] += run.job_wait_seconds  # part of busy_seconds spent waiting for a job in the turn
-
-    by_trigger: dict[tuple[int, str], dict] = defaultdict(totals)
-    by_ticket: dict[int, dict] = defaultdict(lambda: {"manager": totals(), "members": totals()})
-    # Per day and per account, so that a change of the system can be compared before and after.
-    by_day: dict[str, dict] = defaultdict(lambda: {**totals(), "by_trigger": Counter()})
-    by_account: dict[str | None, dict] = defaultdict(totals)
-    no_ticket = {"manager": totals(), "members": totals()}
-    for run in await session.scalars(select(Run).where(Run.project_id == project_id, Run.created_at >= since)):
-        add(by_trigger[(run.agent_id, run.trigger)], run)
-        add(by_account[run.account_key], run)
-        day = by_day[run.created_at.date().isoformat()]
-        add(day, run)
-        day["by_trigger"][run.trigger] += 1
-        side = "manager" if is_manager.get(run.agent_id) else "members"
-        add((by_ticket[run.task_id] if run.task_id else no_ticket)[side], run)
-
-    # Tool calls per agent; for shell calls also the program, to tell building from git and testing.
     tools: dict[int, Counter] = defaultdict(Counter)
     shell: dict[int, Counter] = defaultdict(Counter)
-    refused: dict[int, Counter] = defaultdict(Counter)  # calls that came back as an error: each one is a step for nothing
-    calls = await session.execute(
-        select(Conversation.agent_id, Message.content, Message.meta)
+    refused: dict[int, Counter] = defaultdict(Counter)
+    by_tool: dict[str, Counter] = defaultdict(Counter)
+    by_run: dict[int, Counter] = defaultdict(Counter)
+    calls = await session.stream(
+        select(Run.id, Run.created_at, Run.agent_id, Message.content, Message.meta)
+        .join(Message, Message.run_id == Run.id)
         .join(Conversation, Conversation.id == Message.conversation_id)
-        .where(Conversation.agent_id.in_(list(is_manager)), Message.kind == "tool", Message.created_at >= since)
+        .where(Run.project_id == project_id, Run.created_at >= before, Run.created_at < now, Conversation.agent_id == Run.agent_id, Message.kind == "tool")
+        .execution_options(yield_per=500)
     )
-    for agent_id, name, meta in calls:
-        tools[agent_id][name] += 1
-        if (meta or {}).get("is_error"):
-            refused[agent_id][name] += 1
-        if name == "Bash" and (found := SHELL_COMMAND.search(str((meta or {}).get("input", "")))):
-            shell[agent_id][found.group(2).rsplit("/", 1)[-1]] += 1
+    async for run_id, at, agent_id, name, meta in calls:
+        meta = meta or {}
+        counts = Counter(tool_calls=1)
+        if isinstance(meta.get("result"), str):
+            counts.update(tool_results=1, preview_chars=len(meta["result"]))
+        if isinstance(meta.get("output_chars"), int):
+            counts.update(measured_results=1, output_chars=meta["output_chars"])
+        by_run[run_id].update(counts)
+        if at >= since:
+            by_tool[name].update(counts)
+            tools[agent_id][name] += 1
+            if meta.get("is_error"):
+                refused[agent_id][name] += 1
+            if name == "Bash" and (found := SHELL_COMMAND.search(str(meta.get("input", "")))):
+                shell[agent_id][found.group(2).rsplit("/", 1)[-1]] += 1
 
-    numbers = {t.id: t for t in await session.scalars(select(Task).where(Task.id.in_(list(by_ticket))))} if by_ticket else {}
+    periods = [_totals(), _totals()]
+    by_agent = defaultdict(_totals)
+    by_model = defaultdict(_totals)
+    by_assignment = defaultdict(_totals)
+    assignment_refs = {}
+    by_trigger = defaultdict(_totals)
+    by_ticket = defaultdict(lambda: {"manager": _totals(), "members": _totals()})
+    by_day = {(since.date() + timedelta(days=n)).isoformat(): {**_totals(), "by_trigger": Counter(), "tickets_created": 0} for n in range(days + 1)}
+    by_account = defaultdict(_totals)
+    no_ticket = {"manager": _totals(), "members": _totals()}
+    runs = select(Run).options(load_only(
+        Run.agent_id, Run.trigger, Run.status, Run.task_id, Run.assignment_id, Run.account_key, Run.created_at, Run.started_at,
+        Run.finished_at, Run.num_turns, Run.input_tokens, Run.output_tokens, Run.cache_read_tokens, Run.cache_creation_tokens,
+        Run.cost_usd, Run.job_wait_seconds, Run.usage_details, Run.context_tokens,
+    )).where(Run.project_id == project_id, Run.created_at >= before, Run.created_at < now)
+    for run in await session.scalars(runs):
+        outputs = by_run.get(run.id, Counter())
+        _add(periods[run.created_at >= since], run, outputs)
+        if run.created_at < since:
+            continue
+        details = run.usage_details or {}
+        if run.assignment_id:
+            assignment_refs[run.assignment_id] = (run.agent_id, run.task_id)
+        day = by_day[run.created_at.date().isoformat()]
+        day["by_trigger"][run.trigger] += 1
+        side = "manager" if is_manager.get(run.agent_id) else "members"
+        for item in (
+            by_agent[run.agent_id], by_trigger[run.agent_id, run.trigger], by_account[run.account_key],
+            by_model[details.get("provider"), details.get("model")], by_assignment[run.assignment_id],
+            day, (by_ticket[run.task_id] if run.task_id else no_ticket)[side],
+        ):
+            _add(item, run, outputs)
+
+    numbers = {t.id: t for t in await session.execute(select(Task.id, Task.number, Task.status).where(Task.project_id == project_id, Task.id.in_(list(by_ticket))))}
+    assignment_rows = []
+    for key, item in by_assignment.items():
+        agent_id, task_id = assignment_refs.get(key, (None, None))
+        task = numbers.get(task_id)
+        assignment_rows.append({"assignment_id": key, "agent_id": agent_id, "ticket": task.number if task else None, **_metrics(item)})
     assignments: dict[int, list[Assignment]] = defaultdict(list)
     lengths = {"count": 0, "instruction_chars": 0, "result_chars": 0}
     statuses: Counter = Counter()
@@ -193,8 +271,58 @@ async def work_report(session: AsyncSession, project_id: int, days: int = 14) ->
         if a.task_id:
             assignments[a.task_id].append(a)
     moves: dict[int, list[str]] = defaultdict(list)
-    for t in await session.scalars(select(TaskTransition).where(TaskTransition.project_id == project_id, TaskTransition.at >= since).order_by(TaskTransition.at, TaskTransition.id)):
-        moves[t.task_number].append(t.status)
+    done_by_day = defaultdict(set)
+    last_status = [{}, {}]
+    transitions = select(TaskTransition).where(
+        TaskTransition.project_id == project_id, TaskTransition.at >= before, TaskTransition.at < now
+    ).order_by(TaskTransition.at, TaskTransition.id)
+    for t in await session.scalars(transitions):
+        last_status[t.at >= since][t.task_number] = t.status
+        if t.at >= since:
+            moves[t.task_number].append(t.status)
+            date = t.at.date().isoformat()
+            if t.from_status is None:
+                by_day[date]["tickets_created"] += 1
+            if t.status == TaskStatus.DONE:
+                done_by_day[date].add(t.task_number)
+
+    summaries = [defaultdict(Counter), defaultdict(Counter)]
+
+    def summary(at: datetime, agent_id: int | None, kind: str, data: dict) -> None:
+        counts = summaries[at >= since][agent_id, kind, data.get("model")]
+        counts["count"] += 1
+        if kind in ("conversation", "ticket"):
+            counts["with_usage"] += "input_tokens" in data
+            counts["with_cost"] += bool(data.get("cost_usd"))
+            counts["calls"] += data.get("calls", int(kind == "ticket"))
+            for key in ("input_tokens", "output_tokens", "cost_usd"):
+                counts[key] += data.get(key, 0)
+
+    markers = select(Conversation.agent_id, Message.created_at, Message.meta).join(
+        Conversation, Conversation.id == Message.conversation_id
+    ).where(Conversation.agent_id.in_(list(is_manager)), Message.kind == "summary", Message.created_at >= before, Message.created_at < now)
+    for agent_id, at, meta in await session.execute(markers):
+        kind = "fresh" if meta.get("fresh") else "provider" if meta.get("provider") else "conversation"
+        summary(at, agent_id, kind, meta)
+    states = select(FlowEvent.agent_id, FlowEvent.at, FlowEvent.data).where(
+        FlowEvent.project_id == project_id, FlowEvent.kind == "ticket.state_written", FlowEvent.at >= before, FlowEvent.at < now
+    )
+    for agent_id, at, data in await session.execute(states):
+        summary(at, agent_id, "ticket", data)
+
+    def period(index: int, start: datetime, end: datetime) -> dict:
+        item = _metrics(periods[index])
+        done = sum(status == TaskStatus.DONE for status in last_status[index].values())
+        cost = item["cost_usd"] + sum(row["cost_usd"] for row in summaries[index].values())
+        return {
+            "from": start.isoformat() + "Z", "until": end.isoformat() + "Z", **item,
+            "tickets_completed": done,
+            "reported_usd_including_summaries": round(cost, 6),
+            "reported_usd_per_completed_ticket": _ratio(cost, done) if cost else None,
+            "context_per_completed_ticket": _ratio(item["context_tokens"], done) if item["context_tokens"] else None,
+            "turns_per_completed_ticket": _ratio(item["turns"], done) if item["turns"] else None,
+            "summaries": [{"agent_id": agent, "kind": kind, "model": model, **counts} for (agent, kind, model), counts in summaries[index].items()],
+        }
 
     # Comments by who wrote them (reports are no comments: many of them on a ticket are noise).
     comments: dict[int, dict[str, int]] = defaultdict(dict)
@@ -222,17 +350,36 @@ async def work_report(session: AsyncSession, project_id: int, days: int = 14) ->
                 "assignments": len(work),
                 "assigned_agents": len({a.agent_id for a in work}),
                 "comments": comments.get(task_id, {}),
-                "manager": sides["manager"],
-                "members": sides["members"],
+                "manager": _metrics(sides["manager"]),
+                "members": _metrics(sides["members"]),
             }
         )
     tickets.sort(key=lambda t: t["manager"]["cost_usd"] + t["members"]["cost_usd"], reverse=True)
 
-    overview_days = (await overview(session, project_id, days)).days
-    accounts = {a.key: a for a in await session.scalars(select(Account))}
-    time = await timing.overview(session, project_id, days * 24)
+    project = await session.get(Project, project_id)
+    allowed = await permissions.account_ids(session, project) if project else set()
+    accounts = {a.key: a for a in await session.scalars(select(Account).where(Account.id.in_(allowed or set())))}
+    quotas = await limits.reported_usage(session, since.date().isoformat())
+    time = await timing.overview(session, project_id, days * 24, now)
     return {
-        "generated_at": utcnow().isoformat() + "Z",
+        "generated_at": now.isoformat() + "Z",
+        "project_id": project_id,
+        "measurement": {
+            "runs": "Grouped by creation time. Each breakdown is a separate view of the same runs. Null model means unknown or mixed.",
+            "turns": "Reported model steps or one per completion. Context estimates divide all input including reads and writes by steps for runs with steps.",
+            "samples": "Provider context events. Fresh starts are first samples without session resume. Cache writes include ordinary growth too.",
+            "automatic_runs": "Started wake, schedule and cleanup runs.",
+            "tools": "Preview characters may be clipped. Output characters count only measured runner text before preview clipping. Neither is additional token usage.",
+            "summaries": "Applied conversation and saved ticket summaries are separate from runs. Fresh resets and provider markers add no usage.",
+            "cost_usd": "Reported USD values, possibly partial. Zero can mean unreported. Neither invoices nor subscription consumption.",
+            "tickets_completed": "Unique tickets moved to done and still done at window end. Ratios use all project work in the window, not lifetime ticket costs.",
+            "quota": "Last reported account-wide fractions and available daily growth of weekly limits. Windows overlap. Missing days are unknown.",
+        },
+        "current": period(1, since, now),
+        "previous": period(0, before, since),
+        "models": [{"provider": provider, "model": model, **_metrics(item)} for (provider, model), item in by_model.items()],
+        "tool_outputs": by_tool,
+        "by_assignment": assignment_rows,
         "days": days,
         "agents": [
             {
@@ -246,7 +393,8 @@ async def work_report(session: AsyncSession, project_id: int, days: int = 14) ->
                 "effort": a.effort,
                 "toolset": a.toolset,
                 "instruction_chars": len(a.instructions),
-                "by_trigger": {trigger: item for (agent_id, trigger), item in by_trigger.items() if agent_id == a.id},
+                "usage": _metrics(by_agent[a.id]),
+                "by_trigger": {trigger: _metrics(item) for (agent_id, trigger), item in by_trigger.items() if agent_id == a.id},
                 "tool_calls": dict(tools[a.id].most_common()),
                 "tool_errors": dict(refused[a.id].most_common()),
                 "shell_programs": dict(shell[a.id].most_common(40)),
@@ -255,7 +403,7 @@ async def work_report(session: AsyncSession, project_id: int, days: int = 14) ->
         ],
         "tickets": tickets[:REPORT_TICKETS],
         "tickets_left_out": max(len(tickets) - REPORT_TICKETS, 0),
-        "without_ticket": no_ticket,
+        "without_ticket": {side: _metrics(item) for side, item in no_ticket.items()},
         "assignments": {"by_status": dict(statuses), **lengths},
         "updates": {"count": len(read_after), "median_seconds_until_read": int(median(read_after)) if read_after else 0},
         # What PlainBoard did by itself (services/flow_log.py), and every check run for landing, newest first.
@@ -264,7 +412,7 @@ async def work_report(session: AsyncSession, project_id: int, days: int = 14) ->
             {"id": t.id, "status": t.status, "mode": t.mode, "branches": t.size, "repaired_group": t.group_no is not None, "check_seconds": t.check_seconds, "started_at": t.created_at.isoformat() + "Z"}
             for t in trains
         ],
-        # Work against waiting: what the team's time went into. Commands by their first two words only.
+        # Work against waiting. Never include command arguments.
         "time": {
             "work_seconds": time.work,
             "waiting_seconds": time.waiting,
@@ -272,7 +420,7 @@ async def work_report(session: AsyncSession, project_id: int, days: int = 14) ->
             "assignments_finished": time.finished,
             "assignment_median_seconds": time.median_total,
             "assignment_median_work_seconds": time.median_work,
-            "slow_commands": [{"command": " ".join(c.command.split()[:2]), "runs": c.runs, "median_seconds": c.median, "total_seconds": c.total} for c in time.commands[:15]],
+            "slow_commands": [{"command": c.command.split()[0].rsplit("/", 1)[-1] if re.match(r"^[\w./-]+(?: |$)", c.command) else "other", "runs": c.runs, "median_seconds": c.median, "total_seconds": c.total} for c in time.commands[:15]],
             "repeated_slow_runs": len(time.loops),
             # Landing: finished branches are checked together, so check runs should be far fewer than branches.
             "landing_check_runs": time.check_rounds,
@@ -280,14 +428,15 @@ async def work_report(session: AsyncSession, project_id: int, days: int = 14) ->
             "landing_check_run_seconds": time.check_median,
             "branches_landed": time.branches_landed,
         },
-        "per_day": [
-            {"date": d.date, "tickets_created": d.tickets_created, "tickets_done": d.tickets_done, "runs": d.runs, "cost_usd": round(d.cost_usd, 2)}
-            | ({k: v for k, v in by_day[d.date].items() if k not in ("runs", "cost_usd", "by_trigger")} | {"by_trigger": dict(by_day[d.date]["by_trigger"])} if d.date in by_day else {})
-            for d in overview_days
-        ],
-        # Runs from before this was recorded have no account.
+        "per_day": [{"date": date, "tickets_done": len(done_by_day[date]), **_metrics(item)} for date, item in by_day.items()],
         "accounts": [
-            {"label": accounts[key].label if key in accounts else "unknown", "provider": accounts[key].provider if key in accounts else None, "sign_in": accounts[key].auth_mode if key in accounts else None, **item}
+            {
+                "label": accounts[key].label if key in accounts else "unknown",
+                "provider": accounts[key].provider if key in accounts else None,
+                "sign_in": accounts[key].auth_mode if key in accounts else None,
+                "quota": quotas.get(key) if key in accounts and accounts[key].enabled and accounts[key].auth_mode != "api_key" else None,
+                **_metrics(item),
+            }
             for key, item in by_account.items()
         ],
     }

@@ -152,6 +152,7 @@ class Outcome:
     error: str | None = None
     cancelled: bool = False
     last_text: str | None = None
+    usage_details: dict = field(default_factory=dict)
     tool_messages: dict[str, int] = field(default_factory=dict)
     resumed: bool = False
     limited: bool = False  # the provider reported a used-up plan limit of the account during the turn
@@ -1208,7 +1209,8 @@ class RunManager:
                 state = await ticket_state.store(s, task, result.text, until)
                 self._state_tried.pop(task_id, None)  # written: only a failure is held back
                 await flow_log.record(
-                    s, task.project_id, "ticket.state_written", task_id=task.id, reports=len(reports), until=state.until_assignment_id, chars=len(state.text), cost_usd=result.cost_usd, closed=bool(closed)
+                    s, task.project_id, "ticket.state_written", task_id=task.id, reports=len(reports), until=state.until_assignment_id, chars=len(state.text), closed=bool(closed),
+                    agent_id=manager.id, model=spec.model, cost_usd=result.cost_usd, input_tokens=result.input_tokens, output_tokens=result.output_tokens,
                 )  # fmt: skip
                 await board_service.publish_task_id(s, task.id)
         except Exception:
@@ -2041,6 +2043,7 @@ class RunManager:
 
     async def _stream(self, spec: RunSpec, ctx: RunContext) -> Outcome:
         outcome = Outcome(resumed=spec.resume_session_id is not None)
+        details = outcome.usage_details = {"provider": spec.provider, "model": spec.model, "resumed": outcome.resumed}
         fresh_session = spec.resume_session_id is None
         async with self._sm() as s:
             conv = await agent_service.conversation_for(s, ctx.agent_id)
@@ -2068,13 +2071,18 @@ class RunManager:
                     msg_id = outcome.tool_messages.get(event.tool_use_id)
                     if msg_id and (msg := await s.get(Message, msg_id)):
                         result, cut = tool_code.cap_text(ctx.redact(event.content), tool_code.RESULT_CAP) if msg.content == "Bash" else (ctx.redact(event.content), False)
-                        msg.meta = {**msg.meta, "result": result, "is_error": event.is_error, **({"result_truncated": True} if cut else {})}
+                        msg.meta = {**msg.meta, "output_chars": event.output_chars, "result": result, "is_error": event.is_error, **({"result_truncated": True} if cut else {})}
                         await s.commit()
                         bus.publish(ctx.project_id, "message.updated", MessageOut.model_validate(msg))
                     # A step ended: this is where the agent gets what was sent to it meanwhile (the runner's notices).
                     if told := self._unread.pop(ctx.run_id, None):
                         await self._mark_read(s, ctx.project_id, told)
                 elif event.type == "usage":
+                    if event.context_tokens > 0:
+                        details.setdefault("first_context", event.context_tokens)
+                        details["samples"] = details.get("samples", 0) + 1
+                        details["context_sum"] = details.get("context_sum", 0) + event.context_tokens
+                        details["peak_context"] = max(details.get("peak_context", 0), event.context_tokens)
                     if fresh_session:  # first call of a new session = fixed base context
                         conv.session_base_tokens = event.context_tokens
                         fresh_session = False
@@ -2149,6 +2157,7 @@ class RunManager:
                 run.status = RunStatus.SUCCEEDED
             run.result_text = (res.text if res and res.text else None) or outcome.last_text
             run.finished_at = utcnow()
+            run.usage_details = outcome.usage_details or None
             run.job_wait_seconds = int(self._job_waits.pop(run_id, 0))
             if res:
                 run.input_tokens, run.output_tokens = res.input_tokens, res.output_tokens

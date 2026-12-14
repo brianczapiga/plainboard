@@ -760,10 +760,12 @@ class EventMapper:
                 return events
             for block in message.content:
                 if isinstance(block, ToolResultBlock):
+                    text = _tool_result_text(block.content)
                     events.append(
                         ToolResultEvent(
                             tool_use_id=block.tool_use_id,
-                            content=_tool_result_text(block.content)[:TOOL_RESULT_PREVIEW_CHARS],
+                            content=text[:TOOL_RESULT_PREVIEW_CHARS],
+                            output_chars=len(text),
                             is_error=bool(block.is_error),
                         )
                     )

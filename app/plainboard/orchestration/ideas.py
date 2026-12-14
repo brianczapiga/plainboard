@@ -347,10 +347,10 @@ class Ideas:
             except ValueError:
                 error = "The answer held no JSON"
                 log.warning("Ideas of project %s: no JSON in %r", project.id, truncate(result.text, 300))
-        await self._record(s, project.id, manager, account_key, result, error)
+        await self._record(s, project.id, manager, account_key, result, error, provider, model)
         return data, error
 
-    async def _record(self, s: AsyncSession, project_id: int, manager: Agent, account_key: str | None, result: CompletionResult | None, error: str) -> None:
+    async def _record(self, s: AsyncSession, project_id: int, manager: Agent, account_key: str | None, result: CompletionResult | None, error: str, provider: str, model: str) -> None:
         """What it cost, for the statistics: a run of the manager's that holds no text."""
         now = utcnow()
         s.add(
@@ -364,6 +364,7 @@ class Ideas:
                 input_tokens=result.input_tokens if result else 0,
                 output_tokens=result.output_tokens if result else 0,
                 cost_usd=result.cost_usd if result else 0.0,
+                usage_details={"provider": provider, "model": model},
                 num_turns=1 if result else 0,
                 account_key=account_key,
                 created_at=now,
