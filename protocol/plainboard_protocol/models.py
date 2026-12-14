@@ -274,6 +274,7 @@ class JobState(BaseModel):
     exit_code: int | None = None
     log_path: str = ""
     tail: str = ""  # end of the output, once the job has finished
+    preview: str = ""  # optional excerpt for agents, not for consumers of the literal tail
 
 
 class VolumeUsage(BaseModel):

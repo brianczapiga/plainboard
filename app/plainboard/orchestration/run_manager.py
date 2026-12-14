@@ -90,6 +90,7 @@ from ..services import limits as limits_service
 from ..services import settings as settings_service
 from ..services import signals as signal_service
 from ..services.errors import NotFound, ServiceError, WaitEnded
+from ..services.tool_outputs import ToolOutputs
 from ..services.util import truncate
 from ..tools import registry
 from . import actions as action_flow
@@ -136,6 +137,7 @@ class RunContext:
     assignment_id: int | None = None  # the piece of work this turn belongs to
     task_id: int | None = None
     tools: frozenset[str] | None = None  # the only tools it may call (a question, orchestration/questions.py); None: its role's
+    outputs: ToolOutputs = field(default_factory=ToolOutputs)
     doc_chat: Any = None  # a visitor's question to a doc site's assistant (orchestration/docs_assistant.Chat): its tools only
 
 
@@ -2553,7 +2555,7 @@ class RunManager:
             await job_service.finish(s, job, JobStatus.SUCCEEDED if state.exit_code == 0 else JobStatus.FAILED, state.exit_code)
             redact = secret_service.redactor(secret_service.env(await permissions.secrets(s, project)) if project else {})
             took = timing_service.duration((job.finished_at - job.created_at).total_seconds())  # the agent has no clock: say it
-            text = f"{job_service.label(job)} finished with exit code {state.exit_code} after {took}. Log: {job.log_path}\nLast output:\n{redact(state.tail)}"
+            text = f"{job_service.label(job)} finished with exit code {state.exit_code} after {took}. Log: {job.log_path}\nOutput:\n{redact(state.preview or state.tail)}"
         timing_service.forget_cache()
         waiter = self._job_waiters.pop(job.id, None)
         waiter_run = self._job_waiter_runs.pop(job.id, None)
@@ -2586,7 +2588,10 @@ class RunManager:
             if agent is None or project is None:
                 return ToolCallResult(text="Agent no longer exists", is_error=True)
             tool_ctx = registry.ToolContext(session=s, project=project, agent=agent, run=ctx, runs=self)
-            return await registry.execute(name, tool_ctx, args)
+            result = await registry.execute(name, tool_ctx, args)
+            if ctx.tools is None and not result.is_error and not result.images:
+                result.text = ctx.outputs.compact(name, result.text, ctx.redact)
+            return result
 
 
 def _session_lost(error: str | None) -> bool:

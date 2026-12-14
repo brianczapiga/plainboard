@@ -305,7 +305,7 @@ class LandingWatcher:
             return False
         self._finished(train, now)
         if state.exit_code != 0:
-            evidence = f"Check command: {r.repo.check_command.strip()}\nIt ended with exit code {state.exit_code}. Last output:\n{r.redact(state.tail)}\nFull log: {state.log_path}"  # type: ignore[operator]
+            evidence = f"Check command: {r.repo.check_command.strip()}\nIt ended with exit code {state.exit_code}. Output:\n{r.redact(state.preview or state.tail)}\nFull log: {state.log_path}"  # type: ignore[operator]
             await self._failed(s, r, train, members, f"the check command ended with exit code {state.exit_code}", evidence, ["check command"])
             return True
         if await self._held_back(s, r, train, members):
@@ -882,7 +882,7 @@ class LandingWatcher:
             result = "none" if state is None else "passed" if state.exit_code == 0 else "failed"
             if state is not None and result == "failed":
                 failed = ["check command"]
-                evidence = f"Check command: {r.repo.check_command.strip()}\nIt ended with exit code {state.exit_code}. Last output:\n{r.redact(state.tail)}\nFull log: {state.log_path}"  # type: ignore[operator]
+                evidence = f"Check command: {r.repo.check_command.strip()}\nIt ended with exit code {state.exit_code}. Output:\n{r.redact(state.preview or state.tail)}\nFull log: {state.log_path}"  # type: ignore[operator]
         else:
             try:
                 checks = await self._runs.runners.of(r.repo.project_id).commit_checks(r.credentials, r.slug, train.head_sha) if r.slug else []
@@ -1086,7 +1086,7 @@ class LandingWatcher:
             if state is None:
                 failed = "The check run was lost (the runner restarted). Nothing was pushed; promote again."
             elif state.exit_code != 0:
-                failed = f"The check command ended with exit code {state.exit_code}. Nothing was pushed. Last output:\n{r.redact(state.tail)}\nFull log: {state.log_path}"  # type: ignore[operator]
+                failed = f"The check command ended with exit code {state.exit_code}. Nothing was pushed. Output:\n{r.redact(state.preview or state.tail)}\nFull log: {state.log_path}"  # type: ignore[operator]
         elif promotion.mode == promotion_service.GITHUB and r.slug:
             checks = await self._runs.runners.of(r.repo.project_id).commit_checks(r.credentials, r.slug, promotion.sha)
             result = base_result(checks, (now - promotion.created_at).total_seconds())
