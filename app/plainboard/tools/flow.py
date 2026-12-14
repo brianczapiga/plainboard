@@ -152,7 +152,7 @@ async def _quick_check(ctx: ToolContext, repo: Repository, branch: str, head: st
 
 @tool(
     "merge_when_green",
-    "Hand your pushed, finished branch to PlainBoard: it runs the repository's quick check at once, then lands the branch together with the other finished branches, with one check run for all of them. Then finish: open no pull request, start no checks, wait for none.",
+    "Submit finished pushed branch for quick check and automatic landing. No PR or waiting.",
     MergeWhenGreenArgs,
 )
 async def merge_when_green(ctx: ToolContext, args: MergeWhenGreenArgs) -> str:

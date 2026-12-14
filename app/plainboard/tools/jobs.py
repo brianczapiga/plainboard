@@ -55,7 +55,7 @@ async def _news(ctx: ToolContext) -> str:
 
 @tool(
     "start_job",
-    "Run a slow shell command (build, install, test suite) outside your turn. With wait_minutes you get its result in this turn if it ends in time; otherwise it arrives as an update when it ends, and your assignment stays open until then.",
+    "Run in background. Result now or by update. Servers run until stopped.",
     StartJobArgs,
 )
 async def start_job(ctx: ToolContext, args: StartJobArgs) -> str:

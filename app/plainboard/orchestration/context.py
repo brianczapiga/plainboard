@@ -219,7 +219,7 @@ class ContextManager:
     def provider_compacted(conv: Conversation, tokens_before: int) -> Message:
         """Record a compaction done by the provider itself. The session continues, but briefing
         updates from it may be lost: the next turn re-sends what differs from the frozen prompt."""
-        conv.prompt_sections = conv.session_sections
+        conv.prompt_sections = {k: v for k, v in (conv.session_sections or {}).items() if k != "_tools"}
         conv.todos_shown = None
         conv.compressions += 1
         return Message(conversation_id=conv.id, role="system", kind="summary", content="", meta={"tokens_before": tokens_before, "provider": True})
