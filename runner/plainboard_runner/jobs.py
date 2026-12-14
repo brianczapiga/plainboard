@@ -9,12 +9,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import signal
 import time
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 
 from plainboard_protocol import JobSpec, JobState, WorkspaceSpec
+from plainboard_protocol.leaks import scrub
 
 from .config import JOBS_ROOT
 from .workspace import resolve_workspace, tool_env
@@ -31,6 +34,7 @@ class Job:
     proc: asyncio.subprocess.Process
     log_path: Path
     finished_at: float | None = None
+    preview: str = ""
 
 
 _jobs: dict[str, Job] = {}
@@ -62,9 +66,14 @@ def prune() -> int:
     return freed
 
 
-async def _watch(job: Job) -> None:
+async def _watch(job: Job, secrets: dict[str, str]) -> None:
     await job.proc.wait()
-    job.finished_at = time.time()
+    try:
+        job.preview = await asyncio.to_thread(_preview, job.log_path, job.proc.returncode, secrets)
+    except Exception:
+        log.warning("Could not summarize job output", exc_info=True)
+    finally:
+        job.finished_at = time.time()
 
 
 async def start(spec: JobSpec, cwd: Path | None = None) -> JobState:
@@ -90,9 +99,68 @@ async def start(spec: JobSpec, cwd: Path | None = None) -> JobState:
         )
     job = Job(proc=proc, log_path=log_path)
     _jobs[spec.id] = job
-    _spawn_task(_watch(job))
+    _spawn_task(_watch(job, {**spec.credentials.secrets, "GH_TOKEN": spec.credentials.github_token or ""}))
     log.info("Job %s started (pid %s)", spec.id, proc.pid)
     return _state(job)
+
+
+SCAN_BYTES = 256 * 1024
+ERROR = re.compile(r"(?i)\b(?:\w*errors?|fail(?:ed|ures?)?|fatal|\w*exception|panicked|panic|traceback|denied|killed|timeout|not found|no such file)\b|^E +")
+WARNING = re.compile(r"(?i)\b(?:\w*warnings?|warn|deprecated)\b")
+
+
+def _preview(path: Path, code: int | None, secrets: dict[str, str]) -> str:
+    """Bound the scan even for a server log. Leave the literal tail and full log alone."""
+    with path.open("rb") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        if size <= SCAN_BYTES:
+            data = fh.read(SCAN_BYTES)
+        else:
+            # Keep complete lines from both ends, including early build errors.
+            head = fh.read(SCAN_BYTES // 2).rpartition(b"\n")[0]
+            fh.seek(size - SCAN_BYTES // 2)
+            tail = fh.read(SCAN_BYTES // 2).partition(b"\n")[2]
+            data = head + b"\n...\n" + tail if tail else b""
+    text = data.decode(errors="replace")
+    if not text:
+        return ""
+    for value in sorted(secrets.values(), key=len, reverse=True):
+        if len(value) >= 6:
+            text = text.replace(value, "[hidden]")
+    text = scrub(text).strip()
+    lines = []
+    for line, copies in groupby(text.splitlines()):
+        count = sum(1 for _ in copies)
+        lines.append(line if count == 1 else f"{line} (×{count})")
+    text = "\n".join(lines)
+    if len(text) <= TAIL_CHARS:
+        return text
+
+    errors = [i for i, line in enumerate(lines) if ERROR.search(line)]
+    warnings = [i for i, line in enumerate(lines) if WARNING.search(line)]
+    if not errors and not warnings:
+        return "…\n" + text[-(TAIL_CHARS - 2 if code else 350):]
+    # Reserve room for both kinds of diagnostic and the final test/build summary.
+    chosen = set(errors[:2] + warnings[:1])
+    width = (TAIL_CHARS - 270) // len(chosen)
+    context = []
+    for i in sorted(chosen):
+        line = lines[i]
+        match = ERROR.search(line) or WARNING.search(line)
+        pos = max(0, match.start() - width // 3) if match else 0
+        message = ("…" if pos else "") + line[pos : pos + width - 8]
+        if len(line) > pos + width - 8:
+            message += "…"
+        room = (width - len(message) - 8) // 2
+        if room > 8:
+            if i and i - 1 not in chosen:
+                message = lines[i - 1][-room:] + "\n" + message
+            if i + 1 < len(lines) and i + 1 not in chosen:
+                message += "\n" + lines[i + 1][:room]
+        if message not in text[-220:]:
+            context.append(message)
+    summary = f"Log matches: {len(errors)} error, {len(warnings)} warning"
+    return "\n…\n".join([summary, *context, text[-220:]])
 
 
 def _tail(path: Path) -> str:
@@ -129,7 +197,7 @@ def forget(job_id: str) -> bool:
 
 def _state(job: Job) -> JobState:
     running = job.finished_at is None
-    return JobState(running=running, exit_code=job.proc.returncode, log_path=str(job.log_path), tail="" if running else _tail(job.log_path))
+    return JobState(running=running, exit_code=job.proc.returncode, log_path=str(job.log_path), tail="" if running else _tail(job.log_path), preview=job.preview)
 
 
 def status(ids: list[str]) -> dict[str, JobState]:
