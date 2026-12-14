@@ -49,6 +49,7 @@ class Config(BaseSettings):
     secure_cookies: str = ""  # true | false; empty: Secure when the request came over HTTPS (also X-Forwarded-Proto)
     hsts: bool = True  # Strict-Transport-Security, only on responses over HTTPS
     allowed_origins: str = ""  # further origins (comma separated) whose pages may use the signed-in API and sockets
+    adaptive_compression: bool = True
     scheduler_interval_seconds: float = 20.0
     job_watch_interval_seconds: float = 10.0
     limits_interval_seconds: float = 900.0  # how often the plan limits of all subscriptions are read
