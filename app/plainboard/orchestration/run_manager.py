@@ -2188,25 +2188,26 @@ class RunManager:
             except Exception:
                 log.exception("Post-run hook failed for run %s", run_id)
             if agent and conv and run.status == RunStatus.SUCCEEDED:
-                await self._compress_later(s, agent, conv)
+                await self._compress_later(s, agent, conv, run)
 
     # ------------------------------------------------------------------ context compression
 
-    async def _compress_later(self, s: AsyncSession, agent: Agent, conv: Conversation) -> None:
-        """A conversation that outgrew its agent's limit is summarized in the background: the agent stays
+    async def _compress_later(self, s: AsyncSession, agent: Agent, conv: Conversation, run: Run) -> None:
+        """Check the transcript and summarize in the background: the agent stays
         free, a turn that starts meanwhile goes on in the old session, and its next turn change takes the
         summary over (ContextManager.take_summary). Only past the hard limit does its next turn wait for it."""
         ctx = self.context
         if agent.id in ctx.summarizing or agent.id in ctx.ready:
             return
-        if not should_compress(conv.context_tokens, conv.session_base_tokens, agent.context_limit_tokens):
+        early = not should_compress(conv.context_tokens, conv.session_base_tokens, agent.context_limit_tokens)
+        if early and not ctx.consider_early(agent, conv, run):
             return
-        ctx.summarizing[agent.id] = asyncio.create_task(self._summarize(agent.id), name=f"summary-{agent.id}")
+        ctx.summarizing[agent.id] = asyncio.create_task(self._summarize(agent.id, run.id if early else None), name=f"summary-{agent.id}")
         if conv.context_tokens >= hard_limit(agent.context_limit_tokens):
             ctx.holding.add(agent.id)
             await agent_service.publish(s, agent)
 
-    async def _summarize(self, agent_id: int) -> None:
+    async def _summarize(self, agent_id: int, early_run_id: int | None) -> None:
         ctx = self.context
         try:
             async with self._sm() as s:
@@ -2215,7 +2216,7 @@ class RunManager:
                 if agent is None or conv is None:
                     return
                 try:
-                    if summary := await ctx.summarize(s, agent, conv):
+                    if summary := await ctx.summarize(s, agent, conv, early_run_id=early_run_id):
                         ctx.ready[agent_id] = summary
                 except Exception as exc:
                     log.exception("Compression failed for agent %s", agent_id)

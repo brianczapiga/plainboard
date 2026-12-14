@@ -3,8 +3,8 @@
 Every turn re-reads its whole context, so the context is kept as small as the work allows. A member's
 context belongs to a piece of work: an assignment for another ticket starts a new session without the
 earlier conversation (``new_topic``). Within a piece of work, and for the manager, turns resume the
-provider session (prompt caching, full tool history). When the measured context exceeds the agent's
-limit, older messages are summarized with the agent's summary model; the provider session is dropped
+provider session (prompt caching, full tool history). At the configured limit, or earlier when
+the savings justify rebuilding the cache, older messages are summarized with the agent's summary model; the provider session is dropped
 and the next turn starts fresh with system prompt + summary + the last few messages verbatim.
 
 The summary is made in the background after a turn (``RunManager._compress_later``): the agent stays
@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_config
 from ..events import bus
-from ..models import Agent, Conversation, Message, Project
+from ..models import Agent, Assignment, AssignmentStatus, Conversation, Message, Project, Run
 from ..schemas import MessageOut
 from ..services import agents as agent_service
 from ..services import mentions as mention_service
@@ -46,6 +46,7 @@ CHUNK_CHARS = 200_000
 # Compression only pays off once the conversation itself has grown; the fixed base context
 # (system prompt, tool definitions, memory) cannot be compressed.
 MIN_GROWTH_TOKENS = 4000
+EARLY_FROM = 80_000
 
 
 def should_compress(context_tokens: int, base_tokens: int, limit: int) -> bool:
@@ -105,6 +106,41 @@ def render_message(message: Message) -> str:
     return f"{prefix}[{message.role}] {prompts.with_attachments(message.content, (message.meta or {}).get('attachments'))}"
 
 
+def worth_compressing(agent: Agent, conv: Conversation, run: Run, messages: list[Message], recent: list[Message], chunks: list[str]) -> bool:
+    """Compare likely savings with the summary and cold start, in approximate uncached input tokens."""
+    tools = [m for m in messages if m.kind == "tool"]
+    tool_chars = sum(len(str((m.meta or {}).get("result", ""))) + len(str((m.meta or {}).get("input", ""))) for m in tools)
+    text_chars = sum(len(m.content) for m in messages if m.kind == "text")
+    tool_share = tool_chars / max(1, tool_chars + text_chars)
+    size = conv.context_tokens
+    growth = size - conv.session_base_tokens
+
+    # Tool-heavy history and a small fixed prefix favour the lower end of each range.
+    if agent.is_manager:
+        low, high = EARLY_FROM, 120_000
+    else:
+        # Keep the working history during repeated failures. A long investigation is expensive to reconstruct.
+        if sum(bool((m.meta or {}).get("is_error")) for m in tools[-12:]) >= 2:
+            return False
+        large = len(tools) >= 30 or text_chars >= 40_000 or len({m.run_id for m in messages}) >= 4
+        low, high = (150_000, 250_000) if large else (EARLY_FROM, 150_000)
+    if size < high - (high - low) * tool_share * growth / size:
+        return False
+
+    # A manager keeps its session across tickets. For an open assignment count only a fraction of
+    # the last turn's calls: the next turn may just read a job result and finish.
+    reads = min(8, 3 + run.num_turns) if agent.is_manager else min(4, 1 + run.num_turns // 4)
+    inputs = run.input_tokens + run.cache_read_tokens + run.cache_creation_tokens
+    cached = run.cache_read_tokens / inputs if inputs else 1.0
+    read_weight = 1 - 0.9 * cached  # assume a warm read costs a tenth of a cold one
+    memory = estimate_tokens(conv.summary or "")
+    retained = sum(min(len(m.content), prompts.RECENT_MESSAGE_CHARS) for m in recent) // 4
+    # Allow 2k extra tokens of memory per rewrite and charge output at five times input.
+    rewrite = sum(estimate_tokens(chunk) for chunk in chunks) + len(chunks) * (memory + 5 * 2000)
+    rebuilt = conv.session_base_tokens + retained + 2000
+    return (size - rebuilt) * reads * read_weight > rewrite + rebuilt * cached
+
+
 class ContextManager:
     def __init__(self, runners):
         self.runners = runners  # orchestration/runners.Runners: a summary is made on the project's runner
@@ -112,6 +148,20 @@ class ContextManager:
         self.holding: set[int] = set()  # agents past the hard limit: their next turn waits for that summary
         self.ready: dict[int, Summary] = {}  # agent -> its summary, taken over at its next turn change
         self.carry: set[int] = set()  # agents whose next fresh session gets all messages since their summary verbatim
+        self.early_checks: dict[int, tuple[int, int]] = {}  # agent -> (summary boundary, size at last check)
+
+    def consider_early(self, agent: Agent, conv: Conversation, run: Run) -> bool:
+        size = conv.context_tokens
+        if not get_config().adaptive_compression or not conv.provider_session_id or not (agent.is_manager or run.assignment_id):
+            return False
+        if size < EARLY_FROM or not 0 < conv.session_base_tokens <= size // 2:
+            return False
+        # Do not keep scanning the same history or retry a failed summary every turn.
+        boundary, previous = self.early_checks.get(agent.id, (0, 0))
+        if boundary == conv.summary_until_message_id and size < previous + 10_000:
+            return False
+        self.early_checks[agent.id] = (conv.summary_until_message_id, size)
+        return True
 
     async def _uncovered(self, session: AsyncSession, conv: Conversation, *, before_id: int | None, text_only: bool) -> list[Message]:
         q = select(Message).where(Message.conversation_id == conv.id, Message.id > conv.summary_until_message_id)
@@ -234,14 +284,29 @@ class ContextManager:
         await self._apply(session, agent, conv, summary)
         return True
 
-    async def summarize(self, session: AsyncSession, agent: Agent, conv: Conversation, *, before_id: int | None = None) -> Summary | None:
+    async def summarize(self, session: AsyncSession, agent: Agent, conv: Conversation, *, before_id: int | None = None, early_run_id: int | None = None) -> Summary | None:
         """Make the summary; nothing of the conversation is changed. None: nothing to summarize."""
+        early_run = None
+        if early_run_id is not None:
+            early_run = await session.get(Run, early_run_id)
+            if not early_run:
+                return None
+            if not agent.is_manager:
+                assignment = await session.get(Assignment, early_run.assignment_id) if early_run.assignment_id else None
+                if not assignment or assignment.status != AssignmentStatus.RUNNING or assignment.landing_id or assignment.train_id:
+                    return None
         messages = await self._uncovered(session, conv, before_id=before_id, text_only=False)
         texts = [m for m in messages if m.kind == "text"]
         keep = agent.keep_recent_messages
         cutoff = texts[-keep].id if keep and len(texts) > keep else None
         to_summarize = [m for m in messages if cutoff is None or m.id < cutoff]
         if not to_summarize:
+            return None
+        # Never pull a new turn into an early summary or consume the requested verbatim tail.
+        if early_run and (messages[-1].run_id != early_run.id or len(texts) <= keep):
+            return None
+        chunks = self._chunks([render_message(m) for m in to_summarize])
+        if early_run and not worth_compressing(agent, conv, early_run, messages, texts[-keep:] if keep else [], chunks):
             return None
         values = await settings_service.get_all(session)
         account = await account_service.pick(session, agent.provider, agent, conv, model=agent.summary_model, where=self.runners.where(agent.project_id))
@@ -254,11 +319,10 @@ class ContextManager:
             tokens_before=conv.context_tokens,
             model=agent.summary_model,
         )
-        lines = [render_message(m) for m in to_summarize]
         provider, project_id, effort = agent.provider, agent.project_id, agent.summary_effort or values["default_summary_effort"] or None
         await session.commit()  # no transaction stays open while the summary model works
         summary = conv.summary
-        for chunk in self._chunks(lines):
+        for chunk in chunks:
             result = await self.runners.of(project_id).complete(
                 CompletionSpec(
                     provider=provider,
