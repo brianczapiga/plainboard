@@ -278,6 +278,7 @@ class Questions:
                     project_id=ctx.project_id,
                     agent_id=ctx.agent_id,
                     trigger=RunTrigger.QUESTION,
+                    usage_details={"provider": thread.provider, "model": thread.model},
                     status=status,
                     input_text="",
                     error=truncate(error, 500) if error and not cancelled else None,

@@ -313,6 +313,7 @@ class DocsWatcher:
             s.add(Run(
                 project_id=project.id, agent_id=agent_id, trigger=RunTrigger.DOCS, status=RunStatus.FAILED if error else RunStatus.SUCCEEDED, input_text="",
                 error=truncate(error, 500) if error else None, input_tokens=result.input_tokens if result else 0, output_tokens=result.output_tokens if result else 0,
+                usage_details={"provider": provider, "model": model},
                 cost_usd=result.cost_usd if result else 0.0, num_turns=1 if result else 0, account_key=account_key, created_at=at, started_at=at, finished_at=at,
             ))  # fmt: skip
             await s.commit()

@@ -449,10 +449,10 @@ class EventMapper:
                 output = item.get("aggregatedOutput") or ""
                 if item.get("exitCode") not in (0, None):
                     output = f"{output}\n[exit code {item['exitCode']}]".strip()
-                events.append(ToolResultEvent(tool_use_id=item_id, content=output[:TOOL_RESULT_PREVIEW_CHARS], is_error=failed))
+                events.append(ToolResultEvent(tool_use_id=item_id, content=output[:TOOL_RESULT_PREVIEW_CHARS], output_chars=len(output), is_error=failed))
             elif kind == "mcpToolCall":
                 text, failed = _mcp_result_text(item)
-                events.append(ToolResultEvent(tool_use_id=item_id, content=text[:TOOL_RESULT_PREVIEW_CHARS], is_error=failed))
+                events.append(ToolResultEvent(tool_use_id=item_id, content=text[:TOOL_RESULT_PREVIEW_CHARS], output_chars=len(text), is_error=failed))
             elif kind == "fileChange":
                 summary = "\n".join(f"{(c.get('kind') or {}).get('type', 'update')} {c.get('path', '')}" for c in item.get("changes") or [])
                 events.append(ToolResultEvent(tool_use_id=item_id, content=summary[:TOOL_RESULT_PREVIEW_CHARS], is_error=item.get("status") != "completed"))
