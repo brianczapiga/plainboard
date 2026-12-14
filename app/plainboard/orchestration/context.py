@@ -73,6 +73,7 @@ class Summary:
     cost: float = 0.0
     tokens_in: int = 0
     tokens_out: int = 0
+    calls: int = 0
 
 
 @dataclass
@@ -334,6 +335,7 @@ class ContextManager:
                 )
             )
             summary = result.text.strip()
+            out.calls += 1
             out.cost += result.cost_usd
             out.tokens_in += result.input_tokens
             out.tokens_out += result.output_tokens
@@ -367,7 +369,10 @@ class ContextManager:
             role="system",
             kind="summary",
             content=summary.text,
-            meta={"tokens_before": summary.tokens_before, "covered_until": summary.until_id, "model": summary.model},
+            meta={
+                "tokens_before": summary.tokens_before, "covered_until": summary.until_id, "model": summary.model,
+                "calls": summary.calls, "input_tokens": summary.tokens_in, "output_tokens": summary.tokens_out, "cost_usd": summary.cost,
+            },
         )
         session.add(marker)
         await session.commit()

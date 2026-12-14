@@ -457,6 +457,7 @@ class DocsAssistant:
                     error=truncate(error, 500) if error and not cancelled else None,
                     input_tokens=(result.input_tokens if result else 0) + check_in, output_tokens=(result.output_tokens if result else 0) + check_out,
                     cache_read_tokens=result.cache_read_tokens if result else 0, cache_creation_tokens=result.cache_creation_tokens if result else 0,
+                    usage_details={"provider": chat.provider, "model": None if check_in or check_out or check_cost else chat.model},
                     cost_usd=cost + check_cost, num_turns=result.num_turns if result else 0, account_key=account_key,
                     created_at=started, started_at=started, finished_at=utcnow(),
                 )

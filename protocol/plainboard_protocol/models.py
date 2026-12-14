@@ -781,6 +781,7 @@ class ToolUseEvent(BaseModel):
 class ToolResultEvent(BaseModel):
     type: Literal["tool_result"] = "tool_result"
     tool_use_id: str
+    output_chars: int | None = None  # text available to the runner before cutting the preview
     content: str = ""
     is_error: bool = False
 
