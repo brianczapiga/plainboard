@@ -11,6 +11,7 @@ Add a tool: create a function in one of the modules of this package and decorate
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -131,8 +132,76 @@ def tools_for(agent: Agent, features: frozenset[str] = frozenset()) -> list[Tool
     return [t for t in _TOOLS.values() if roles & t.roles and (t.feature is None or t.feature in features)]
 
 
-def tool_defs_for(agent: Agent, features: frozenset[str] = frozenset()) -> list[ToolDef]:
-    return [t.definition() for t in tools_for(agent, features)]
+# Keep the common workflow typed. Specialist tools cost their schema only on demand,
+# or when the assignment explicitly calls for them. Runner-local tools must stay direct.
+_DEFER = frozenset("""
+    list_actions save_action delete_action run_action list_schedules create_schedule update_schedule delete_schedule
+    customer_text_todo set_customer_texts list_dashboards get_dashboard save_dashboard test_source get_values
+    manage_doc_site manage_doc_version doc_api_keys doc_assistant_stats order_docs
+    forget_branch hold_branch release_branch return_branch time_report flow_check
+    list_ideas get_idea set_idea_customer_texts take_ideas leave_out_ideas ticket_to_idea
+    list_mcp_servers create_mcp_server update_mcp_server delete_mcp_server member_notes edit_member_note
+    get_project update_project set_parallel_agents share_preview add_repository update_repository remove_repository
+    set_agent_repositories promotion_preview promote_branch list_signals get_signal update_signals close_signals
+    signal_to_ticket signal_keys signal_rules list_skills update_skill remove_skill list_cleanup delete_cleanup
+    list_models subscription_limits get_agent create_agent update_agent delete_agent stop_agent pause_team resume_team
+    sort_tickets color_label list_runs read_chat
+""".split())
+_MEMBER_DEFER = frozenset({"create_tasks", "list_assignments", "get_board_summary"})
+
+
+class ExtraArgs(BaseModel):
+    name: str = ""
+    arguments: dict[str, Any] | None = None
+
+
+def tool_profile(agent: Agent, features: frozenset[str], task: str) -> dict[str, list[str]]:
+    named = set(re.findall(r"\w+", task))
+    direct, extra = [], []
+    roles = roles_of(agent)
+    for t in _TOOLS.values():
+        if not roles & t.roles:
+            continue
+        # A manager can create the first site mid-session. Its browser tools cannot be
+        # proxied through extra_tool, and both validate access to the site on every call.
+        if t.feature and t.feature not in features and not (agent.is_manager and t.local and t.feature == DOCS):
+            continue
+        defer = t.name in _DEFER or (not agent.is_manager and t.name in _MEMBER_DEFER)
+        (extra if defer and not t.local and t.name not in named else direct).append(t.name)
+    return {"direct": direct, "extra": extra}
+
+
+def tool_defs_for(agent: Agent, features: frozenset[str] = frozenset(), *, profile: dict[str, list[str]] | None = None) -> list[ToolDef]:
+    profile = profile or tool_profile(agent, features, "")
+    roles = roles_of(agent)
+    direct = [t.definition() for name in profile["direct"] if (t := _TOOLS.get(name)) and roles & t.roles]
+    names = [name for name in profile["extra"] if (t := _TOOLS.get(name)) and roles & t.roles]
+    schema = clean_schema(ExtraArgs.model_json_schema())
+    schema["properties"]["name"]["description"] = ", ".join(names)
+    direct.append(
+        ToolDef(
+            name="extra_tool",
+            description="Name alone shows the schema. Pass arguments ({} for none) to run. Omit both for current catalog.",
+            input_schema=schema,
+        )
+    )
+    return direct
+
+
+def resolve_extra(agent: Agent, features: frozenset[str], raw: dict[str, Any]) -> ToolCallResult | tuple[str, dict[str, Any]]:
+    """Resolve before normal validation and output paging. Never proxy a runner-local tool."""
+    try:
+        args = ExtraArgs.model_validate(raw)
+    except ValidationError:
+        return ToolCallResult(text="Use name (string) and optional arguments (object).", is_error=True)
+    available = {t.name: t for t in tools_for(agent, features) if not t.local}
+    if not args.name:
+        return ToolCallResult(text=", ".join(available))
+    if args.name not in available:
+        return ToolCallResult(text=f"Tool {args.name} is not available via extra_tool", is_error=True)
+    if args.arguments is None:
+        return ToolCallResult(text=available[args.name].definition().model_dump_json(exclude={"local"}))
+    return args.name, args.arguments
 
 
 def all_tools() -> list[Tool]:

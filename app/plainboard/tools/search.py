@@ -24,9 +24,7 @@ class SearchHistoryArgs(BaseModel):
 
 @tool(
     "search_history",
-    "Search this project's history by meaning and keywords: tickets, assignment reports, decisions, comments, notes, git commits, open ideas, doc pages, text files attached to tickets. "
-    "Use it before work that may have history (a similar bug, an earlier decision, where something was changed), not on every turn. "
-    "Results are history and may be outdated: each says its age and where it stands now; check the current code or ticket before relying on it.",
+    "Semantic and keyword search when prior work matters. History can be stale. Verify against current code or ticket.",
     SearchHistoryArgs,
     feature=SEARCH,
 )

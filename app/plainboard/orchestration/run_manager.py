@@ -1990,8 +1990,13 @@ class RunManager:
             account = await account_service.pick(s, agent.provider, agent, conv, fresh=turn.resume_session_id is None, where=where)
             if account is None and (why := await account_service.shut_out(s, agent.provider, agent) or await account_service.not_signed_in(s, agent.provider, agent, where)):
                 raise RuntimeError(why)  # the turn fails with the reason, instead of at the provider for a missing key
+            profile = (conv.session_sections or {}).get("_tools")
+            if profile is None:
+                profile = registry.tool_profile(agent, await _features(s, project), assignment.instructions if assignment else text)
+                conv.session_sections = {**(conv.session_sections or {}), "_tools": profile}
             if account:
                 conv.account_key, run.account_key = account.key, account.key
+            if account or s.is_modified(conv):
                 await s.commit()
             credentials = await permissions.credentials(s, project, values, account_service.fields(account))
             ctx = RunContext(
@@ -2023,7 +2028,7 @@ class RunManager:
                 ),
                 credentials=credentials,
                 bridge=ToolBridgeSpec(
-                    base_url=get_config().internal_url, run_id=str(run.id), run_token=ctx.token, tools=registry.tool_defs_for(agent, await _features(s, project))
+                    base_url=get_config().internal_url, run_id=str(run.id), run_token=ctx.token, tools=registry.tool_defs_for(agent, profile=profile)
                 ),
                 mcp_servers=await mcp_service.specs_for_agent(s, agent),
                 skills=await skill_service.specs_for_agent(s, agent),
@@ -2597,6 +2602,11 @@ class RunManager:
             if agent is None or project is None:
                 return ToolCallResult(text="Agent no longer exists", is_error=True)
             tool_ctx = registry.ToolContext(session=s, project=project, agent=agent, run=ctx, runs=self)
+            if name == "extra_tool" and ctx.tools is None and ctx.doc_chat is None:
+                resolved = registry.resolve_extra(agent, await _features(s, project), args)
+                if isinstance(resolved, ToolCallResult):
+                    return resolved
+                name, args = resolved
             result = await registry.execute(name, tool_ctx, args)
             if ctx.tools is None and not result.is_error and not result.images:
                 result.text = ctx.outputs.compact(name, result.text, ctx.redact)
