@@ -7,9 +7,9 @@ from collections.abc import Callable
 
 from .errors import ServiceError
 
-LISTS = {"search_history", "doc_search", "list_docs", "list_tasks", "get_board_summary", "list_notes", "list_assignments", "list_signals", "list_runs"}
-# Full detail is often the assignment itself. Only shorten identical repeats of these.
-DETAILS = {"get_task", "get_comments", "get_note", "get_idea", "read_doc_page"}
+LISTS = {"search_history", "doc_search", "list_tasks", "get_board_summary", "list_notes", "list_assignments", "list_signals", "list_runs"}
+# Keep full details and paginated doc listings with their next offset intact on first read.
+DETAILS = {"get_task", "get_comments", "get_note", "get_idea", "read_doc_page", "list_docs"}
 READS = LISTS | DETAILS
 PREVIEW = 2400
 BUDGET = 1_000_000
