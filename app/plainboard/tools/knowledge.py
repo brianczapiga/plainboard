@@ -4,6 +4,7 @@ Own notes (remember/forget): private to one member and always in its prompt."""
 from __future__ import annotations
 
 from difflib import SequenceMatcher
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -12,10 +13,27 @@ from ..schemas import NoteCreate, NoteUpdate
 from ..services import agents as agent_service
 from ..services import notes as note_service
 from ..services import own_notes as own_note_service
+from ..services import repositories as repo_service
 from ..models import Note, utcnow
 from .registry import MANAGER, ToolContext, ToolError, tool
 
 SIMILAR_TITLE_RATIO = 0.8
+
+
+class BriefingArgs(BaseModel):
+    topic: Literal["project", "environment", "delivery", "docs", "signals"] = "project"
+
+
+@tool("briefing", "Full project, team and repo descriptions or a guide (environment includes previews, disk and Mermaid).", BriefingArgs)
+async def briefing(ctx: ToolContext, args: BriefingArgs) -> str:
+    if args.topic != "project":
+        return prompts.BRIEFING[args.topic]
+    team = await agent_service.list_for_project(ctx.session, ctx.project.id, doc_agents=False)
+    repos = await repo_service.list_for_project(ctx.session, ctx.project.id)
+    lines = [ctx.project.description or ctx.project.name]
+    lines.extend(f"{a.slug}: {a.description}" for a in team if a.enabled)
+    lines.extend(f"{r.name}: {r.description}" for r in repo_service.accessible(ctx.agent, repos))
+    return "\n".join(lines)
 
 
 class ListNotesArgs(BaseModel):
@@ -78,7 +96,7 @@ async def _mark_seen(ctx: ToolContext, before: str) -> None:
     await ctx.session.commit()
 
 
-@tool("remember", "Save to your own notes: always in your prompt, also after a context reset. When full, your oldest make room.", RememberArgs)
+@tool("remember", "Save own note across resets. Oldest evicted when full.", RememberArgs)
 async def remember(ctx: ToolContext, args: RememberArgs) -> str:
     before = await _own_block(ctx)
     note = await own_note_service.get(ctx.session, args.note_id, ctx.agent.id) if args.note_id else None

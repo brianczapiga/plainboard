@@ -214,7 +214,7 @@ async def delete_agent(ctx: ToolContext, args: AgentRef) -> str:
 
 @tool(
     "delegate",
-    "Give a member a complete work order (runs asynchronously). One report comes back as an update when it is finished.",
+    "Assign work asynchronously. Final report arrives as an update.",
     DelegateArgs,
     roles=(MANAGER,),
 )
@@ -296,7 +296,7 @@ async def cancel_assignment(ctx: ToolContext, args: AssignmentRef) -> str:
     return f"Assignment #{assignment.id} is not active ({assignment.status})."
 
 
-@tool("ask_agent", "Ask a teammate a question and wait for the answer (they answer from their own context).", AskArgs, roles=ALL)
+@tool("ask_agent", "Ask a teammate and wait for an answer.", AskArgs, roles=ALL)
 async def ask_agent(ctx: ToolContext, args: AskArgs) -> str:
     target = await agent_service.resolve(ctx.session, ctx.project.id, args.agent)
     await ctx.session.commit()  # don't hold a DB transaction while waiting
@@ -307,7 +307,7 @@ async def ask_agent(ctx: ToolContext, args: AskArgs) -> str:
     return target.name + (f" (after {round(waited / 60)} min)" if waited >= 90 else "") + f": {answer}"
 
 
-@tool("message_agent", "Tell a teammate something without waiting. It reaches them after their current step, or with their next turn. No answer comes back unless they send one; for a question use ask_agent.", MessageArgs, roles=ALL)
+@tool("message_agent", "Notify a teammate without waiting. For questions use ask_agent.", MessageArgs, roles=ALL)
 async def message_agent(ctx: ToolContext, args: MessageArgs) -> str:
     target = await agent_service.resolve(ctx.session, ctx.project.id, args.agent)
     await ctx.runs.message(ctx.session, ctx.agent, target, args.message)

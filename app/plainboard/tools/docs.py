@@ -70,7 +70,7 @@ def _page_line(p: DocPage, children: int) -> str:
     place = "".join(f" {k} {v}" for k, v in (("area", p.area_id), ("group", p.group_id)) if v)
     place = f" [{place.strip()}]" if place else ""
     human = f" [{docs_service.HUMAN_ONLY}: read and link only]" if p.human_only else ""
-    return f"- {p.page_key} /{p.path} \"{p.title}\"{place}{below}{human} (edited {p.edited_at:%Y-%m-%d} by {p.edited_by}){linked}{mark}"
+    return f"- {p.page_key} /{p.path} \"{p.title}\"{place}{below}{human}{linked}{mark}"
 
 
 async def _outline(ctx: ToolContext, site: DocSite, rel) -> list[str]:  # noqa: ANN001
