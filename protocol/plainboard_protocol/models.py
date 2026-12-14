@@ -274,6 +274,7 @@ class JobState(BaseModel):
     exit_code: int | None = None
     log_path: str = ""
     tail: str = ""  # end of the output, once the job has finished
+    preview: str = ""  # optional excerpt for agents, not for consumers of the literal tail
 
 
 class VolumeUsage(BaseModel):
@@ -780,6 +781,7 @@ class ToolUseEvent(BaseModel):
 class ToolResultEvent(BaseModel):
     type: Literal["tool_result"] = "tool_result"
     tool_use_id: str
+    output_chars: int | None = None  # text available to the runner before cutting the preview
     content: str = ""
     is_error: bool = False
 

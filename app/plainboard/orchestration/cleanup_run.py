@@ -167,7 +167,7 @@ class CleanupRuns:
             except Exception as exc:
                 error = str(exc) or type(exc).__name__
         async with self.runs._sm() as s:
-            await self._record(s, order.project_id, manager_id, account_key, result, error)
+            await self._record(s, order.project_id, manager_id, account_key, result, error, provider, model)
             if error or data is None:
                 await self._fallback(s, order, f"the cleanup model {label} could not be used: {truncate(error, 300)}", user=bool(why))
                 return
@@ -251,7 +251,7 @@ class CleanupRuns:
             lines.append(f"No cleanup run: {why}. PlainBoard tries again in about {RETRY.seconds // 60} min; nothing to do.")
             await inbox.push(s, manager.id, "\n".join(lines))
 
-    async def _record(self, s: AsyncSession, project_id: int, manager_id: int, account_key: str | None, result: CompletionResult | None, error: str) -> None:
+    async def _record(self, s: AsyncSession, project_id: int, manager_id: int, account_key: str | None, result: CompletionResult | None, error: str, provider: str, model: str) -> None:
         if result is None and not error:
             return
         now = utcnow()
@@ -266,6 +266,7 @@ class CleanupRuns:
                 input_tokens=result.input_tokens if result else 0,
                 output_tokens=result.output_tokens if result else 0,
                 cost_usd=result.cost_usd if result else 0.0,
+                usage_details={"provider": provider, "model": model},
                 num_turns=1 if result else 0,
                 account_key=account_key,
                 created_at=now,

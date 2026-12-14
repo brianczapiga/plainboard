@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from plainboard_protocol import ToolCallResult, ToolDef
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Agent, Project
@@ -165,3 +165,15 @@ def _load_modules() -> None:
 
 
 _load_modules()
+
+
+class ReadOutputArgs(BaseModel):
+    id: str
+    find: str = Field(default="", description="Jump to this literal text")
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=4000, ge=1, le=12000)
+
+
+@tool("read_output", "More of a board result by id from this turn. Offset and limit in characters.", ReadOutputArgs)
+async def read_output(ctx: ToolContext, args: ReadOutputArgs) -> str:
+    return ctx.run.outputs.read(args.id, args.offset, args.limit, args.find, lambda name: bool(_TOOLS[name].roles & roles_of(ctx.agent)))

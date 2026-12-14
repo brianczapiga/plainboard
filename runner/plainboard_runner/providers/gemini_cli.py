@@ -324,7 +324,8 @@ class EventMapper:
             content = event.get("output")
             if failed and isinstance(event.get("error"), dict):
                 content = event["error"].get("message") or content
-            return [ToolResultEvent(tool_use_id=tool_id, content=str(content or "")[:TOOL_RESULT_PREVIEW_CHARS], is_error=failed)]
+            text = str(content or "")
+            return [ToolResultEvent(tool_use_id=tool_id, content=text[:TOOL_RESULT_PREVIEW_CHARS], output_chars=len(text), is_error=failed)]
         elif kind == "error":
             if event.get("severity") == "error":
                 self.error = str(event.get("message") or "Gemini error")

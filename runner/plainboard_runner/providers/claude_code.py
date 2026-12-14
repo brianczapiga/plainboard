@@ -760,10 +760,12 @@ class EventMapper:
                 return events
             for block in message.content:
                 if isinstance(block, ToolResultBlock):
+                    text = _tool_result_text(block.content)
                     events.append(
                         ToolResultEvent(
                             tool_use_id=block.tool_use_id,
-                            content=_tool_result_text(block.content)[:TOOL_RESULT_PREVIEW_CHARS],
+                            content=text[:TOOL_RESULT_PREVIEW_CHARS],
+                            output_chars=len(text),
                             is_error=bool(block.is_error),
                         )
                     )
@@ -895,6 +897,8 @@ class ClaudeCodeProvider(Provider):
         self, spec: RunSpec, bridge: ToolBridge, stderr_tail: collections.deque[str], background: BackgroundWork | None = None, home: Path | None = None
     ) -> ClaudeAgentOptions:
         env = {**tool_env(spec.credentials), **self.auth_env(spec.credentials, spec.model, home), **spec.env}
+        # Read can page by offset/limit. A smaller Bash window would also cut failed commands.
+        env.setdefault("CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS", os.environ.get("CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS", "8000"))
         mcp_servers: dict[str, Any] = {s.name: external_mcp_config(s) for s in spec.mcp_servers if s.name != MCP_SERVER_NAME}
         mcp_servers[MCP_SERVER_NAME] = build_mcp_server(bridge)
         timer = ToolTimer()
