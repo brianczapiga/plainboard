@@ -37,6 +37,7 @@ from ..models import (
     Task,
     TaskStatus,
     TaskTransition,
+    Todo,
     Train,
     TrainStatus,
     User,
@@ -120,6 +121,50 @@ async def update_task(session: AsyncSession, task: Task, data: TaskUpdate) -> tu
     await session.commit()
     await publish_task(session, task)
     return task, previous
+
+
+async def automatic_completion(session: AsyncSession, assignment: Assignment) -> Task | None:
+    """A confirmed whole ticket can wait for its one branch, or close if it already landed.
+    None means the manager must see it now. Recheck the same conditions at both events."""
+    if not assignment.finish_on_landing_at or assignment.status != AssignmentStatus.DONE or not assignment.task_id:
+        return None
+    task_id = assignment.task_id
+    branches = list(await session.scalars(select(Landing).where(Landing.task_id == task_id).limit(2).execution_options(populate_existing=True)))
+    if len(branches) != 1:
+        return None
+    branch = branches[0]
+    if branch.assignment_id != assignment.id or branch.agent_id != assignment.agent_id or branch.hold or branch.failures:
+        return None
+    landed = branch.status == LandingStatus.MERGED
+    if landed and branch.train_id:
+        train = await session.get(Train, branch.train_id)
+        if not train or train.status != TrainStatus.LANDED:
+            return None
+    elif not landed and branch.status not in (LandingStatus.WAITING, LandingStatus.TRAIN):
+        return None
+
+    unchanged = (
+        Task.id == task_id, Task.project_id == assignment.project_id, Task.status == TaskStatus.IN_PROGRESS,
+        Task.updated_at == assignment.finish_on_landing_at, Task.archived_at.is_(None), Task.user_action == "",
+        ~select(Assignment.id).where(Assignment.task_id == task_id, Assignment.id != assignment.id).exists(),
+        ~select(Run.id).where(Run.task_id == task_id, Run.status.in_(ACTIVE_RUN_STATUSES)).exists(),
+        ~select(Job.id).where(Job.assignment_id == assignment.id, Job.status != JobStatus.SUCCEEDED).exists(),
+        ~select(Landing.id).where(Landing.task_id == task_id, Landing.id != branch.id).exists(),
+        ~select(Landing.id).where(Landing.carried_by == branch.id).exists(),
+        ~select(Decision.id).where(Decision.task_id == task_id, Decision.status == DecisionStatus.OPEN).exists(),
+        ~select(Comment.id).where(Comment.task_id == task_id, Comment.author_kind != "system", Comment.created_at >= assignment.created_at).exists(),
+        ~select(Attachment.id).where(Attachment.task_id == task_id, Attachment.created_at >= assignment.created_at).exists(),
+        ~select(Todo.id).where(Todo.agent_id == assignment.agent_id, Todo.done_at.is_(None)).exists(),
+    )
+    if not landed:
+        return await session.scalar(select(Task).where(*unchanged))
+    # Claim the unchanged ticket before moving it, including on SQLite where FOR UPDATE has no effect.
+    claimed = await session.scalar(update(Task).where(*unchanged).values(updated_at=Task.updated_at).returning(Task).execution_options(populate_existing=True))
+    if not claimed:
+        return None
+    await flow_log.record(session, claimed.project_id, "ticket.completed_on_landing", task_id=task_id, assignment_id=assignment.id, landing_id=branch.id, commit=False)
+    await update_task(session, claimed, TaskUpdate(status=TaskStatus.DONE))
+    return claimed
 
 
 async def update_tasks(
