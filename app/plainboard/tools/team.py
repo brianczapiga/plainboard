@@ -15,6 +15,7 @@ from ..services import accounts as account_service
 from ..services import agents as agent_service
 from ..services import board as board_service
 from ..services import landings as landing_service
+from ..services import limits
 from ..services import projects as project_service
 from ..services import repositories as repo_service
 from ..services.errors import NotFound
@@ -138,6 +139,23 @@ async def list_models(ctx: ToolContext, _args) -> str:
         listed = ", ".join(f"{m.id} ({m.tier})" for m in models) or "-"
         lines.append(f"{provider.name}{'' if provider.name in subscribed else ' [no subscription set up]'}: {listed}")
     return "\n".join(lines) or "No provider."
+
+
+@tool("subscription_limits", "Last reported percentage remaining per project subscription for 5 hours and the week.", roles=(MANAGER,))
+async def subscription_limits(ctx: ToolContext, _args) -> str:
+    def percent(value: float | None) -> str:
+        return "unknown" if value is None else f"{value:g}%"
+
+    accounts = await account_service.for_project(ctx.session, ctx.project, ctx.runs.runners.where(ctx.project.id))
+    windows = await limits.windows(ctx.session)
+    lines = []
+    for account in accounts:
+        if account.enabled and account_service.has_plan(account):
+            found = windows.get(account.key, [])
+            five = limits.remaining_percent(found, "five_hour")
+            week = limits.remaining_percent(found, "seven_day")
+            lines.append(f"{account.label} remaining: 5h {percent(five)}, week {percent(week)}")
+    return "\n".join(lines) or "No subscriptions available."
 
 
 @tool("list_agents", "List the team: slug, role, model, status and area.")

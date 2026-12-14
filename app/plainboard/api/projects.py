@@ -111,9 +111,8 @@ async def retention_preview(project_id: int, session: Session, days: int = Query
 async def usable_accounts(project_id: int, session: Session, runs: Runs) -> list[int]:
     """The subscriptions this project's agents may run on: its own limit and what its owner may use, with a
     working sign-in on the project's runner (``accounts.unusable``)."""
-    allowed = await permissions.account_ids(session, await project_service.get(session, project_id)) or set()
-    where = runs.runners.where(project_id)
-    return [a.id for a in await account_service.list_accounts(session) if a.id in allowed and not account_service.unusable(a, where)]
+    project = await project_service.get(session, project_id)
+    return [a.id for a in await account_service.for_project(session, project, runs.runners.where(project_id))]
 
 
 @router.put("/projects/{project_id}/accounts", response_model=ProjectOut)
