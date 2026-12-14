@@ -196,6 +196,11 @@ async def list_accounts(session: AsyncSession, provider: str | None = None) -> l
     return list((await session.scalars(query)).all())
 
 
+async def for_project(session: AsyncSession, project: Project, where: Where) -> list[Account]:
+    allowed = await permissions.account_ids(session, project) or set()
+    return [a for a in await list_accounts(session) if a.id in allowed and not unusable(a, where)]
+
+
 async def get(session: AsyncSession, account_id: int) -> Account:
     account = await session.get(Account, account_id)
     if account is None:

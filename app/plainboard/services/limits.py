@@ -200,6 +200,11 @@ def fullest(windows: list[LimitWindow], model: str | None = None) -> float:
     return max([1.0 if w.status == "rejected" else w.utilization for w in windows if applies(w, model)], default=0.0)
 
 
+def remaining_percent(windows: list[LimitWindow], period: str) -> float | None:
+    matching = [w for w in windows if not w.model and w.name.endswith(period)]
+    return max(0.0, min(1.0, 1 - fullest(matching))) * 100 if matching else None
+
+
 async def windows(session: AsyncSession) -> dict[str, list[LimitWindow]]:
     """Each account's windows (by key) as they are now."""
     _, accounts = await _stored(session)
