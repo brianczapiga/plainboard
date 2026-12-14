@@ -125,28 +125,30 @@ async def update_task(session: AsyncSession, task: Task, data: TaskUpdate) -> tu
 async def update_tasks(
     session: AsyncSession,
     project_id: int,
-    numbers: list[int],
-    data: TaskUpdate,
+    changes: dict[int, TaskUpdate],
     *,
     add_labels: list[str] | None = None,
     remove_labels: list[str] | None = None,
 ) -> tuple[list[Task], list[int]]:
-    """Applies the same change to several tickets at once. Returns the updated tickets and the numbers not found."""
-    found = await _by_number(session, project_id, numbers)
-    tasks = [found[n] for n in dict.fromkeys(numbers) if n in found]
+    """Apply one change per ticket in input order, in one transaction."""
+    found = await tasks_by_number(session, project_id, list(changes))
+    tasks = [found[n] for n in changes if n in found]
     removed = {label.lower() for label in remove_labels or []}
     for task in tasks:
-        fields = data.model_dump(exclude_unset=True)
+        fields = changes[task.number].model_dump(exclude_unset=True)
         if add_labels or remove_labels:
             labels = [label for label in fields.get("labels", task.labels) if label.lower() not in removed]
             have = {label.lower() for label in labels}
             fields["labels"] = labels + [label for label in add_labels or [] if label.lower() not in have]
-        await _apply_update(session, task, fields)
+        try:
+            await _apply_update(session, task, fields)
+        except ServiceError as exc:
+            raise ServiceError(f"Nothing updated. #{task.number}: {exc}") from exc
         await session.flush()  # the next ticket moved into the same column goes below this one
     await session.commit()
     for task in tasks:
         await publish_task(session, task)
-    return tasks, [n for n in dict.fromkeys(numbers) if n not in found]
+    return tasks, [n for n in changes if n not in found]
 
 
 async def _apply_update(session: AsyncSession, task: Task, fields: dict) -> str:
@@ -275,12 +277,12 @@ async def delete_tasks(session: AsyncSession, tasks: list[Task]) -> None:
         bus.publish(project_id, "task.deleted", {"id": task_id})
 
 
-async def _by_number(session: AsyncSession, project_id: int, numbers: list[int]) -> dict[int, Task]:
+async def tasks_by_number(session: AsyncSession, project_id: int, numbers: list[int]) -> dict[int, Task]:
     return {t.number: t for t in await session.scalars(select(Task).where(Task.project_id == project_id, Task.number.in_(numbers)))}
 
 
 async def get_tasks_by_number(session: AsyncSession, project_id: int, numbers: list[int]) -> list[Task]:
-    tasks = await _by_number(session, project_id, numbers)
+    tasks = await tasks_by_number(session, project_id, numbers)
     if missing := [n for n in dict.fromkeys(numbers) if n not in tasks]:
         raise NotFound(f"Not found: {', '.join(f'#{n}' for n in missing)}")
     return [tasks[n] for n in dict.fromkeys(numbers)]
@@ -868,11 +870,12 @@ async def agent_names(session: AsyncSession, project_id: int) -> dict[int, str]:
     return {a.id: a.name for a in (await session.scalars(select(Agent).where(Agent.project_id == project_id))).all()}
 
 
-async def ticket_text(session: AsyncSession, task: Task, comment_limit: int = COMMENT_PAGE, path=None) -> str:  # noqa: ANN001
+async def ticket_text(session: AsyncSession, task: Task, comment_limit: int = COMMENT_PAGE, path=None, *, names: dict[int, str] | None = None) -> str:  # noqa: ANN001
     """Compact ticket description for prompts and tools. ``path``: where an attachment is (default: in the runner)."""
     from ..orchestration.prompts import ticket_brief
 
-    names = await agent_names(session, task.project_id)
+    if names is None:
+        names = await agent_names(session, task.project_id)
     decisions = await list_decisions(session, task.id)
     comments = await recent_comments(session, task.id, comment_limit)
     total = await count_comments(session, task.id)
