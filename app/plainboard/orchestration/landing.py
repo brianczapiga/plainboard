@@ -51,7 +51,8 @@ from plainboard_protocol import Credentials, PromotePushSpec, PullRequestCheck, 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from ..models import ACTIVE_RUN_STATUSES, Agent, agent_repositories, Assignment, AssignmentStatus, Landing, LandingStatus, Project, Promotion, PromotionStatus, Repository, Run, RunStatus, Task, Train, TrainStatus, utcnow
+from ..config import get_config
+from ..models import ACTIVE_RUN_STATUSES, Agent, agent_repositories, Assignment, AssignmentStatus, Landing, LandingStatus, Project, Promotion, PromotionStatus, Repository, Run, RunStatus, Task, TaskStatus, Train, TrainStatus, utcnow
 from ..services import agents as agent_service
 from ..services import board as board_service
 from ..services import flow_check as flow_check_service
@@ -407,7 +408,7 @@ class LandingWatcher:
             if ticket := await self._ticket(s, member):
                 await board_service.add_comment(s, ticket, f"Branch {member.branch} is on {train.base} ({one_run}).", author_kind="system")
         listing = "; ".join([await self._label(s, m) for m in members])
-        await self._tell_manager(s, r, f"Landed on {train.base} in {r.repo.name}: {listing}. It took {one_run}. Move the tickets this finishes to done.")
+        await self._landing_update(s, r, members, f"Landed on {train.base} in {r.repo.name}: {listing}. It took {one_run}.")
 
     async def _stuck(self, s: AsyncSession, r: Repo, train: Train, members: list[Landing], what: str) -> None:
         train.status = TrainStatus.FAILED
@@ -693,7 +694,7 @@ class LandingWatcher:
             await s.commit()
             if ticket := tickets[landing.id]:
                 await board_service.add_comment(s, ticket, f"Branch {branch} is on {result.base} already.", author_kind="system")
-            await self._tell_manager(s, r, f"{await self._label(s, landing)} is on {result.base} in {r.repo.name} already. Move the ticket this finishes to done.")
+            await self._landing_update(s, r, [landing], f"{await self._label(s, landing)} is on {result.base} in {r.repo.name} already.", already=True)
         for branch in result.conflicts:
             landing = by_branch[branch]
             files = list(result.conflict_files.get(branch, []))
@@ -794,7 +795,7 @@ class LandingWatcher:
                     await board_service.add_comment(s, ticket, f"Branch {landing.branch} is on {result.base}.", author_kind="system")
             listing = "; ".join([await label(s, m) for m in landed])
             checks = "This repository has no checks." if r.mode is None else f"Its checks run on {result.base} now, once for all of this; PlainBoard has a failure repaired."
-            await self._tell_manager(s, r, f"Landed on {result.base} in {r.repo.name}: {listing}. {checks} Move the tickets this finishes to done.")
+            await self._landing_update(s, r, landed, f"Landed on {result.base} in {r.repo.name}: {listing}. {checks}")
         await self._left_out(s, r, result, by_branch, tickets, now, busy)
 
     async def _hold(self, s: AsyncSession, r: Repo, waiting: list[Landing], now: datetime) -> list[Landing]:
@@ -1120,6 +1121,26 @@ class LandingWatcher:
         else:
             text = f"Promoted {what} to {promotion.release} of {r.repo.name} ({promotion.how})." + (f" Note: {truncate(promotion.detail, 300)}" if promotion.detail else "")
         await self._tell_manager(s, r, text)
+
+    async def _landing_update(self, s: AsyncSession, r: Repo, members: list[Landing], text: str, *, already: bool = False) -> None:
+        closed = []
+        if r.project.auto_wake_manager and get_config().automatic_landing_completion:
+            for member in members:
+                if not member.task_id or not member.assignment_id:
+                    continue
+                assignment = await s.get(Assignment, member.assignment_id, populate_existing=True)
+                if assignment and assignment.task_id == member.task_id:
+                    ticket = await board_service.automatic_completion(s, assignment)
+                    if ticket and ticket.status == TaskStatus.DONE:
+                        closed.append(f"#{ticket.number}")
+        if closed:
+            text += f" PlainBoard closed {', '.join(closed)}."
+        if closed and len(closed) == len(members):
+            manager = await agent_service.get_manager(s, r.project.id)
+            await inbox.push(s, manager.id, text)
+            await self._runs.wake_for_open_work(s, r.project, manager.id)
+        else:
+            await self._tell_manager(s, r, text + (" Move the ticket this finishes to done." if already else " Move the tickets this finishes to done."))
 
     async def _tell_manager(self, s: AsyncSession, r: Repo, text: str) -> None:
         await tell_manager(s, self._runs, r.project, text)

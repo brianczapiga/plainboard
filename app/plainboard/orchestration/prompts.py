@@ -702,6 +702,9 @@ def ticket_handoff(brief: str, author: str | None = None) -> str:
     )
 
 
+LANDING_CONFIRMATION = "[complete-on-landing]"
+
+
 def assignment_prompt(assignment: Assignment, from_name: str, ticket: Task | None, state: str = "") -> str:
     """``state``: where the ticket stands (services/ticket_state.py), so that work on a long ticket
     starts from what is known instead of finding it out again."""
@@ -718,6 +721,11 @@ def assignment_prompt(assignment: Assignment, from_name: str, ticket: Task | Non
         "It is yours until it is finished. Work lean: no tests, visual checks or extra verification unless asked for "
         "above or in your notes. Where something is unclear, decide and name the assumption. "
         "When finished, reply with your short report (it is sent back automatically)."
+        + (
+            f" End it with {LANDING_CONFIRMATION} on a line of its own only if landing your branch completes the whole ticket. "
+            "That closes the ticket without a manager turn. Omit it for partial work, errors, questions, anything left to do or tell the user, or any doubt."
+            if assignment.finish_on_landing_at else ""
+        )
     )
 
 
