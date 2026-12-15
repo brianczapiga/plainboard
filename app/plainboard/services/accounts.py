@@ -434,13 +434,13 @@ async def leave(session: AsyncSession, project_id: int, user_id: int) -> None:
 
 
 async def shut_out(session: AsyncSession, provider: str, agent: Agent) -> str:
-    """Why no account was picked, if the project's limit is the reason: the installation has
-    accounts of this provider, the project may use none of them. Else ""."""
+    """Report a project restriction only if no enabled account is allowed and the installation
+    has one of its own. Never reveal the existence of other people's private accounts."""
     allowed = await permissions.account_ids(session, await session.get(Project, agent.project_id))
     if allowed is None:
         return ""
-    accounts = [a for a in await list_accounts(session, provider) if a.enabled and a.owner_id is None]  # people's own ones are theirs
-    if not accounts or any(a.id in allowed for a in accounts):
+    accounts = [a for a in await list_accounts(session, provider) if a.enabled]
+    if any(a.id in allowed for a in accounts) or not any(a.owner_id is None for a in accounts):
         return ""
     return (
         f"This project may only use some of the installation's subscriptions, and none of them is for {provider}. "

@@ -1073,6 +1073,27 @@ def test_an_idea_model_the_project_may_not_use_is_shown_and_never_swapped(client
     assert (asked["sort"][0].provider, asked["sort"][0].model) == ("codex", "gpt-6-luna")
 
 
+def test_ideas_resume_sorting_when_a_member_gives_the_project_a_personal_subscription(client, project):
+    pid = project["id"]
+    member = new_user(client, "max")
+    assert client.put(f"/api/projects/{pid}/members/{member['id']}", json={"role": "member"}).status_code == 200
+    codex = client.post("/api/accounts", json={"provider": "codex", "label": "Team", "auth_mode": "api_key", "secret": "sk-o"}).json()
+    assert client.put(f"/api/projects/{pid}/accounts", json={"account_ids": [codex["id"]]}).status_code == 200
+    client.patch(f"/api/projects/{pid}", json={"idea_provider": "claude_code", "idea_model": "claude-haiku-5-5"})
+    sign_in(client, "max", "max-password")
+    own = client.post("/api/accounts", json={"provider": "claude_code", "label": "Mine", "auth_mode": "oauth_token", "secret": "tok-max"}).json()
+    asked = answer(client, sort=[sort_all])
+    add(client, pid, "Dark mode")
+    assert settled(client, pid)["model_blocked"]["provider"] == "claude_code"
+    assert not asked["sort"]
+
+    assert client.put(f"/api/projects/{pid}/given-accounts/{own['id']}", json={"given": True}).status_code == 200
+    assert ideas_of(client, pid)["model_blocked"] is None
+    wait_for(lambda: ideas_of(client, pid)["ideas"][0]["sort_state"] == "sorted")
+    (spec,) = asked["sort"]
+    assert (spec.provider, spec.model, spec.credentials.claude_oauth_token) == ("claude_code", "claude-haiku-5-5", "tok-max")
+
+
 def test_ideas_get_customer_texts_public_while_open_and_their_ticket_takes_them_over(client, project):
     """#220: customer texts on ideas, served by GET /api/public/ideas in the customer languages like tickets'. Taken
     ideas show as their ticket (which gets the texts if it has none), left out ones not at all."""
