@@ -83,6 +83,7 @@ class LandingStatus(StrEnum):
 
 
 class TrainStatus(StrEnum):
+    QUICK_FAILED = "quick_failed"  # stopped locally before CI
     CHECKING = "checking"
     BLOCKED = "blocked"  # checks passed, but it could not be merged: someone has to
     LANDED = "landed"

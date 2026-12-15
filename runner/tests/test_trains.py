@@ -100,6 +100,22 @@ async def test_a_branch_built_on_another_rides_along_and_landed_or_unchanged_one
     assert result.landed == ["feat-b"] and result.unchanged == ["feat-a"] and not result.merged  # nothing to check
 
 
+async def test_only_a_new_combination_needs_a_quick_check_before_github(remote, monkeypatch):
+    checked = list(heads(remote).values())
+    stacked = await trains.assemble(spec(remote, ["feat-b", "feat-d"], checked_heads=checked))
+    assert not stacked.needs_quick_check  # same tree as feat-d despite the new merge commits
+    train = spec(remote, ["feat-a", "feat-b"], checked_heads=checked, github="acme/api")
+
+    async def open_pr(*args):
+        return 42, "url"
+
+    monkeypatch.setattr(github, "open_pull_request", open_pr)
+    result = await main.assemble_train(train)
+    assert result.needs_quick_check and result.number is None and train.branch not in heads(remote)
+    published = await main.publish_train(train, result)
+    assert published.number == 42 and heads(remote)[train.branch] == result.head_sha
+
+
 async def test_a_checked_train_is_pushed_to_the_base_branch_and_its_branches_are_removed(remote):
     result = await trains.assemble(spec(remote, ["feat-a", "feat-b"]))
     state = await trains.start_check(TrainCheckSpec(credentials=Credentials(), key="p1-r1", id="ab12", command="test -f b.txt && grep -q 'from a' a.txt && echo checked"))

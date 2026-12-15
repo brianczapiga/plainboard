@@ -558,6 +558,10 @@ class RunnerClient:
         """Merge finished branches into one train (one check run for all of them)."""
         return TrainResult.model_validate((await self._github("/trains", spec.model_dump(mode="json"), 900)).json())
 
+    async def publish_train(self, spec: TrainSpec, result: TrainResult) -> TrainResult:
+        body = {"spec": spec.model_dump(mode="json"), "result": result.model_dump(mode="json")}
+        return TrainResult.model_validate((await self._github("/trains/publish", body, 400)).json())
+
     async def check_train(self, spec: TrainCheckSpec) -> JobState:
         """Start the repository's check command on the assembled train; poll it with ``job_status``."""
         return JobState.model_validate((await self._github("/trains/check", spec.model_dump(mode="json"), 60)).json())

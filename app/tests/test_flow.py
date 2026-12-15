@@ -404,6 +404,33 @@ def hand_over(client, pid: int, fake: FakeRunner, name: str, branch: str) -> Non
     wait_for(lambda: idle(client, pid))
 
 
+@pytest.mark.parametrize("land_first", [False, True])
+def test_a_failed_combined_quick_check_orders_one_repair_before_ci(client, project, land_first, monkeypatch):
+    pid = project["id"]
+    fake = team_with_branches(client, pid, ["feat-a", "feat-b"], land_first=land_first)
+    repo = client.get(f"/api/projects/{pid}/repositories").json()[0]
+    assert client.patch(f"/api/repositories/{repo['id']}", json={"quick_check_command": "./quick.sh"}).status_code == 200
+    assemble = fake.assemble_train
+
+    async def new_tree(spec):
+        result = await assemble(spec)
+        result.needs_quick_check = spec.checked_heads is not None
+        return result
+
+    monkeypatch.setattr(fake, "assemble_train", new_tree)
+    land_tick(client)
+    finish_check(client, fake, every=True)
+    assert [c.command for c in fake.check_specs] == ["./quick.sh"] and not fake.land_specs
+    (repair,) = assignments(client, pid)
+    assert repair["title"] == "Make 2 branches of api pass together"
+    assert any("combined quick check" in s.prompt and "FAILED test_login" in s.prompt for s in fake.specs)
+    fake.branches["feat-b"] = "fixed"
+    land_tick(client)
+    finish_check(client, fake)
+    assert [c.command for c in fake.check_specs] == ["./quick.sh", "./quick.sh", "./ci.sh"]
+    assert bool(fake.land_specs) == land_first
+
+
 def test_a_failed_train_goes_to_one_member_who_makes_its_branches_pass_together(client, project):
     pid = project["id"]
     fake = team_with_branches(client, pid, ["feat-a", "feat-b", "feat-c", "feat-d"])
@@ -631,6 +658,7 @@ def test_the_quick_check_runs_at_hand_over_and_a_failure_never_reaches_a_train(c
     assert "is with PlainBoard now. The quick check passed." in result
     land_tick(client)
     assert [t.members for t in fake.train_specs] == [["feat-a"]]
+    assert fake.train_specs[0].checked_heads == ["abc1234def"]
     events = [(e["kind"], e["data"].get("why") or e["data"].get("quick_check")) for e in flow_events(client, pid) if e["kind"].startswith("landing.")]
     assert events == [("landing.quick_check_failed", "failed"), ("landing.quick_check_failed", "not_as_pushed"), ("landing.handed_over", "The quick check passed.")]
 

@@ -698,11 +698,31 @@ async def assemble_train(spec: TrainSpec) -> TrainResult:
     train also gets a pull request, whose checks are that run."""
     try:
         result = await trains.assemble(spec)
-        if spec.github and result.merged:
-            heads = await trains.subjects(spec.credentials, spec.remote, spec.key, list(result.merged.values()))
-            title = spec.title or trains.merge_message(heads)
-            body = spec.body or "\n".join(f"- {subject}" for subject in heads if subject)
-            result.number, result.url = await github.open_pull_request(spec.credentials, spec.github, result.base, spec.branch, title, body)
+        if spec.github and result.merged and not result.needs_quick_check:
+            await _open_train(spec, result)
+        return result
+    except (WorkspaceError, ValueError, OSError) as exc:
+        raise HTTPException(502, str(exc)[:600]) from exc
+
+
+async def _open_train(spec: TrainSpec, result: TrainResult) -> None:
+    assert spec.github
+    heads = await trains.subjects(spec.credentials, spec.remote, spec.key, list(result.merged.values()))
+    title = spec.title or trains.merge_message(heads)
+    body = spec.body or "\n".join(f"- {subject}" for subject in heads if subject)
+    result.number, result.url = await github.open_pull_request(spec.credentials, spec.github, result.base, spec.branch, title, body)
+
+
+@app.post("/trains/publish", response_model=TrainResult)
+async def publish_train(spec: TrainSpec, result: TrainResult) -> TrainResult:
+    """Publish exactly the locally checked commit, even if a member branch has moved since."""
+    if not spec.github:
+        raise HTTPException(400, "Missing GitHub repository")
+    try:
+        pushed = await trains.land(TrainLandSpec(credentials=spec.credentials, key=spec.key, remote=spec.remote, base=spec.branch, head_sha=result.head_sha))
+        if not pushed.ok:
+            raise WorkspaceError(pushed.detail)
+        await _open_train(spec, result)
         return result
     except (WorkspaceError, ValueError, OSError) as exc:
         raise HTTPException(502, str(exc)[:600]) from exc
