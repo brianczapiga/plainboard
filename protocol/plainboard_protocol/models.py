@@ -628,6 +628,7 @@ class TrainSpec(BaseModel):
     base: str | None = None  # None: the repository's default branch
     branch: str  # the train's own branch
     members: list[str]  # branches, in the order they are merged
+    checked_heads: list[str] | None = None  # passed the quick check at hand-over; None disables the combined check
     # Leave a branch out while its head is still this commit: it failed like this before.
     skip_unchanged: dict[str, str] = Field(default_factory=dict)
     # Files in which an author resolves a conflict right now. A member that changes one of them is
@@ -641,6 +642,7 @@ class TrainSpec(BaseModel):
 
 
 class TrainResult(BaseModel):
+    needs_quick_check: bool = False  # a new tree: leave it local until the quick check passes
     base: str = ""
     head_sha: str = ""
     number: int | None = None  # the train's pull request, if it has one
@@ -664,6 +666,7 @@ class TrainCheckSpec(BaseModel):
     key: str = Field(pattern=TRAIN_KEY)
     id: str = Field(pattern=r"^[0-9a-f]+$")  # the job this becomes
     command: str
+    clean_head: str = ""  # restore this commit after a quick check, before running CI
 
 
 class TrainLandSpec(BaseModel):

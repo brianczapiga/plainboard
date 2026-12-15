@@ -66,7 +66,7 @@ def _branch(landing: Landing, numbers: dict[int, int]) -> FlowBranch:
 
 def _train(train: Train, branches: list[str]) -> FlowTrain:
     return FlowTrain(
-        id=train.id, repository_id=train.repository_id, status=train.status, direct=train.direct, size=train.size,  # type: ignore[arg-type]
+        id=train.id, repository_id=train.repository_id, status=TrainStatus.FAILED if train.status == TrainStatus.QUICK_FAILED else train.status, direct=train.direct, size=train.size,  # type: ignore[arg-type]
         started_at=train.created_at, finished_at=train.finished_at, check_seconds=train.check_seconds,
         failed_checks=[c for c in (train.failed_checks or "").split("\n") if c], repaired_group=train.group_no is not None,
         escalated=train.escalated, branches=branches,
