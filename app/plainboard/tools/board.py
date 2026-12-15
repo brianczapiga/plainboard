@@ -25,8 +25,10 @@ class ListTasksArgs(BaseModel):
     offset: int = Field(default=0, ge=0)
 
 
-class TicketRef(BaseModel):
-    number: int = Field(description="Ticket number (#)")
+class GetTaskArgs(BaseModel):
+    number: int | None = None
+    numbers: list[int] = Field(default_factory=list, max_length=10)
+    include: list[Literal["get_board_summary", "list_assignments", "list_agents", "list_jobs", "list_notes"]] = Field(default_factory=list)
 
 
 CUSTOMER_TEXTS = "The other customer languages: code -> {title, description}; customer_title/description are the default language's"
@@ -51,17 +53,9 @@ class TicketNumbers(BaseModel):
     numbers: list[int] = Field(min_length=1, max_length=200, description="Ticket numbers")
 
 
-class UpdateTasksArgs(TicketNumbers):
-    status: Status | None = None
-    priority: Priority | None = None
-    add_labels: list[str] = Field(default_factory=list)
-    remove_labels: list[str] = Field(default_factory=list)
-    archived: bool | None = Field(default=None, description="true = take off the board, false = restore")
-
-
-class UpdateTaskArgs(BaseModel):
+class UpdateTaskArgs(BaseModel, extra="forbid"):
     number: int
-    title: str | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=300)
     description: str | None = None
     customer_title: str | None = Field(default=None, max_length=CUSTOMER_TITLE_MAX, description="Public, for end users: says clearly what this is, simple words; empty = hidden")
     customer_description: str | None = Field(default=None, max_length=CUSTOMER_DESCRIPTION_MAX, description="Public, for end users: 1-2 short sentences on what they get")
@@ -70,6 +64,17 @@ class UpdateTaskArgs(BaseModel):
     priority: Priority | None = None
     labels: list[str] | None = None
     user_action: str | None = Field(default=None, max_length=USER_ACTION_MAX, description="What only the user can do (e.g. test on a phone); highlights the ticket until done; empty = clear")
+    archived: bool | None = None
+
+
+class UpdateTasksArgs(BaseModel, extra="forbid"):
+    numbers: list[int] = Field(default_factory=list, max_length=200)
+    changes: list[UpdateTaskArgs] = Field(default_factory=list, max_length=50)
+    status: Status | None = None
+    priority: Priority | None = None
+    add_labels: list[str] = Field(default_factory=list)
+    remove_labels: list[str] = Field(default_factory=list)
+    archived: bool | None = Field(default=None, description="true = take off the board, false = restore")
 
 
 class SortTicketsArgs(BaseModel):
@@ -152,10 +157,31 @@ async def get_board_summary(ctx: ToolContext, _args) -> str:
     return f"Counts: {counts}\n" + (f"Label colors: {colors}\n" if colors else "") + "\n".join(ticket_line(t) for t in open_tasks[:40]) + more
 
 
-@tool("get_task", "Full ticket: description, attachments (paths), last 10 comments, latest assignments with their reports.", TicketRef)
-async def get_task(ctx: ToolContext, args: TicketRef) -> str:
-    task = await board_service.get_task_by_number(ctx.session, ctx.project.id, args.number)
-    return await board_service.ticket_text(ctx.session, task, comment_limit=10)
+@tool("get_task", "Full ticket(s) by number or numbers, including files, last 10 comments and recent reports. Bundle other reads with include.", GetTaskArgs)
+async def get_task(ctx: ToolContext, args: GetTaskArgs) -> str:
+    if args.number is not None and args.numbers:
+        raise ToolError("Use number or numbers, not both.")
+    numbers = list(dict.fromkeys(args.numbers)) if args.number is None else [args.number]
+    if not numbers and not args.include:
+        raise ToolError("Give number, numbers or include.")
+    parts = []
+    succeeded = False
+    for name in dict.fromkeys(args.include):
+        result = await ctx.runs.execute_tool(ctx.run, name, {})
+        succeeded |= not result.is_error
+        parts.append(f"{name}: {'Error: ' if result.is_error else ''}{result.text}")
+    if numbers:
+        tasks = await board_service.tasks_by_number(ctx.session, ctx.project.id, numbers)
+        names = await board_service.agent_names(ctx.session, ctx.project.id) if tasks else {}
+        for number in numbers:
+            if number in tasks:
+                parts.append(await board_service.ticket_text(ctx.session, tasks[number], comment_limit=10, names=names))
+            else:
+                parts.append(f"Ticket #{number} not found")
+        succeeded |= bool(tasks)
+    if not succeeded:
+        raise ToolError("\n".join(parts))
+    return "\n\n".join(parts)
 
 
 @tool("get_comments", "Older ticket comments, page by page (newest first by offset).", GetCommentsArgs)
@@ -180,26 +206,44 @@ async def create_tasks(ctx: ToolContext, args: CreateTasksArgs) -> str:
     return f"Created {numbers_text(tasks)}."
 
 
-@tool("update_task", "Update ticket fields or move it to another status.", UpdateTaskArgs, roles=(MANAGER,))
+@tool("update_task", "Edit one ticket. For several use update_tasks.", UpdateTaskArgs, roles=(MANAGER,))
 async def update_task(ctx: ToolContext, args: UpdateTaskArgs) -> str:
     task = await board_service.get_task_by_number(ctx.session, ctx.project.id, args.number)
-    fields = args.model_dump(exclude_unset=True, exclude={"number"})
+    fields = args.model_dump(exclude_none=True, exclude={"number"})
     task, _ = await board_service.update_task(ctx.session, task, TaskUpdate(**fields))
     unmarked = args.status == "review" and task in await board_service.unmarked_in_review(ctx.session, ctx.project.id)
     return f"Updated: {ticket_line(task)}" + (REVIEW_HINT if unmarked else "")
 
 
-@tool("update_tasks", "Apply the same change to many tickets at once: move, set priority, add/remove labels, archive.", UpdateTasksArgs, roles=(MANAGER,))
+@tool("update_tasks", "Use numbers for one shared change, or changes for different edits (one per ticket).", UpdateTasksArgs, roles=(MANAGER,))
 async def update_tasks(ctx: ToolContext, args: UpdateTasksArgs) -> str:
-    fields = args.model_dump(exclude_unset=True, exclude={"numbers", "add_labels", "remove_labels"})
-    if not fields and not args.add_labels and not args.remove_labels:
-        raise ToolError("Nothing to change.")
+    fields = args.model_dump(exclude_none=True, exclude={"numbers", "changes", "add_labels", "remove_labels"})
+    changes: dict[int, TaskUpdate] = {}
+    if args.changes:
+        if args.numbers or fields or args.add_labels or args.remove_labels:
+            raise ToolError("Use changes alone, without numbers or shared fields.")
+        for edit in args.changes:
+            if edit.number in changes:
+                raise ToolError(f"Combine changes for #{edit.number} in one entry.")
+            data = edit.model_dump(exclude_none=True, exclude={"number"})
+            if not data:
+                raise ToolError(f"Nothing to change for #{edit.number}.")
+            changes[edit.number] = TaskUpdate(**data)
+    else:
+        if not args.numbers or not (fields or args.add_labels or args.remove_labels):
+            raise ToolError("Nothing to change.")
+        changes = dict.fromkeys(args.numbers, TaskUpdate(**fields))
     tasks, missing = await board_service.update_tasks(
-        ctx.session, ctx.project.id, args.numbers, TaskUpdate(**fields), add_labels=args.add_labels, remove_labels=args.remove_labels
+        ctx.session, ctx.project.id, changes, add_labels=args.add_labels, remove_labels=args.remove_labels
     )
     text = f"Updated {numbers_text(tasks)}." if tasks else "Nothing updated."
-    if args.status == "review" and any(t in tasks for t in await board_service.unmarked_in_review(ctx.session, ctx.project.id)):
-        text += REVIEW_HINT.replace("move it", "move them")
+    if args.changes and tasks:
+        text = "\n".join(f"Updated: {ticket_line(t)}" for t in tasks)
+    review = [t for t in tasks if changes[t.number].status == "review"]
+    if review:
+        unmarked = await board_service.unmarked_in_review(ctx.session, ctx.project.id)
+        if needs_action := [t for t in review if t in unmarked]:
+            text += f"\n{numbers_text(needs_action)}:" + REVIEW_HINT
     return text + (f" Not found: {', '.join(f'#{n}' for n in missing)}." if missing else "")
 
 

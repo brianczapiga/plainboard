@@ -68,6 +68,7 @@ class DelegateArgs(BaseModel):
         default=None, description="Reasoning effort for this assignment only; omit to use the agent's setting"
     )
     parallel: bool = Field(default=False, description="Only if the ticket already has open work and this is another, independent part of it")
+    finish_on_landing: bool = Field(default=False, description="Set true for a whole ticket finished by one branch, with no follow-up, review or message owed. PlainBoard can then close it on landing if the member confirms.")
     base_repair: bool = Field(default=False, description="This repairs a base branch that fails its checks: its branch lands while the others wait")
 
 
@@ -236,7 +237,10 @@ async def delegate(ctx: ToolContext, args: DelegateArgs) -> str:
     # A repair of a red base branch belongs to the batch that failed: PlainBoard then orders none of its own for
     # it, and lets its branch land while the other finished branches wait.
     red = await landing_service.latest_red(ctx.session, ctx.project.id) if args.base_repair else None
-    assignment = await ctx.runs.delegate(ctx.session, ctx.agent, target, args.title, args.instructions, task, effort=args.effort, train_id=red.id if red else None)
+    assignment = await ctx.runs.delegate(
+        ctx.session, ctx.agent, target, args.title, args.instructions, task, effort=args.effort, train_id=red.id if red else None,
+        finish_on_landing=args.finish_on_landing and not args.parallel and not args.base_repair,
+    )
     effort = f" (effort {args.effort})" if args.effort else ""
     limit = await project_service.parallel_limit(ctx.session, ctx.project)
     capacity = await board_service.capacity(

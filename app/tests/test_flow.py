@@ -720,6 +720,45 @@ def test_a_ticket_stays_in_flight_until_its_branch_has_landed(client, project):
     assert any("Branch feat-a is on main (one check run" in c["body"] for c in comments)
 
 
+@pytest.mark.parametrize("case", ["whole", "question", "parallel", "decision", "changed", "next", "disabled"])
+def test_only_confirmed_whole_tickets_close_on_landing(client, project, monkeypatch, case):
+    from plainboard.config import get_config
+
+    monkeypatch.setattr(get_config(), "automatic_landing_completion", case != "disabled")
+    pid = project["id"]
+    manager = manager_of(client, pid)["id"]
+    make_member(client, pid)
+    assert client.post(f"/api/projects/{pid}/repositories", json={"url": "https://gitlab.com/acme/api.git", "check_command": "./ci.sh"}).status_code == 201
+    tasks = f"/api/projects/{pid}/tasks"
+    ticket = client.post(tasks, json={"title": "Feature", "status": "todo"}).json()
+    if case == "next":
+        client.post(tasks, json={"title": "Next", "status": "todo"})
+    fake = runner(client)
+    fake.branches["feat"] = "a1"
+    report = "Which version?" if case == "question" else "Finished [complete-on-landing]"
+    instructions = 'TOOL merge_when_green {"repository":"api","branch":"feat"}\nSAY ' + report
+    chat(client, manager, delegate("dev", "Add it", instructions, ticket_number=1, finish_on_landing=True, parallel=case == "parallel"))
+    expected = 2 if case in ("whole", "changed", "decision") else 3
+    wait_for(lambda: idle(client, pid) and len(fake.specs) >= expected)
+    assert len(fake.specs) == expected
+    if case == "decision":
+        chat(client, manager, 'TOOL request_decision {"task_number":1,"question":"Release now?"}')
+        wait_for(lambda: idle(client, pid))
+    path = f"/api/tasks/{ticket['id']}"
+    if case == "changed":
+        assert client.patch(path, json={"user_action": "Try it"}).status_code == 200
+    land_tick(client)
+    finish_check(client, fake)
+    assert client.get(path).json()["status"] == ("done" if case in ("whole", "next") else "in_progress")
+    if case == "whole":
+        assert len(fake.specs) == 2
+        chat(client, manager, "SAY next")
+        wait_for(lambda: idle(client, pid))
+        assert "Finished" in last_update(fake) and "PlainBoard closed #1" in last_update(fake)
+    else:
+        assert "Landed on main" in last_update(fake)
+
+
 def test_checks_count_only_when_all_have_finished():
     from plainboard.orchestration.landing import NO_CHECKS_GRACE_SECONDS, base_moved, checks_result
 
