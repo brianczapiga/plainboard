@@ -51,35 +51,54 @@ def test_each_chunk_says_what_it_is_and_its_hash_changes_only_with_its_text():
     assert documents.prepare(Doc(kind="comment", source_id="3", ref="comment on #1", title="", body="ok", at=datetime(2026, 11, 20)), "P") == []
 
 
-def test_a_text_longer_than_the_model_reads_is_embedded_in_windows_never_cut():
+@pytest.mark.parametrize("prefix", ["", "passage: "])
+def test_a_text_longer_than_the_model_reads_is_embedded_in_windows_never_cut(tmp_path, monkeypatch, prefix):
     import asyncio
 
     import numpy as np
-    from tokenizers import Tokenizer, models, pre_tokenizers, processors
+    import onnxruntime
 
     from plainboard.services.search import embedding
 
+    # Load a tokenizer.json as shipped by the models. Its saved padding and truncation must be disabled.
     words = [f"w{i}" for i in range(60)]
-    tokenizer = Tokenizer(models.WordLevel({w: i + 3 for i, w in enumerate(words)} | {"[CLS]": 0, "[SEP]": 1, "<pad>": 2, "[UNK]": 3}, unk_token="[UNK]"))
-    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    tokenizer.post_processor = processors.TemplateProcessing(single="[CLS] $A [SEP]", special_tokens=[("[CLS]", 0), ("[SEP]", 1)])
-    widths = []
+    vocab = {word: i for i, word in enumerate(["[CLS]", "[SEP]", "<pad>", "[UNK]", "passage", ":", *words])}
+    spec = {
+        "version": "1.0",
+        "truncation": {"direction": "Right", "max_length": 12, "strategy": "LongestFirst", "stride": 0},
+        "padding": {"strategy": {"Fixed": 12}, "direction": "Right", "pad_id": 2, "pad_type_id": 0, "pad_token": "<pad>"},
+        "pre_tokenizer": {"type": "Whitespace"},
+        "post_processor": {"type": "BertProcessing", "sep": ["[SEP]", 1], "cls": ["[CLS]", 0]},
+        "model": {"type": "WordLevel", "vocab": vocab, "unk_token": "[UNK]"},
+    }
+    (tmp_path / "tokenizer.json").write_text(json.dumps(spec))
+    rows = []
 
     class Session:
         def get_inputs(self):
             return [type("I", (), {"name": "input_ids"}), type("I", (), {"name": "attention_mask"})]
 
         def run(self, _, feed):
-            widths.append(feed["input_ids"].shape[1])
+            assert feed["input_ids"].shape[1] <= 24
+            rows.extend(ids[mask.astype(bool)].tolist() for ids, mask in zip(feed["input_ids"], feed["attention_mask"], strict=True))
             return [np.repeat(feed["input_ids"][..., None].astype(np.float32), 4, axis=2)]
 
-    model = embedding.LocalOnnxEmbedder(replace(embedding.CARDS["multilingual-e5-small"], max_tokens=24, passage_prefix=""))
-    model._tokenizer, model._session, model._state = tokenizer, Session(), "ready"
+    monkeypatch.setattr(embedding.LocalOnnxEmbedder, "folder", tmp_path)
+    monkeypatch.setattr(onnxruntime, "InferenceSession", lambda *a, **kw: Session())
+    model = embedding.LocalOnnxEmbedder(replace(embedding.CARDS["multilingual-e5-small"], max_tokens=24, passage_prefix=prefix))
+    model._load()
+    model._state = "ready"
     short, long = " ".join(words[:5]), " ".join(words)
     vectors = asyncio.run(model.passages([short, long]))
-    assert model.split == 1 and max(widths) <= 24 and len(vectors) == 2  # 62 tokens: in windows of at most 24
-    windows = model._windows(long, tokenizer.encode(long), "")
-    assert windows[0].startswith("w0 ") and windows[-1].endswith(" w59") and len(windows) >= 3  # every word is in one
+    assert model.split == 1 and len(vectors) == 2
+    start = [0, 4, 5] if prefix else [0]
+    assert all(row[: len(start)] == start and row[-1] == 1 for row in rows)
+    rows.remove(start + [vocab[w] for w in words[:5]] + [1])
+    assert len(rows) >= 3
+    # The batch is sorted by length. Restore the original order using the consecutive word IDs.
+    pieces = sorted(row[len(start) : -1] for row in rows)
+    assert all(left[-2:] == right[:2] for left, right in zip(pieces, pieces[1:]))
+    assert pieces[0] + [token for piece in pieces[1:] for token in piece[2:]] == [vocab[w] for w in words]
 
 
 def test_a_markdown_file_is_cut_at_its_headings_and_each_chunk_names_its_section():
