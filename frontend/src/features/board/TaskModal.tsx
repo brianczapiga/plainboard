@@ -167,6 +167,23 @@ export function TaskModal({ taskId, onClose }: { taskId: number; onClose: () => 
               </div>
             </section>
           )}
+          {!!data.commit_refs?.length && (
+            <section>
+              <SectionTitle>{t("ticket.commitReferences")}</SectionTitle>
+              <ul className="divide-y divide-line">
+                {data.commit_refs.map(({ repository, sha, url }) => (
+                  <li key={`${repository} ${sha}`} className="flex flex-wrap items-baseline gap-x-2 py-2">
+                    <span className="min-w-0 break-all">{repository}</span>
+                    {url && /^https?:\/\//i.test(url) ? (
+                      <a className="font-mono underline" href={url} target="_blank" rel="noopener noreferrer" title={sha}>
+                        {sha.slice(0, 12)}
+                      </a>
+                    ) : <code title={sha}>{sha.slice(0, 12)}</code>}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           <Assignments assignments={data.assignments} canWrite={canWrite} />
           <Comments key={taskId} taskId={taskId} comments={data.comments} total={data.comment_count} canWrite={canWrite} />
         </div>
@@ -659,7 +676,7 @@ function Comments({ taskId, comments, total, canWrite }: { taskId: number; comme
         )}
         {shown.map((c) => {
           const agent = agentById(c.author_agent_id);
-          const author = c.author_kind === "agent" ? (agent?.name ?? t("ticket.agent")) : c.author_kind === "system" ? t("ticket.system") : t("ticket.you");
+          const author = c.author_kind === "agent" ? (agent?.name ?? t("ticket.agent")) : c.author_kind === "system" ? (c.author_name || t("ticket.system")) : t("ticket.you");
           return (
             <div key={c.id} className="flex gap-2.5">
               {agent ? (

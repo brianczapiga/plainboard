@@ -5,7 +5,7 @@ import json
 from datetime import timedelta
 
 import pytest
-from conftest import ADMIN_PASSWORD, agents_by_slug, wait_for
+from conftest import ADMIN_PASSWORD, wait_for
 from test_users import new_user, sign_in
 
 
@@ -206,13 +206,21 @@ def test_the_board_the_team_and_the_manager_through_mcp(client, project, monkeyp
     calls = db(audit)
     assert calls[0].tool == "create_ticket" and calls[0].project_id == pid and calls[0].ok
     assert any(c.tool == "get_ticket" and not c.ok and "#99" in c.error for c in calls)
-    assert len(json.dumps(mcp(client, token, "tools/list").json())) < 16000  # the tools' cost for every client
+    assert len(json.dumps(mcp(client, token, "tools/list").json())) < 17500  # the tools' cost for every client
 
 
-def test_a_token_that_runs_in_circles_is_slowed_down(client, project, monkeypatch):
-    client.app_ref.state.mcp.limit.rate = 3
+@pytest.mark.parametrize("rate", [None, 3, 0])
+def test_mcp_rate_limit(request, monkeypatch, rate):
+    if rate is None:
+        monkeypatch.delenv("PLAINBOARD_MCP_RATE_LIMIT", raising=False)
+    else:
+        monkeypatch.setenv("PLAINBOARD_MCP_RATE_LIMIT", str(rate))
+    client = request.getfixturevalue("client")
+    server = client.app_ref.state.mcp
+    assert server.limit.rate == (120 if rate is None else rate)
     token = make_token(client)
-    assert [mcp(client, token, "tools/list").status_code for _ in range(4)] == [200, 200, 200, 429]
+    expected = [200, 200, 200, 429] if rate == 3 else [200] * 4
+    assert [mcp(client, token, "tools/list").status_code for _ in range(4)] == expected
 
 
 @pytest.mark.parametrize("path", ["/api/tokens", "/api/tokens/{token_id}"])
@@ -220,3 +228,113 @@ def test_tokens_are_each_persons_own(path):
     from plainboard.services.access import Need, rule_for
 
     assert rule_for(path).read == Need.USER and rule_for(path).write == Need.USER
+
+
+@pytest.fixture
+def project_management_enabled(request, monkeypatch):
+    monkeypatch.setenv("PLAINBOARD_MCP_PROJECT_MANAGEMENT", "true")
+    return request.getfixturevalue("client")
+
+
+def test_create_project_is_opt_in(client):
+    token = make_token(client)
+    tools = mcp(client, token, "tools/list").json()["result"]["tools"]
+    assert {"create_project", "update_project", "delete_project"}.isdisjoint(tool["name"] for tool in tools)
+    assert not call(client, token, "create_project", name="External work")[0]
+
+
+def test_create_project_uses_normal_permissions_and_needs_no_repository(project_management_enabled):
+    client = project_management_enabled
+    user = new_user(client, "external")
+    sign_in(client, "external", "external-password")
+    writable = make_token(client)
+    read_only = make_token(client, read_only=True)
+    tools = mcp(client, writable, "tools/list").json()["result"]["tools"]
+    assert "create_project" in {tool["name"] for tool in tools}
+    assert not call(client, writable, "create_project", name="External work")[0]
+
+    sign_in(client, "admin", ADMIN_PASSWORD)
+    assert client.patch(f"/api/users/{user['id']}", json={"may_create_projects": True, "max_projects": 1}).status_code == 200
+    assert not call(client, read_only, "create_project", name="External work")[0]
+    ok, result = call(client, writable, "create_project", name="External work", description="External SCM")
+    assert ok, result
+    assert "external-work" in result
+    assert not call(client, writable, "create_project", name="Over quota")[0]
+
+    sign_in(client, "external", "external-password")
+    project, = client.get("/api/projects").json()
+    assert project["name"] == "External work" and project["role"] == "owner"
+    assert client.get(f"/api/projects/{project['id']}/tasks").json() == []
+    assert client.get(f"/api/projects/{project['id']}/repositories").json() == []
+
+
+def test_mcp_commit_links_work_without_scm_configuration(client, project):
+    writer = make_token(client)
+    reader = make_token(client, read_only=True)
+    ok, result = call(client, writer, "create_ticket", project=project["slug"], title="External work")
+    assert ok, result
+    task, = client.get(f"/api/projects/{project['id']}/tasks").json()
+    path = f"/api/tasks/{task['id']}"
+    ref = dict(project=project["slug"], number=task["number"], repository="scm.example/team/repo", sha="a" * 40)
+    link = "https://scm.example/team/repo/commit/" + ref["sha"]
+
+    assert not call(client, reader, "attach_commit", **ref, url=link)[0]
+    assert not call(client, writer, "attach_commit", **(ref | {"sha": "abc"}))[0]
+    assert not call(client, writer, "attach_commit", **ref, url="javascript:alert(1)")[0]
+    assert call(client, writer, "attach_commit", **ref, url=link)[0]
+    assert call(client, writer, "attach_commit", **ref, url=link)[0]
+    detail = client.get(path).json()
+    assert detail["commit_refs"] == [{"repository": ref["repository"], "sha": ref["sha"], "url": link}]
+    assert len(detail["comments"]) == 1 and detail["comments"][0]["author_name"] == "Admin"
+    ok, ticket = call(client, reader, "get_ticket", project=ref["project"], number=ref["number"])
+    assert ok and link in ticket
+
+    assert not call(client, reader, "detach_commit", **ref)[0]
+    assert call(client, writer, "detach_commit", **ref)[0]
+    assert call(client, writer, "detach_commit", **ref)[0]
+    detail = client.get(path).json()
+    assert detail["commit_refs"] == []
+    assert len(detail["comments"]) == 2
+    assert "Removed commit" in detail["comments"][-1]["body"]
+
+
+
+def test_update_project_requires_project_owner_and_write_access(project_management_enabled):
+    client = project_management_enabled
+    project = client.post("/api/projects", json={"name": "External work"}).json()
+    pid = project["id"]
+    owner = make_token(client)
+    read_only = make_token(client, read_only=True)
+    user = new_user(client, "member")
+    assert client.put(f"/api/projects/{pid}/members/{user['id']}", json={"role": "member"}).status_code == 200
+    sign_in(client, "member", "member-password")
+    member = make_token(client)
+    args = dict(project=project["slug"], name="Renamed", description="Updated description")
+    assert not call(client, member, "update_project", **args)[0]
+    assert not call(client, read_only, "update_project", **args)[0]
+    assert not call(client, owner, "update_project", project=project["slug"])[0]
+    ok, result = call(client, owner, "update_project", **args)
+    assert ok, result
+    updated = client.get(f"/api/projects/{pid}").json()
+    assert (updated["name"], updated["description"]) == ("Renamed", "Updated description")
+
+
+def test_delete_project_requires_write_access_and_uses_exact_id(project_management_enabled):
+    client = project_management_enabled
+    project = client.post("/api/projects", json={"name": "Mistaken project"}).json()
+    pid = project["id"]
+    writer = make_token(client)
+    reader = make_token(client, read_only=True)
+    user = new_user(client, "member")
+    assert client.put(f"/api/projects/{pid}/members/{user['id']}", json={"role": "member"}).status_code == 200
+    sign_in(client, "member", "member-password")
+    member = make_token(client)
+    tools = mcp(client, writer, "tools/list").json()["result"]["tools"]
+    delete = next(tool for tool in tools if tool["name"] == "delete_project")
+    assert delete["annotations"]["destructiveHint"] is True
+    assert not call(client, member, "delete_project", project_id=pid)[0]
+    assert not call(client, reader, "delete_project", project_id=pid)[0]
+    assert not call(client, writer, "delete_project", project_id=project["slug"])[0]
+    assert client.get(f"/api/projects/{pid}").status_code == 200
+    assert call(client, writer, "delete_project", project_id=pid) == (True, f"Deleted project {pid}.")
+    assert client.get(f"/api/projects/{pid}").status_code == 404

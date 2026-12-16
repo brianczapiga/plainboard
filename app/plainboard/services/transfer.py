@@ -83,6 +83,7 @@ TABLES: tuple[Table, ...] = (
     Table("dashboard_versions", ("dashboard_id", "dashboards"), {"dashboard_id": "dashboards"}),
     Table("tasks", refs=AGENT),
     Table("task_transitions"),
+    Table("task_commit_refs", ("task_id", "tasks"), {"task_id": "tasks"}),
     # Doc sites (#118): slug and domain are the installation's, so a copy gets free ones (and verifies its domain again).
     Table("doc_sites", sealed=("cloudflare_token_enc", "deepl_key_enc", "google_key_enc", "assistant_check_key_enc"), reset={"domain_verified_at": None}),
     # Signals (#227): the inbox moves with its keys and rules (a key's secret is only its hash: it works on the other side too).

@@ -272,6 +272,7 @@ export interface Comment {
   task_id: number;
   author_kind: "user" | "agent" | "system";
   author_agent_id: number | null;
+  author_name?: string | null;
   body: string;
   created_at: string;
 }
@@ -368,6 +369,7 @@ export interface Decision {
 }
 
 export interface TaskDetail extends Task {
+  commit_refs?: { repository: string; sha: string; url: string | null }[];
   /** Where the ticket stands, kept by PlainBoard from the reports; "" while it has only a few. */
   state: string;
   state_updated_at: string | null;

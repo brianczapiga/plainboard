@@ -708,6 +708,17 @@ class TaskTransition(Base):
     at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class TaskCommitRef(Base):
+    __tablename__ = "task_commit_refs"
+    __table_args__ = (UniqueConstraint("task_id", "repository", "sha"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"))
+    repository: Mapped[str] = mapped_column(String(255))
+    sha: Mapped[str] = mapped_column(String(64))
+    url: Mapped[str | None] = mapped_column(String(2083))
+
+
 class Comment(Base):
     __tablename__ = "comments"
     id: Mapped[int] = mapped_column(primary_key=True)

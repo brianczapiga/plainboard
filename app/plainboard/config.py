@@ -25,6 +25,8 @@ class Config(BaseSettings):
     password: str | None = None
     oidc_mode: Literal["local", "linked", "native"] = "local"
     oidc_issuer: str = ""
+    mcp_rate_limit: int = Field(default=120, ge=0)
+    mcp_project_management: bool = False
     oidc_client_id: str = ""
     oidc_client_secret: SecretStr = SecretStr("")
     oidc_redirect_uri: str = ""

@@ -13,6 +13,8 @@ from ..schemas import (
     AttachmentOut,
     CommentCreate,
     CommentOut,
+    CommitRefCreate,
+    CommitRefKey,
     DecisionAnswer,
     DecisionOut,
     FlowFinding,
@@ -65,6 +67,18 @@ async def create_task(project_id: int, body: TaskCreate, session: Session) -> Ta
 @router.get("/tasks/{task_id}", response_model=TaskDetail)
 async def get_task(task_id: int, session: Session) -> TaskDetail:
     return await board_service.task_detail(session, await board_service.get_task(session, task_id))
+
+
+@router.post("/tasks/{task_id}/commits")
+async def attach_commit(task_id: int, body: CommitRefCreate, session: Session, who: Who) -> dict[str, bool]:
+    task = await board_service.get_task(session, task_id)
+    return {"changed": await board_service.attach_commit(session, task, body, who.name)}
+
+
+@router.delete("/tasks/{task_id}/commits")
+async def detach_commit(task_id: int, body: CommitRefKey, session: Session, who: Who) -> dict[str, bool]:
+    task = await board_service.get_task(session, task_id)
+    return {"changed": await board_service.detach_commit(session, task, body, who.name)}
 
 
 @router.patch("/tasks/{task_id}", response_model=TaskOut)
