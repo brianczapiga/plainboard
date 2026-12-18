@@ -125,6 +125,12 @@ export function IssueSourcesEditor({ projectId }: { projectId: number }) {
                 </div>
                 {s.last_error && <p className="text-you-fg">{s.last_error}</p>}
                 <Toggle checked={s.enabled} onChange={(v) => api.patch(`${base}/${s.id}`, { enabled: v }).then(() => qc.invalidateQueries({ queryKey: qk.issues(projectId) }))} label={t("issueSources.enabled")} />
+                {s.kind === "github" && (
+                  <div className="space-y-1" data-part="issue-source-pulls">
+                    <Toggle checked={s.pulls} onChange={(v) => api.patch(`${base}/${s.id}`, { pulls: v }).then(() => qc.invalidateQueries({ queryKey: qk.issues(projectId) }))} label={t("issueSources.pulls")} />
+                    <p className="text-fg-3">{t("issueSources.pullsHint")}</p>
+                  </div>
+                )}
                 {secret?.id === s.id && (
                   <div className="space-y-1 rounded-sm bg-you-bg p-3">
                     <p className="text-you-fg">{t(s.kind === "api" ? "issueSources.copyKey" : "issueSources.copySecret")}</p>
@@ -287,23 +293,34 @@ export function IssueAutomation({ projectId }: { projectId: number }) {
   const path = `/projects/${projectId}/issue-settings`;
   const stored = useQuery({ queryKey: key, queryFn: () => api.get<IssueSettings>(path) });
   const [form, setForm] = useState<IssueSettings | null>(null);
-  /** Which events get an answer: one switched off is stored as an empty template (no answer); its text stays here until saved. */
+  /** Which events get an answer: one switched off is stored as an empty template (no answer); its text stays here until saved.
+   *  The same for pull requests (#258), whose messages are all off at first and start from a default text. */
   const [sends, setSends] = useState<Record<IssueEvent, boolean> | null>(null);
+  const [pullSends, setPullSends] = useState<Record<IssueEvent, boolean> | null>(null);
   useEffect(() => {
     if (stored.data && !form) {
       setForm(stored.data);
       setSends(Object.fromEntries(EVENTS.map((e) => [e, !!stored.data.templates[e]?.trim()])) as Record<IssueEvent, boolean>);
+      setPullSends(Object.fromEntries(EVENTS.map((e) => [e, !!stored.data.pull_templates[e]?.trim()])) as Record<IssueEvent, boolean>);
     }
   }, [stored.data, form]);
-  if (!form || !sends) return <ErrorText error={stored.error} />;
+  if (!form || !sends || !pullSends) return <ErrorText error={stored.error} />;
   const set = (patch: Partial<IssueSettings>) => setForm({ ...form, ...patch });
-  const effective = { ...form, templates: { ...form.templates, ...Object.fromEntries(EVENTS.map((e) => [e, sends[e] ? (form.templates[e] ?? "") : ""])) } };
+  const only = (texts: Record<IssueEvent, string>, on: Record<IssueEvent, boolean>) =>
+    ({ ...texts, ...Object.fromEntries(EVENTS.map((e) => [e, on[e] ? (texts[e] ?? "") : ""])) }) as Record<IssueEvent, string>;
+  const effective = { ...form, templates: only(form.templates, sends), pull_templates: only(form.pull_templates, pullSends) };
   const dirty = JSON.stringify(effective) !== JSON.stringify(stored.data);
+  const keep = (saved: Record<IssueEvent, string>, typed: Record<IssueEvent, string>) =>
+    ({ ...saved, ...Object.fromEntries(EVENTS.map((e) => [e, saved[e] || typed[e] || ""])) }) as Record<IssueEvent, string>;
   const save = async () => {
     const saved = await api.put<IssueSettings>(path, effective);
     qc.setQueryData(key, saved);
     // A switched-off event keeps its text in the field until the view is left, to switch it on again.
-    setForm({ ...saved, templates: { ...saved.templates, ...Object.fromEntries(EVENTS.map((e) => [e, saved.templates[e] || form.templates[e] || ""])) } });
+    setForm({ ...saved, templates: keep(saved.templates, form.templates), pull_templates: keep(saved.pull_templates, form.pull_templates) });
+  };
+  const switchPull = (e: IssueEvent, on: boolean) => {
+    setPullSends({ ...pullSends, [e]: on });
+    if (on && !form.pull_templates[e]?.trim()) set({ pull_templates: { ...form.pull_templates, [e]: t(`issueAutomation.pullDefault.${e}`) } });
   };
   const toggle = (field: "auto_reply" | "set_assignee" | "manager_manages") => (
     <div className="space-y-1">
@@ -334,6 +351,25 @@ export function IssueAutomation({ projectId }: { projectId: number }) {
       </div>
       {toggle("set_assignee")}
       {toggle("manager_manages")}
+      <div className="space-y-3" data-part="pull-templates">
+        <h3 className="caps border-b-2 border-fg pb-1">{t("issueAutomation.pullTemplates")}</h3>
+        <p className="text-fg-3">{t("issueAutomation.pullTemplatesHint")}</p>
+        {EVENTS.map((e) => (
+          <div key={e} className="space-y-1.5">
+            <Toggle checked={pullSends[e]} onChange={(v) => switchPull(e, v)} label={t(`issueAutomation.pullEvent.${e}`)} />
+            <p className="text-fg-3">{t(pullSends[e] ? `issueAutomation.pullEventHint.${e}` : "issueAutomation.eventOff")}</p>
+            {pullSends[e] && (
+              <Textarea
+                rows={2}
+                aria-label={t(`issueAutomation.pullEvent.${e}`)}
+                value={form.pull_templates[e] ?? ""}
+                placeholder={t("issueAutomation.eventEmpty")}
+                onChange={(ev) => set({ pull_templates: { ...form.pull_templates, [e]: ev.target.value } })}
+              />
+            )}
+          </div>
+        ))}
+      </div>
       <SaveRow dirty={dirty} onSave={save} />
     </div>
   );

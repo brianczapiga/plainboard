@@ -1780,12 +1780,24 @@ export interface IssueSource {
   token_set: boolean;
   /** The GitHub account of that token, read when it was saved. */
   token_login: string;
+  /** A GitHub source that reads its pull requests too (#258). */
+  pulls: boolean;
   /** The bot key (API) or webhook secret (GitHub): only in the answer that created it or made a new one. */
   secret?: string;
 }
 
 /** The list filter: new = nobody has looked at it yet; linked = has a ticket. */
 export type IssueFilter = "all" | "new" | "open" | "linked" | "closed";
+
+/** A pull request's state (#258). */
+export interface IssuePull {
+  head: string;
+  base: string;
+  draft: boolean;
+  merged: boolean;
+  /** Its checks: "" while it has none. */
+  checks: "" | "success" | "failure" | "pending";
+}
 
 export interface Issue {
   id: number;
@@ -1807,6 +1819,9 @@ export interface Issue {
   task_status: TaskStatus | null;
   created_at: string;
   updated_at: string;
+  /** "pull": a GitHub pull request, with its state in `pull`. */
+  kind: "issue" | "pull";
+  pull: IssuePull | null;
 }
 
 export interface IssuePage {
@@ -1840,6 +1855,8 @@ export interface IssueSettings {
   templates: Record<IssueEvent, string>;
   set_assignee: boolean;
   manager_manages: boolean;
+  /** Messages on pull requests: one is sent only while it has a text. */
+  pull_templates: Record<IssueEvent, string>;
 }
 
 /** The issue a ticket was made from. */

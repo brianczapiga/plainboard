@@ -15,6 +15,7 @@ from .registry import MANAGER, ToolContext, ToolError, tool
 
 class ListIssuesArgs(BaseModel):
     filter: Literal["new", "open", "linked", "closed", "all"] = "open"
+    kind: Literal["issue", "pull"] = Field(default="issue", description="pull: GitHub pull requests (read only for you)")
     source_id: int | None = None
     query: str = Field(default="", max_length=200, description="Words in title or text, or a number")
     offset: int = Field(default=0, ge=0)
@@ -23,14 +24,17 @@ class ListIssuesArgs(BaseModel):
 
 @tool("list_issues", "Issues from GitHub and other sources, newest change first: compact lines.", ListIssuesArgs, roles=(MANAGER,))
 async def list_issues(ctx: ToolContext, args: ListIssuesArgs) -> str:
-    found, total = await issue_service.listing(ctx.session, ctx.project.id, issue_service.Filter(args.filter, args.source_id, args.query), args.offset, args.limit)
+    found, total = await issue_service.listing(ctx.session, ctx.project.id, issue_service.Filter(args.filter, args.source_id, args.query, kind=args.kind), args.offset, args.limit)
     if not found:
         return "No issue matches." if total == 0 else f"No more: {total} match."
     sources = await issue_service.source_names(ctx.session, ctx.project.id)
     tasks = await issue_service.tasks_of(ctx.session, found)
     lines = []
     for i in found:
+        pull = i.pull or {}
         extra = "".join((
+            ", merged" if pull.get("merged") else ", draft" if pull.get("draft") else "",
+            f", checks {pull['checks']}" if pull.get("checks") else "",
             f", ticket #{tasks[i.task_id].number}" if i.task_id in tasks else "", f", {i.comment_count} comments" if i.comment_count else "", ", new" if not i.seen else "",
         ))  # fmt: skip
         lines.append(f"- {i.id} {sources[i.source_id].name} #{i.number or i.external_id} {truncate(i.title, 100)} ({i.author or '?'}, {i.state}{extra})")
@@ -50,7 +54,10 @@ async def get_issue(ctx: ToolContext, args: GetIssueArgs) -> str:
         i = await issue_service.get(ctx.session, ctx.project.id, issue_id)
         source = (await issue_service.source_names(ctx.session, ctx.project.id))[i.source_id]
         task = (await issue_service.tasks_of(ctx.session, [i])).get(i.task_id or 0)
-        head = f"Issue {i.id}: {source.name} #{i.number or i.external_id} {i.title}\nby {i.author or '?'}, {i.state}{', ticket #' + str(task.number) if task else ''}{', ' + i.url if i.url else ''}"
+        head = f"{issue_service._what(i)} {i.id}: {source.name} #{i.number or i.external_id} {i.title}\nby {i.author or '?'}, {i.state}{', ticket #' + str(task.number) if task else ''}{', ' + i.url if i.url else ''}"
+        if i.kind == "pull" and (pull := i.pull or {}):
+            head += f"\nbranch {pull.get('head') or '?'} into {pull.get('base') or '?'}{', draft' if pull.get('draft') else ''}{', merged' if pull.get('merged') else ''}"
+            head += f", checks {pull['checks']}" if pull.get("checks") else ""
         lines = [f"[{'PlainBoard' if c.outgoing else c.author or '?'} {c.created_at:%Y-%m-%d}] {truncate(c.body.strip(), 1500)}" for c in (await issue_service.comments(ctx.session, i.id))[-15:]]
         files = "\n".join(f"- {a.filename} ({a.size} bytes): {board_service.runner_path(a)}" for a in await issue_service.files(ctx.session, i.id))
         parts.append(head + f"\n\n{truncate(i.body.strip(), 6000) or '(no text)'}" + ("\n\nComments:\n" + "\n".join(lines) if lines else "") + (f"\n\nFiles:\n{files}" if files else ""))
@@ -69,6 +76,7 @@ class IssueTicketArgs(BaseModel):
 
 @tool("issue_to_ticket", "Make a ticket of an issue, linked: its later comments and files come to the ticket.", IssueTicketArgs, roles=(MANAGER,))
 async def issue_to_ticket(ctx: ToolContext, args: IssueTicketArgs) -> str:
+    _not_pull(await issue_service.get(ctx.session, ctx.project.id, args.issue_id))
     task = await issue_service.to_ticket(
         ctx.session, ctx.project.id, args.issue_id, title=args.title or "", priority=args.priority, labels=args.labels, status=args.ticket_status,
         ticket_number=args.ticket_number, by_agent_id=ctx.agent.id,
@@ -86,6 +94,11 @@ async def dismiss_issues(ctx: ToolContext, args: IssueIdsArgs) -> str:
     return f"{n} issues marked seen."
 
 
+def _not_pull(issue) -> None:  # noqa: ANN001
+    if issue.kind == "pull":
+        raise ToolError("A pull request is read only for you: only the user takes it over (its ticket then comes to you), and only the project's templates write to it.")
+
+
 def _allowed(ctx: ToolContext) -> None:
     if not issue_service.settings(ctx.project)["manager_manages"]:
         raise ToolError("The project does not let you write to issue sources (setting manager_manages is off; only the user turns it on).")
@@ -100,6 +113,7 @@ class ReplyIssueArgs(BaseModel):
 async def reply_issue(ctx: ToolContext, args: ReplyIssueArgs) -> str:
     _allowed(ctx)
     issue = await issue_service.get(ctx.session, ctx.project.id, args.issue_id)
+    _not_pull(issue)
     await issue_service.reply(ctx.session, issue, args.text, author=ctx.agent.name)
     await ctx.session.commit()
     return f"Reply queued for issue {issue.id}; it is sent within a minute."
@@ -113,6 +127,7 @@ class AssignIssueArgs(BaseModel):
 async def assign_issue(ctx: ToolContext, args: AssignIssueArgs) -> str:
     _allowed(ctx)
     issue = await issue_service.get(ctx.session, ctx.project.id, args.issue_id)
+    _not_pull(issue)
     await issue_service.assign(ctx.session, issue, "PlainBoard")
     await ctx.session.commit()
     return f"Assignee queued for issue {issue.id}."

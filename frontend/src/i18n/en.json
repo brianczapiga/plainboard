@@ -903,7 +903,27 @@
     "reply": "Reply",
     "replyPlaceholder": "Reply to the issue…",
     "replyHint": "Posted as a comment at {{source}}.",
-    "send": "Send"
+    "send": "Send",
+    "kind": "Kind",
+    "kindIssues": "Issues",
+    "kindPulls": "Pull requests",
+    "searchPulls": "Search pull requests…",
+    "pullHint": "Pull requests of the GitHub sources that detect them. The manager hears of them but never writes to them: take one over to have it finished.",
+    "pullState": { "merged": "Merged", "draft": "Draft", "takenOver": "Taken over" },
+    "emptyPulls": {
+      "all": "No pull requests yet.",
+      "new": "Nothing new.",
+      "open": "No open pull requests without a ticket.",
+      "linked": "No pull request has been taken over.",
+      "closed": "No closed pull requests."
+    },
+    "noMatchPulls": "No pull request matches.",
+    "branch": "Branch",
+    "branchInto": "{{head}} into {{base}}",
+    "checks": "Checks",
+    "checksState": { "success": "passed", "failure": "failing", "pending": "running" },
+    "takeOver": "Take over PR",
+    "takeOverHint": "Makes a ticket of the pull request, linked to it, and asks the manager to take it over. On GitHub only the messages you set are posted."
   },
   "issueSources": {
     "label": "Issue sources",
@@ -947,6 +967,8 @@
     "tokenEnter": "Paste a token",
     "tokenReplace": "Paste a new token to replace it",
     "tokenRemove": "Remove token",
+    "pulls": "Detect pull requests",
+    "pullsHint": "Also reads the repository's pull requests with their comments, reviews and checks, and tells the manager about them. Nothing becomes a ticket by itself.",
     "webhook": "Webhook address (optional)",
     "webhookHint": "At GitHub: Settings → Webhooks → Add webhook, content type application/json, events Issues and Issue comments, with the secret. Without it PlainBoard fetches regularly.",
     "botGuide": "Your own bot",
@@ -975,6 +997,19 @@
     "set_assignee": "Assign the issue to PlainBoard",
     "set_assigneeHint": "When an agent takes the ticket, the account behind the source becomes the issue's assignee (GitHub: the token's user).",
     "manager_manages": "The manager handles issues",
+    "pullTemplates": "Messages on pull requests",
+    "pullTemplatesHint": "Each is off until you switch it on. Sent with the source's token; the manager never writes to pull requests. Placeholders: {title}, {number}, {ticket}.",
+    "pullEvent": { "accepted": "Taken over", "in_progress": "Work started", "done": "Done" },
+    "pullEventHint": {
+      "accepted": "When you take the pull request over.",
+      "in_progress": "When its ticket moves to In Progress.",
+      "done": "When its ticket is done."
+    },
+    "pullDefault": {
+      "accepted": "Thanks for this pull request! We have taken it over and will finish it.",
+      "in_progress": "We are working on this pull request now.",
+      "done": "This pull request has been finished. Thanks for contributing!"
+    },
     "manager_managesHint": "It may make tickets of issues, reply and edit the templates. Off: it only tells you about new issues and comments."
   },
   "signals": {

@@ -13,8 +13,8 @@ From outside, with an "api" source's key (``Authorization: Bearer pbi_...``; the
 - ``POST /api/v1/issue-sources/{id}/github``: a GitHub source's webhook (signed with its secret): reads it at once.
 
 For people (services/access.py): sources (owners make, change and delete them, and set a GitHub source's own token,
-which is never shown again: only whether one is set and its account), issues, tickets of them, replies and
-the project's settings.
+which is never shown again: only whether one is set and its account), issues and pull requests (``kind``), tickets
+of them, replies, taking a pull request over (its manager is told and woken) and the project's settings.
 """
 
 from __future__ import annotations
@@ -28,13 +28,13 @@ from starlette.datastructures import UploadFile
 from ..models import Issue, IssueComment, IssueSource, Task
 from ..schemas import (
     AttachmentOut, IssueCommentOut, IssueDetail, IssueIdsIn, IssueOut, IssuePage, IssueReplyIn, IssueSettingsIn, IssueSettingsOut, IssueSourceIn, IssueSourceOut,
-    IssueSourcePatch, IssueTicketIn, TaskOut,
+    IssuePull, IssueSourcePatch, IssueTicketIn, TaskOut,
 )  # fmt: skip
 from ..services import board as board_service
 from ..services import issues as issue_service
 from ..services import projects as project_service
 from ..services.errors import ServiceError
-from .deps import Session, Who
+from .deps import Runs, Session, Who
 from .docs_public import _origin
 
 router = APIRouter(prefix="/api", tags=["issues"])
@@ -133,7 +133,7 @@ async def github_webhook(source_id: int, request: Request, session: Session) -> 
     body = await request.body()
     if source is None or source.kind != "github" or not issue_service.webhook_valid(source, body, request.headers.get("x-hub-signature-256")):
         raise ServiceError("Unknown source or wrong signature.", 401)
-    if request.headers.get("x-github-event") in ("issues", "issue_comment") and source.enabled:
+    if request.headers.get("x-github-event") in ("issues", "issue_comment", "pull_request", "pull_request_review", "check_run") and source.enabled:
         await issue_service.poke(session, source)
     return Response(status_code=204)
 
@@ -151,7 +151,7 @@ async def _source_outs(session, request: Request, project_id: int, items: list[I
             id=s.id, kind=s.kind, name=s.name, repo=s.repo, repository_id=s.repository_id, enabled=s.enabled, last_sync_at=s.last_sync_at, last_error=s.last_error,
             issue_count=c.get("issues", 0), open_count=c.get("open", 0), new_count=c.get("new", 0), hint=s.hint, created_at=s.created_at,
             webhook_url=f"{origin}/api/v1/issue-sources/{s.id}/github" if s.kind == "github" else "",
-            token_set=bool(s.token_enc), token_login=s.login if s.token_enc else "",
+            token_set=bool(s.token_enc), token_login=s.login if s.token_enc else "", pulls=s.pulls,
         ))  # fmt: skip
     return out
 
@@ -166,7 +166,7 @@ async def create_source(project_id: int, body: IssueSourceIn, request: Request, 
     """The answer carries the secret (an api source's key, a GitHub source's webhook secret), this once."""
     source, secret = await issue_service.create_source(
         session, project_id, body.kind, body.name, repo=body.repo, repository_id=body.repository_id, created_by=who.name, token=body.token or "",
-        transport=request.app.state.issues.transport,
+        pulls=body.pulls, transport=request.app.state.issues.transport,
     )  # fmt: skip
     (out,) = await _source_outs(session, request, project_id, [source])
     return out.model_copy(update={"secret": secret})
@@ -176,7 +176,7 @@ async def create_source(project_id: int, body: IssueSourceIn, request: Request, 
 async def update_source(project_id: int, source_id: int, body: IssueSourcePatch, request: Request, session: Session) -> IssueSourceOut:
     source = await issue_service.update_source(
         session, await issue_service.get_source(session, project_id, source_id), name=body.name, enabled=body.enabled, token=body.token,
-        transport=request.app.state.issues.transport,
+        pulls=body.pulls, transport=request.app.state.issues.transport,
     )  # fmt: skip
     return (await _source_outs(session, request, project_id, [source]))[0]
 
@@ -211,7 +211,8 @@ async def _outs(session, project_id: int, items: list[Issue]) -> list[IssueOut]:
             id=i.id, source_id=i.source_id, source_name=source.name, source_kind=source.kind, number=i.number, title=i.title, state=i.state, new=not i.seen,
             author=i.author, url=i.url, labels=i.labels or [], assignee=i.assignee, comment_count=i.comment_count, task_id=i.task_id,
             task_number=task.number if task else None, task_status=task.status if task else None,
-            created_at=i.external_created_at or i.created_at, updated_at=i.external_updated_at or i.updated_at,
+            created_at=i.external_created_at or i.created_at, updated_at=i.external_updated_at or i.updated_at, kind=i.kind,
+            pull=IssuePull(**{k: v for k, v in (i.pull or {}).items() if k in IssuePull.model_fields}) if i.kind == "pull" else None,
         ))  # fmt: skip
     return out
 
@@ -220,14 +221,15 @@ async def _outs(session, project_id: int, items: list[Issue]) -> list[IssueOut]:
 async def list_issues(
     project_id: int, session: Session, filter: str = Query(default="open", pattern="^(new|open|linked|closed|all)$"), source_id: int | None = None,
     q: str = Query(default="", max_length=200), offset: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=200),
+    kind: str = Query(default="issue", pattern="^(issue|pull)$"),
 ) -> IssuePage:  # fmt: skip
-    items, total = await issue_service.listing(session, project_id, issue_service.Filter(filter, source_id, q), offset, limit)
-    return IssuePage(items=await _outs(session, project_id, items), total=total, counts=await issue_service.counts(session, project_id))
+    items, total = await issue_service.listing(session, project_id, issue_service.Filter(filter, source_id, q, kind=kind), offset, limit)
+    return IssuePage(items=await _outs(session, project_id, items), total=total, counts=await issue_service.counts(session, project_id, kind))
 
 
 @router.get("/projects/{project_id}/issues/count")
 async def count_issues(project_id: int, session: Session) -> dict[str, int]:
-    c = await issue_service.counts(session, project_id)
+    c = await issue_service.counts(session, project_id, "")  # issues and pull requests
     return {"new": c["new"], "open": c["open"], "total": c["open"] + c["closed"]}
 
 
@@ -262,6 +264,15 @@ async def issue_to_ticket(project_id: int, issue_id: int, body: IssueTicketIn, s
     return (await board_service.task_outs(session, [task]))[0]
 
 
+@router.post("/projects/{project_id}/issues/{issue_id}/take-over", response_model=TaskOut)
+async def take_over(project_id: int, issue_id: int, session: Session, who: Who, runs: Runs) -> TaskOut:
+    """A pull request taken over: its linked ticket, and the manager told and woken."""
+    task, manager_id = await issue_service.take_over(session, project_id, issue_id, by=who.user)
+    if manager_id is not None:
+        await runs.request_wake(session, manager_id)
+    return (await board_service.task_outs(session, [task]))[0]
+
+
 @router.delete("/projects/{project_id}/issues/{issue_id}/ticket", status_code=204)
 async def unlink_ticket(project_id: int, issue_id: int, session: Session) -> Response:
     await issue_service.unlink(session, project_id, issue_id)
@@ -283,7 +294,8 @@ async def get_settings(project_id: int, session: Session) -> IssueSettingsOut:
 @router.put("/projects/{project_id}/issue-settings", response_model=IssueSettingsOut)
 async def put_settings(project_id: int, body: IssueSettingsIn, session: Session) -> IssueSettingsOut:
     changes = body.model_dump(exclude_none=True)
-    if body.templates is not None:
-        changes["templates"] = body.templates.model_dump(exclude_none=True)
+    for group in ("templates", "pull_templates"):
+        if (value := getattr(body, group)) is not None:
+            changes[group] = value.model_dump(exclude_none=True)
     return IssueSettingsOut(**await issue_service.update_settings(session, await project_service.get(session, project_id), changes))
 

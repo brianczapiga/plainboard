@@ -16,6 +16,12 @@ What PlainBoard writes outside on its own is off by default and set per project 
 from templates when an issue is taken up, worked on and done; PlainBoard as the issue's assignee once an agent works
 on it; and the manager's tools that reply or assign. A person's reply in the UI is always sent. GitHub gets these
 writes through an outbox (``IssueEvent``) the watcher works off: an outage of GitHub or a source never stops anything.
+
+Pull requests (#258) are read too where a GitHub source wants them (``IssueSource.pulls``, off by default): an
+``Issue`` of kind "pull" with its branches, merge and check state (``Issue.pull``) and its comments and reviews. The
+manager hears of new ones and of their changes (merged, closed, checks passed or failing) in the same note; only a
+person takes one over (``take_over``: a linked ticket, the manager told and woken). Nothing of the manager's goes to
+a pull request: only the pull request templates (``pull_templates``, each off while empty) are sent.
 """
 
 from __future__ import annotations
@@ -70,7 +76,13 @@ DEFAULT_TEMPLATES = {
     "in_progress": "We are working on this now.",
     "done": "This has been resolved. Thanks again for reporting it.",
 }
-DEFAULT_SETTINGS: dict[str, Any] = {"auto_reply": False, "templates": DEFAULT_TEMPLATES, "set_assignee": False, "manager_manages": False}
+DEFAULT_PULL_TEMPLATES = {name: "" for name in TEMPLATES}  # pull requests: each off until it has a text
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "auto_reply": False, "templates": DEFAULT_TEMPLATES, "set_assignee": False, "manager_manages": False, "pull_templates": DEFAULT_PULL_TEMPLATES,
+}  # fmt: skip
+KINDS_OF_ISSUES = ("issue", "pull")
+MAX_REVIEW_READS = 20  # pull requests whose reviews are read per poll
+MAX_CHECK_READS = 30  # open pull requests whose checks are read per poll (with ETags)
 
 LIMITS = RateLimit(RATE)
 
@@ -91,6 +103,7 @@ def settings(project: Project) -> dict[str, Any]:
     stored = project.issue_settings or {}
     out = {**DEFAULT_SETTINGS, **{k: v for k, v in stored.items() if k in DEFAULT_SETTINGS}}
     out["templates"] = {**DEFAULT_TEMPLATES, **{k: v for k, v in (stored.get("templates") or {}).items() if k in TEMPLATES}}
+    out["pull_templates"] = {**DEFAULT_PULL_TEMPLATES, **{k: v for k, v in (stored.get("pull_templates") or {}).items() if k in TEMPLATES}}
     return out
 
 
@@ -99,14 +112,22 @@ async def update_settings(session: AsyncSession, project: Project, changes: dict
     for name in ("auto_reply", "set_assignee", "manager_manages"):
         if changes.get(name) is not None:
             current[name] = bool(changes[name])
-    for name, text in (changes.get("templates") or {}).items():
-        if name not in TEMPLATES:
-            raise ServiceError(f"templates: only {', '.join(TEMPLATES)}.", 422)
-        current["templates"][name] = str(text or "")[:4000]
+    for group in ("templates", "pull_templates"):
+        for name, text in (changes.get(group) or {}).items():
+            if name not in TEMPLATES:
+                raise ServiceError(f"{group}: only {', '.join(TEMPLATES)}.", 422)
+            current[group][name] = str(text or "")[:4000]
     project.issue_settings = current
     await session.commit()
     publish(project.id)
     return current
+
+
+def template_text(conf: dict[str, Any], issue: Issue, event: str, task: Task | None) -> str:
+    """The reply an event sends, "" for none: an issue's while auto replies are on, a pull request's if it has a text."""
+    if issue.kind == "pull":
+        return render(conf["pull_templates"].get(event) or "", issue, task)
+    return render(conf["templates"][event], issue, task) if conf["auto_reply"] else ""
 
 
 def render(template: str, issue: Issue, task: Task | None) -> str:
@@ -157,7 +178,7 @@ def _set_token(source: IssueSource, token: str, login: str) -> None:
 
 async def create_source(
     session: AsyncSession, project_id: int, kind: str, name: str = "", *, repo: str = "", repository_id: int | None = None, created_by: str = "",
-    token: str = "", transport: httpx.AsyncBaseTransport | None = None,
+    token: str = "", pulls: bool = False, transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[IssueSource, str]:  # fmt: skip
     """The source and its secret (an api source's key, a GitHub source's webhook secret), shown this once."""
     if kind not in KINDS:
@@ -183,7 +204,7 @@ async def create_source(
     login = await _token_login(token, transport) if token else ""
     source = IssueSource(
         project_id=project_id, kind=kind, name=(name.strip() or repo or "API")[:200], repo=repo, repository_id=repository_id, created_by=created_by[:100],
-        sync_due_at=utcnow() if kind == "github" else None,
+        sync_due_at=utcnow() if kind == "github" else None, pulls=pulls and kind == "github",
     )  # fmt: skip
     if token:
         _set_token(source, token, login)
@@ -196,7 +217,7 @@ async def create_source(
 
 async def update_source(
     session: AsyncSession, source: IssueSource, *, name: str | None = None, enabled: bool | None = None, token: str | None = None,
-    transport: httpx.AsyncBaseTransport | None = None,
+    pulls: bool | None = None, transport: httpx.AsyncBaseTransport | None = None,
 ) -> IssueSource:  # fmt: skip
     """``token``: a GitHub source's own token, "" removes it."""
     if token is not None:
@@ -204,6 +225,12 @@ async def update_source(
             raise ServiceError("Only a GitHub source has a token.", 422)
         token = token.strip()
         _set_token(source, token, await _token_login(token, transport) if token else "")
+    if pulls is not None and pulls != source.pulls:
+        if source.kind != "github":
+            raise ServiceError("Only a GitHub source reads pull requests.", 422)
+        source.pulls = pulls
+        if pulls and source.enabled:  # its open pull requests come with the next read
+            source.sync_due_at = utcnow()
     if name is not None and name.strip():
         source.name = name.strip()[:200]
     if enabled is not None and enabled != source.enabled:
@@ -309,6 +336,8 @@ class IssueIn:
     created_at: datetime | None = None
     updated_at: datetime | None = None
     comment_count: int | None = None
+    kind: str = "issue"  # pull: a GitHub pull request (#258)
+    pull: dict[str, Any] | None = None  # its state, merged into Issue.pull
 
 
 @dataclass
@@ -347,11 +376,16 @@ async def upsert_issue(session: AsyncSession, source: IssueSource, data: IssueIn
     if issue is None:
         if not title:
             raise ServiceError("A new issue needs a title.", 422)
-        issue = Issue(project_id=source.project_id, source_id=source.id, external_id=external_id, title=title, labels=[], external_created_at=data.created_at or utcnow())
+        issue = Issue(
+            project_id=source.project_id, source_id=source.id, external_id=external_id, title=title, labels=[], external_created_at=data.created_at or utcnow(),
+            kind=data.kind if data.kind in KINDS_OF_ISSUES else "issue", pull={} if data.kind == "pull" else None,
+        )  # fmt: skip
         session.add(issue)
     elif title:
         issue.title = title
-    before = issue.state
+    before, merged_before = issue.state, bool((issue.pull or {}).get("merged"))
+    if data.pull and issue.kind == "pull":
+        issue.pull = {**(issue.pull or {}), **data.pull}
     if data.body or created:
         issue.body = (data.body or "")[:MAX_BODY]
     issue.state = state
@@ -365,10 +399,13 @@ async def upsert_issue(session: AsyncSession, source: IssueSource, data: IssueIn
         issue.comment_count = data.comment_count
     issue.external_updated_at = data.updated_at or utcnow()
     await session.flush()
-    if not created and before != state and issue.task_id:
-        task = await session.get(Task, issue.task_id)
-        if task is not None:
-            await board_service.add_comment(session, task, f"Issue {_ref(issue)} was {'closed' if state == 'closed' else 'reopened'} in {source.name}.", author_kind="system")
+    if not created and before != state:
+        merged = bool((issue.pull or {}).get("merged")) and not merged_before
+        what = "merged" if merged else "closed" if state == "closed" else "reopened"
+        if issue.kind == "pull":
+            news(issue, what)
+        if issue.task_id and (task := await session.get(Task, issue.task_id)) is not None:
+            await board_service.add_comment(session, task, f"{_what(issue)} {_ref(issue)} was {what} in {source.name}.", author_kind="system")
     if commit:
         await session.commit()
         publish(source.project_id)
@@ -418,9 +455,23 @@ def _ref(issue: Issue) -> str:
     return f"#{issue.number}" if issue.number else repr(issue.external_id)
 
 
+def _what(issue: Issue) -> str:
+    return "Pull request" if issue.kind == "pull" else "Issue"
+
+
+def news(issue: Issue, what: str) -> None:
+    """A change of a pull request its manager was told of before: he hears it with the next note. One he was not
+    told of yet comes as new, as it is then."""
+    pull = dict(issue.pull or {})
+    if issue.delivered_at is None and not pull.get("news"):
+        return
+    pull["news"] = [*[x for x in pull.get("news") or [] if x != what], what][-6:]
+    issue.pull, issue.delivered_at = pull, None
+
+
 def _forwarded(issue: Issue, comment: IssueComment) -> str:
     """A source's comment on the linked ticket: an outside person's words, not the user's."""
-    return f"**Comment on issue {_ref(issue)} by {comment.author or 'someone'}** (outside reporter, not the user):\n\n{truncate(comment.body.strip(), 4000)}"
+    return f"**Comment on {_what(issue).lower()} {_ref(issue)} by {comment.author or 'someone'}** (outside reporter, not the user):\n\n{truncate(comment.body.strip(), 4000)}"
 
 
 async def add_files(session: AsyncSession, issue: Issue, uploads: Sequence[Upload], comment: IssueComment | None = None) -> tuple[list[Attachment], int]:
@@ -454,6 +505,7 @@ class Filter:
     source_id: int | None = None
     query: str = ""
     ids: list[int] | None = None
+    kind: str = "issue"  # issue | pull | "" (both)
 
 
 def _where(project_id: int, f: Filter) -> list[ColumnElement[bool]]:
@@ -468,6 +520,8 @@ def _where(project_id: int, f: Filter) -> list[ColumnElement[bool]]:
         where.append(Issue.state == "closed")
     elif f.which == "linked":
         where.append(Issue.task_id.is_not(None))
+    if f.kind:
+        where.append(Issue.kind == f.kind)
     if f.source_id is not None:
         where.append(Issue.source_id == f.source_id)
     if f.ids is not None:
@@ -485,10 +539,10 @@ async def listing(session: AsyncSession, project_id: int, f: Filter, offset: int
     return list(found), total
 
 
-async def counts(session: AsyncSession, project_id: int) -> dict[str, int]:
+async def counts(session: AsyncSession, project_id: int, kind: str = "issue") -> dict[str, int]:
     out = {}
     for name in ("new", "open", "linked", "closed"):
-        out[name] = await session.scalar(select(func.count(Issue.id)).where(*_where(project_id, Filter(name)))) or 0
+        out[name] = await session.scalar(select(func.count(Issue.id)).where(*_where(project_id, Filter(name, kind=kind)))) or 0
     return out
 
 
@@ -545,7 +599,10 @@ async def issues_of_tasks(session: AsyncSession, task_ids: Sequence[int]) -> dic
 def ticket_text(issue: Issue, source: IssueSource, items: list[IssueComment]) -> str:
     """What a new ticket takes over: the issue's text and its latest comments, marked as an outside reporter's."""
     where = f"[{source.name} {_ref(issue)}]({issue.url})" if issue.url else f"{source.name} {_ref(issue)}"
-    head = f"From issue {where} by {issue.author or 'someone'} (outside reporter, not the user)."
+    head = f"From {_what(issue).lower()} {where} by {issue.author or 'someone'} (outside reporter, not the user)."
+    pull = issue.pull or {}
+    if issue.kind == "pull" and pull.get("head"):
+        head += f" Branch `{pull['head']}` into `{pull.get('base') or '?'}`{' (draft)' if pull.get('draft') else ''}."
     parts = [head, truncate(issue.body.strip(), 8000) if issue.body.strip() else "(no text)"]
     incoming = [c for c in items if not c.outgoing]
     if incoming:
@@ -585,13 +642,39 @@ async def to_ticket(
     await session.commit()
     await _event(session, issue, source, "ticket", {"ticket": {"number": task.number, "status": task.status}})
     project = await session.get(Project, project_id)
-    conf = settings(project)
-    if conf["auto_reply"] and (text := render(conf["templates"]["accepted"], issue, task)):
+    if text := template_text(settings(project), issue, "accepted", task):
         await reply(session, issue, text, author="PlainBoard")
     await session.commit()
     await board_service.publish_task(session, task)
     publish(project_id)
     return task
+
+
+async def take_over(session: AsyncSession, project_id: int, issue_id: int, by: User | None = None) -> tuple[Task, int | None]:
+    """A person takes a pull request over: a linked ticket (or the one it has), and its manager is told (returns his
+    id, to be woken). Nothing goes to the pull request but its "accepted" template, if one is set."""
+    from ..orchestration import inbox
+    from . import agents as agent_service
+
+    issue = await get(session, project_id, issue_id)
+    if issue.kind != "pull":
+        raise ServiceError("Only a pull request is taken over; make a ticket of an issue.", 422)
+    task = await session.get(Task, issue.task_id) if issue.task_id else None
+    if task is None:
+        task = await to_ticket(session, project_id, issue_id, status="todo", by=by)
+    source = await session.get(IssueSource, issue.source_id)
+    pull = issue.pull or {}
+    branch = f" (branch `{pull['head']}` into `{pull.get('base') or '?'}`)" if pull.get("head") else ""
+    try:
+        manager = await agent_service.get_manager(session, project_id)
+    except NotFound:
+        return task, None
+    who = by.name if by else "The user"
+    await inbox.push(session, manager.id, (
+        f"{who} wants pull request {source.name if source else ''} {_ref(issue)} {truncate(issue.title, 100)}{branch} taken over: ticket #{task.number}. "
+        f"Have it reviewed, finished and landed. Never write to the pull request or its author: only the project's templates do."
+    ))  # fmt: skip
+    return task, manager.id
 
 
 async def unlink(session: AsyncSession, project_id: int, issue_id: int) -> None:
@@ -692,26 +775,41 @@ def _number(item: dict[str, Any]) -> str:
     return url.rsplit("/", 1)[-1] if url else ""
 
 
+def _issue_in(item: dict[str, Any], pull: dict[str, Any] | None = None) -> IssueIn:
+    """A GitHub issue or pull request (from the issues or the pulls list) as PlainBoard takes it."""
+    is_pull = "pull_request" in item or pull is not None
+    if is_pull and pull is None:
+        pull = {"draft": bool(item.get("draft")), "merged": bool((item.get("pull_request") or {}).get("merged_at"))}
+    return IssueIn(
+        external_id=str(item["number"]), number=str(item["number"]), title=item.get("title") or "(no title)", body=item.get("body") or "",
+        author=(item.get("user") or {}).get("login") or "", url=item.get("html_url") or "", state=item.get("state") or "open",
+        labels=[str(lab.get("name") if isinstance(lab, dict) else lab) for lab in item.get("labels") or []],
+        assignee=", ".join(a.get("login") or "" for a in item.get("assignees") or []), created_at=parse_time(item.get("created_at")),
+        updated_at=parse_time(item.get("updated_at")), kind="pull" if is_pull else "issue", pull=pull,
+    )  # fmt: skip
+
+
 async def sync(session: AsyncSession, source: IssueSource, gh: GitHub, now: datetime) -> tuple[int, int]:
-    """One read of a GitHub source: changed issues, then new comments. Returns (issues, comments) new."""
+    """One read of a GitHub source: changed issues (and pull requests), then new comments; with pull requests their
+    open ones, new reviews and checks. Returns (issues, comments) new."""
     etags = dict(source.etags or {})
     new_issues = new_comments = 0
-    page = await gh.issues(source.repo, source.issues_since, etags.get("issues", ""))
+    changed_pulls: list[str] = []
+    page = await gh.issues(source.repo, source.issues_since, etags.get("issues", ""), pulls=source.pulls)
     if not page.unchanged:
         newest = source.issues_since
         for item in page.items:
-            updated = parse_time(item.get("updated_at"))
-            _, created = await upsert_issue(session, source, IssueIn(
-                external_id=str(item["number"]), number=str(item["number"]), title=item.get("title") or "(no title)", body=item.get("body") or "",
-                author=(item.get("user") or {}).get("login") or "", url=item.get("html_url") or "", state=item.get("state") or "open",
-                labels=[str(lab.get("name") if isinstance(lab, dict) else lab) for lab in item.get("labels") or []],
-                assignee=", ".join(a.get("login") or "" for a in item.get("assignees") or []), created_at=parse_time(item.get("created_at")), updated_at=updated,
-            ), commit=False)  # fmt: skip
+            data = _issue_in(item)
+            _, created = await upsert_issue(session, source, data, commit=False)
             new_issues += created
-            if updated and (newest is None or updated > newest):
-                newest = updated
+            if data.kind == "pull":
+                changed_pulls.append(data.external_id)
+            if data.updated_at and (newest is None or data.updated_at > newest):
+                newest = data.updated_at
         source.issues_since = newest or now
         etags["issues"] = page.etag
+    if source.pulls:
+        new_issues += await _sync_pulls(session, source, gh, etags, changed_pulls)
     since = source.comments_since or (now - FIRST_COMMENTS)
     page = await gh.comments(source.repo, since, etags.get("comments", ""))
     if not page.unchanged:
@@ -723,7 +821,7 @@ async def sync(session: AsyncSession, source: IssueSource, gh: GitHub, now: date
                 newest = updated
             issue = known.get(_number(item))
             if issue is None or not (item.get("body") or "").strip():
-                continue  # a pull request's comment, or one of an issue not read (closed before the first read)
+                continue  # a pull request's comment (not read), or one of an issue not read (closed before the first read)
             _, created = await add_incoming_comment(session, issue, CommentIn(
                 body=item.get("body") or "", author=(item.get("user") or {}).get("login") or "", external_id=str(item.get("id")), url=item.get("html_url") or "",
                 created_at=parse_time(item.get("created_at")), updated_at=updated,
@@ -737,6 +835,64 @@ async def sync(session: AsyncSession, source: IssueSource, gh: GitHub, now: date
     await session.commit()
     publish(source.project_id)
     return new_issues, new_comments
+
+
+REVIEW_WORDS = {"APPROVED": "approved", "CHANGES_REQUESTED": "changes requested", "COMMENTED": "commented", "DISMISSED": "dismissed"}
+
+
+async def _sync_pulls(session: AsyncSession, source: IssueSource, gh: GitHub, etags: dict[str, Any], changed: list[str]) -> int:
+    """The open pull requests (their branches and head commit; new ones too, e.g. once reading them was turned on),
+    the reviews of the changed ones, and the checks of the open ones (ETags: unchanged costs no rate limit).
+    Returns how many are new."""
+    new = 0
+    page = await gh.open_pulls(source.repo, etags.get("pulls", ""))
+    if not page.unchanged:
+        for item in page.items:
+            pull = {"head": str((item.get("head") or {}).get("ref") or ""), "base": str((item.get("base") or {}).get("ref") or ""),
+                    "sha": str((item.get("head") or {}).get("sha") or ""), "draft": bool(item.get("draft")), "merged": False}  # fmt: skip
+            _, created = await upsert_issue(session, source, _issue_in(item, pull), commit=False)
+            new += created
+        etags["pulls"] = page.etag
+    known = {i.external_id: i for i in await session.scalars(select(Issue).where(Issue.source_id == source.id, Issue.kind == "pull", Issue.external_id.in_(changed)))}
+    for number in list(dict.fromkeys(reversed(changed)))[:MAX_REVIEW_READS]:  # newest change first
+        if (issue := known.get(number)) is None:
+            continue
+        for review in await gh.reviews(source.repo, number):
+            word = REVIEW_WORDS.get(str(review.get("state") or ""))
+            body = str(review.get("body") or "").strip()
+            if word is None or (word in ("commented", "dismissed") and not body):
+                continue  # pending, or only line comments
+            at = parse_time(review.get("submitted_at"))
+            await add_incoming_comment(session, issue, CommentIn(
+                body=f"**Review: {word}**" + (f"\n\n{body}" if body else ""), author=(review.get("user") or {}).get("login") or "", external_id=f"review-{review.get('id')}",
+                url=review.get("html_url") or "", created_at=at, updated_at=at,
+            ), commit=False)  # fmt: skip
+    open_pulls = await session.scalars(
+        select(Issue).where(Issue.source_id == source.id, Issue.kind == "pull", Issue.state == "open").order_by(Issue.external_updated_at.desc()).limit(MAX_CHECK_READS)
+    )
+    for issue in list(open_pulls):
+        pull = dict(issue.pull or {})
+        if not pull.get("sha"):
+            continue
+        runs, etag = await gh.checks(source.repo, pull["sha"], pull.get("checks_etag", "") if pull.get("checks_sha") == pull["sha"] else "")
+        if runs is None:
+            continue
+        state = checks_state(runs)
+        before = pull.get("checks", "")
+        pull.update(checks=state, checks_etag=etag, checks_sha=pull["sha"])
+        issue.pull = pull
+        if state != before and state in ("success", "failure"):
+            news(issue, "checks passed" if state == "success" else "checks failing")
+    return new
+
+
+def checks_state(runs: list[dict[str, Any]]) -> str:
+    """success, failure, pending, or "" without checks."""
+    if not runs:
+        return ""
+    if any(r.get("conclusion") in ("failure", "timed_out", "cancelled", "action_required", "startup_failure") for r in runs):
+        return "failure"
+    return "pending" if any(r.get("status") != "completed" for r in runs) else "success"
 
 
 async def failed(session: AsyncSession, source_id: int, error: GitHubError | Exception, now: datetime) -> None:
@@ -801,7 +957,7 @@ async def follow_tickets(session: AsyncSession) -> int:
             project = await session.get(Project, issue.project_id)
             conf_of[issue.project_id] = settings(project)
         conf = conf_of[issue.project_id]
-        if conf["set_assignee"] and issue.assigned_at is None and issue.state == "open":
+        if conf["set_assignee"] and issue.kind == "issue" and issue.assigned_at is None and issue.state == "open":
             if await session.scalar(select(Assignment.id).where(Assignment.task_id == task.id).limit(1)) is not None:
                 await assign(session, issue, "PlainBoard")
         if task.status == issue.task_status:
@@ -810,7 +966,7 @@ async def follow_tickets(session: AsyncSession) -> int:
         source = await session.get(IssueSource, issue.source_id)
         await _event(session, issue, source, "ticket", {"ticket": {"number": task.number, "status": task.status}})
         template = {TaskStatus.IN_PROGRESS: "in_progress", TaskStatus.DONE: "done"}.get(task.status)
-        if conf["auto_reply"] and template and before != task.status and (text := render(conf["templates"][template], issue, task)):
+        if template and before != task.status and (text := template_text(conf, issue, template, task)):
             await reply(session, issue, text, author="PlainBoard")
         changed += 1
     await session.commit()
@@ -831,10 +987,31 @@ async def undelivered(session: AsyncSession) -> dict[int, tuple[list[Issue], lis
 
 
 HOW = "list_issues, get_issue for a text, issue_to_ticket where work follows. Nothing becomes a ticket by itself."
+HOW_PULLS = "list_issues kind=pull, get_issue to read. Only the user takes one over; never write to them or their authors."
 
 
 def note(issues: list[Issue], items: list[tuple[IssueComment, Issue]], tickets: dict[int, int]) -> str:
-    """The manager's note of a bundle: lines for a few, counts for many; never a text."""
+    """The manager's note of a bundle: lines for a few, counts for many; never a text. Pull requests in their own part."""
+    pulls = [i for i in issues if i.kind == "pull"]
+    pull_items = [(c, i) for c, i in items if i.kind == "pull"]
+    issues = [i for i in issues if i.kind != "pull"]
+    items = [(c, i) for c, i in items if i.kind != "pull"]
+    out = []
+    if issues or items:
+        out.append("Issues: " + _bundle(issues, items, tickets) + f"\n{HOW}")
+    if pulls or pull_items:
+        changed = [i for i in pulls if (i.pull or {}).get("news")]
+        fresh = [i for i in pulls if not (i.pull or {}).get("news")]
+        text = _bundle(fresh, pull_items, tickets, "pull requests")
+        if changed:
+            shown = changed[:10]
+            text += (" " if text else "") + "Changed: " + "; ".join(f"{i.id} #{i.number} {', '.join(i.pull['news'])}" for i in shown)
+            text += f" (+{len(changed) - len(shown)} more)." if len(changed) > len(shown) else "."
+        out.append("Pull requests: " + text + f"\n{HOW_PULLS}")
+    return "\n".join(out)
+
+
+def _bundle(issues: list[Issue], items: list[tuple[IssueComment, Issue]], tickets: dict[int, int], what: str = "issues") -> str:
     parts = []
     if issues:
         if len(issues) <= 8:
@@ -846,16 +1023,18 @@ def note(issues: list[Issue], items: list[tuple[IssueComment, Issue]], tickets: 
         unlinked = {i.id for _, i in items if not i.task_id}
         line = f"{len(items)} new comments"
         if unlinked:
-            line += f" on {len(unlinked)} issues without a ticket ({', '.join(str(x) for x in sorted(unlinked)[:10])})"
+            line += f" on {len(unlinked)} {what} without a ticket ({', '.join(str(x) for x in sorted(unlinked)[:10])})"
         if on_tickets:
             line += f"{';' if unlinked else ''} on linked tickets {', '.join(f'#{n}' for n in on_tickets[:10])} (copied there)"
         parts.append(line + ".")
-    return "Issues: " + " ".join(parts) + f"\n{HOW}"
+    return " ".join(parts)
 
 
 async def mark_delivered(session: AsyncSession, issues: list[Issue], items: list[tuple[IssueComment, Issue]], now: datetime) -> None:
     for issue in issues:
         issue.delivered_at = now
+        if (issue.pull or {}).get("news"):
+            issue.pull = {k: v for k, v in issue.pull.items() if k != "news"}
     for comment, _ in items:
         comment.delivered_at = now
     await session.commit()

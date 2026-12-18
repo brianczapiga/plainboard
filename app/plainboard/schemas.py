@@ -1086,12 +1086,14 @@ class IssueSourceIn(BaseModel):
     repo: str = Field(default="", max_length=200)  # github: owner/name
     repository_id: int | None = None  # github: a repository of the project (its token, its GitHub name)
     token: str | None = Field(default=None, max_length=500)  # github: its own token (issues read and write)
+    pulls: bool = False  # github: read its pull requests too (#258)
 
 
 class IssueSourcePatch(BaseModel):
     name: str | None = Field(default=None, max_length=200)
     enabled: bool | None = None
     token: str | None = Field(default=None, max_length=500)  # github: its own token; "" removes it
+    pulls: bool | None = None
 
 
 class IssueSourceOut(BaseModel):
@@ -1110,8 +1112,19 @@ class IssueSourceOut(BaseModel):
     webhook_url: str = ""
     token_set: bool = False  # github: an own token (never shown)
     token_login: str = ""  # its GitHub account, read when it was saved
+    pulls: bool = False  # github: its pull requests are read too
     created_at: UTCDateTime
     secret: str | None = None  # this once, when made or renewed
+
+
+class IssuePull(BaseModel):
+    """A pull request's state (#258): its branches, draft, merged, its checks (success|failure|pending|"")."""
+
+    head: str = ""
+    base: str = ""
+    draft: bool = False
+    merged: bool = False
+    checks: str = ""
 
 
 class IssueOut(BaseModel):
@@ -1133,6 +1146,8 @@ class IssueOut(BaseModel):
     task_status: str | None = None
     created_at: UTCDateTime
     updated_at: UTCDateTime
+    kind: str = "issue"  # issue | pull
+    pull: IssuePull | None = None
 
 
 class IssueCommentOut(BaseModel):
@@ -1184,6 +1199,7 @@ class IssueSettingsIn(BaseModel):
     templates: IssueTemplates | None = None
     set_assignee: bool | None = None
     manager_manages: bool | None = None
+    pull_templates: IssueTemplates | None = None  # pull requests: each sent only with a text (#258)
 
 
 class IssueSettingsOut(BaseModel):
@@ -1191,6 +1207,7 @@ class IssueSettingsOut(BaseModel):
     templates: dict[str, str]
     set_assignee: bool
     manager_manages: bool
+    pull_templates: dict[str, str]
 
 
 class RetentionCount(BaseModel):

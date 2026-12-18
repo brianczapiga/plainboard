@@ -2,8 +2,8 @@
 
 Every tick: GitHub sources that are due are read (every ``issues.POLL_EVERY``, at once after their webhook; a
 failure waits longer each time and stays visible on the source); the outbox goes to GitHub (replies, assignees);
-linked tickets' status changes go to their sources; and managers hear of new issues and comments in one note per
-project at most every ``NOTE_EVERY``. Only new issues wake a manager, at most once every ``WAKE_EVERY``; comments come
+linked tickets' status changes go to their sources; and managers hear of new issues and comments (and pull requests and
+their changes, #258) in one note per project at most every ``NOTE_EVERY``. Only new issues wake a manager, at most once every ``WAKE_EVERY``; comments come
 with his next turn. Every step stands alone: a source that is down never stops the others or any other work.
 """
 
@@ -136,7 +136,7 @@ class IssueWatcher:
                 await inbox.push(s, manager.id, issue_service.note(issues, comments, tickets))
                 await issue_service.mark_delivered(s, issues, comments, now)
                 self._noted[project_id] = now
-                fresh = any(not i.task_id for i in issues)
+                fresh = any(not i.task_id and not (i.pull or {}).get("news") for i in issues)  # changes of pull requests only come with his next turn
                 wake = fresh and not ((woken := self._woken.get(project_id)) and now - woken < WAKE_EVERY)
                 if wake:
                     self._woken[project_id] = now

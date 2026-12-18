@@ -249,3 +249,94 @@ def test_a_github_source_uses_its_own_token_which_is_never_shown(client, project
     assert calls and all(c[3] == "Bearer ghp_project" for c in calls)
     api = source(client, pid, kind="api", name="Bot")
     assert client.patch(f"/api/projects/{pid}/issue-sources/{api['id']}", json={"token": "x"}).status_code == 422
+
+
+def pulls_transport(calls: list, state: dict):
+    """A repository with issue 7 and pull request 8; ``state`` changes what GitHub answers (merged, checks)."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path, etag = request.url.path, request.headers.get("if-none-match")
+        calls.append((request.method, path, etag, request.content.decode() if request.method == "POST" else None))
+        merged = state.get("merged")
+        pr = {"number": 8, "title": "Add dark mode", "body": "Adds it", "state": "closed" if merged else "open", "user": {"login": "dev"}, "html_url": "https://github.com/o/r/pull/8",
+              "labels": [], "assignees": [], "draft": False, "pull_request": {"merged_at": "2026-12-03T10:00:00Z" if merged else None},
+              "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-03T10:00:00Z" if merged else "2026-12-02T11:00:00Z"}  # fmt: skip
+        if path == "/repos/o/r/issues":
+            return httpx.Response(200, json=[{"number": 7, "title": "Crash", "state": "open", "updated_at": "2026-12-02T10:00:00Z"}, pr], headers={"etag": f'"i{merged}"'})
+        if path == "/repos/o/r/issues/comments":
+            return httpx.Response(200, json=[{"id": 502, "issue_url": "https://api.github.com/repos/o/r/issues/8", "body": "Looks good", "user": {"login": "cat"},
+                                              "created_at": "2026-12-02T12:00:00Z", "updated_at": "2026-12-02T12:00:00Z"}], headers={"etag": '"c1"'})  # fmt: skip
+        if path == "/repos/o/r/pulls":
+            if etag == '"p1"':
+                return httpx.Response(304)
+            body = [] if merged else [{**pr, "head": {"ref": "dark-mode", "sha": "abc"}, "base": {"ref": "main"}}]
+            return httpx.Response(200, json=body, headers={"etag": '"p1"'})
+        if path == "/repos/o/r/pulls/8/reviews":
+            return httpx.Response(200, json=[{"id": 70, "state": "APPROVED", "body": "", "user": {"login": "lead"}, "submitted_at": "2026-12-02T13:00:00Z"}])
+        if path == "/repos/o/r/commits/abc/check-runs":
+            checks = state.get("checks", "in_progress")
+            if etag == f'"k{checks}"':
+                return httpx.Response(304)
+            run = {"status": "completed", "conclusion": "success"} if checks == "success" else {"status": "in_progress", "conclusion": None}
+            return httpx.Response(200, json={"total_count": 1, "check_runs": [run]}, headers={"etag": f'"k{checks}"'})
+        if request.method == "POST" and path == "/repos/o/r/issues/8/comments":
+            return httpx.Response(201, json={"id": 901, "html_url": "x"})
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    return httpx.MockTransport(handle)
+
+
+def test_pull_requests_are_read_when_wanted_told_to_the_manager_and_taken_over_by_a_person(client, project):
+    pid = project["id"]
+    client.patch(f"/api/projects/{pid}", json={"github_token": "ghp_test"})
+    manager = manager_of(client, pid)
+    calls: list = []
+    state: dict = {}
+    client.app_ref.state.issues.transport = pulls_transport(calls, state)
+    src = source(client, pid, kind="github", repo="o/r")
+    assert src["pulls"] is False
+    tick(client)
+    assert client.get(f"/api/projects/{pid}/issues?kind=pull&filter=all").json()["total"] == 0  # off by default
+    assert not any(p.startswith("/repos/o/r/pulls") for _, p, *_ in calls)
+
+    assert client.patch(f"/api/projects/{pid}/issue-sources/{src['id']}", json={"pulls": True}).json()["pulls"] is True
+    tick(client, 11)
+    page = client.get(f"/api/projects/{pid}/issues?kind=pull").json()
+    (pr,) = page["items"]
+    assert (pr["kind"], pr["number"], pr["pull"]) == ("pull", "8", {"head": "dark-mode", "base": "main", "draft": False, "merged": False, "checks": "pending"})
+    assert page["counts"]["open"] == 1 and [i["number"] for i in client.get(f"/api/projects/{pid}/issues").json()["items"]] == ["7"]
+    assert client.get(f"/api/projects/{pid}/issues/count").json()["total"] == 2
+    detail = client.get(f"/api/projects/{pid}/issues/{pr['id']}").json()
+    assert [c["body"] for c in detail["comments"]] == ["Looks good", "**Review: approved**"]
+    note = [t for t in inbox_of(client, manager["id"]) if "Pull requests:" in t][-1]
+    assert "Add dark mode" in note and "never write" in note
+
+    # The manager reads them but never writes to them nor makes tickets of them.
+    client.put(f"/api/projects/{pid}/issue-settings", json={"manager_manages": True})
+    assert "dark-mode into main" in manager_tool(client, pid, f'TOOL get_issue {{"ids": [{pr["id"]}]}}')
+    assert "read only" in manager_tool(client, pid, f'TOOL reply_issue {{"issue_id": {pr["id"]}, "text": "hi"}}')
+    assert "read only" in manager_tool(client, pid, f'TOOL issue_to_ticket {{"issue_id": {pr["id"]}}}')
+    assert "Add dark mode" in manager_tool(client, pid, 'TOOL list_issues {"kind": "pull"}')
+
+    # Checks passing and the merge reach him as changes in the next bundles.
+    state["checks"] = "success"
+    tick(client, 22)
+    assert f"Changed: {pr['id']} #8 checks passed." in inbox_of(client, manager["id"])[-1]
+    assert client.get(f"/api/projects/{pid}/issues/{pr['id']}").json()["pull"]["checks"] == "success"
+
+    # Taken over by a person: a linked ticket, the manager told; only the set template goes to GitHub.
+    put = client.put(f"/api/projects/{pid}/issue-settings", json={"pull_templates": {"accepted": "We take {title} over."}}).json()
+    assert put["pull_templates"] == {"accepted": "We take {title} over.", "in_progress": "", "done": ""}
+    task = client.post(f"/api/projects/{pid}/issues/{pr['id']}/take-over").json()
+    assert task["issue"]["id"] == pr["id"] and task["status"] == "todo"
+    assert "Branch `dark-mode` into `main`" in client.get(f"/api/tasks/{task['id']}").json()["description"]
+    assert f"wants pull request o/r #8 Add dark mode (branch `dark-mode` into `main`) taken over: ticket #{task['number']}" in inbox_of(client, manager["id"])[-1]
+    assert client.post(f"/api/projects/{pid}/issues/{(client.get(f'/api/projects/{pid}/issues').json()['items'][0]['id'])}/take-over").status_code == 422
+    calls.clear()
+    state["merged"] = True
+    client.patch(f"/api/tasks/{task['id']}", json={"status": "in_progress"})  # no in_progress template: nothing sent
+    tick(client, 34)
+    posted = [json.loads(c[3])["body"] for c in calls if c[0] == "POST"]
+    assert posted == ["We take Add dark mode over."]
+    assert client.get(f"/api/projects/{pid}/issues/{pr['id']}").json()["pull"]["merged"] is True
+    assert any("Pull request #8 was merged" in c["body"] for c in client.get(f"/api/tasks/{task['id']}").json()["comments"])
