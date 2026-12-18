@@ -433,6 +433,7 @@ class IssueSource(Timestamps, Base):
     login: Mapped[str] = mapped_column(String(200), default="")  # the token's account (set as assignee)
     # github: its own token (encrypted; never shown again), before the repository's, project's or installation's
     token_enc: Mapped[str | None] = mapped_column(Text)
+    pulls: Mapped[bool] = mapped_column(Boolean, default=False)  # github: its pull requests are read too (#258)
 
 
 class Issue(Timestamps, Base):
@@ -445,6 +446,9 @@ class Issue(Timestamps, Base):
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     source_id: Mapped[int] = mapped_column(ForeignKey("issue_sources.id", ondelete="CASCADE"), index=True)
     external_id: Mapped[str] = mapped_column(String(200))  # github: its number; api: the sender's id
+    kind: Mapped[str] = mapped_column(String(10), default="issue")  # issue | pull (a GitHub pull request, #258)
+    # pull: head, base, sha, draft, merged, checks (success|failure|pending|""), checks_etag, news (changes not told yet)
+    pull: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     number: Mapped[str | None] = mapped_column(String(50))  # shown as #number
     title: Mapped[str] = mapped_column(String(300))
     body: Mapped[str] = mapped_column(Text, default="")  # Markdown

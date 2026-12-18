@@ -1,11 +1,27 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { ChevronLeft, CircleDot, ExternalLink, MessageSquare, Paperclip, Search, Send, Settings2, Ticket, Unlink } from "lucide-react";
+import {
+  ChevronLeft,
+  CircleCheck,
+  CircleDashed,
+  CircleDot,
+  CircleX,
+  ExternalLink,
+  GitMerge,
+  GitPullRequest,
+  MessageSquare,
+  Paperclip,
+  Search,
+  Send,
+  Settings2,
+  Ticket,
+  Unlink,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../api/client";
 import { qk, useIssueSources } from "../../api/queries";
-import type { Attachment, Issue, IssueDetail, IssueFilter, IssuePage, Task } from "../../api/types";
+import type { Attachment, Issue, IssueDetail, IssueFilter, IssuePage, IssuePull, Task } from "../../api/types";
 import { AttachmentLink } from "../../components/AttachmentLink";
 import { Markdown } from "../../components/Markdown";
 import { Badge, Button, ChatPanelToggle, EmptyState, ErrorText, Input, Segmented, Select, Spinner, Textarea } from "../../components/ui";
@@ -17,11 +33,13 @@ const PAGE = 50;
 const FILTERS: IssueFilter[] = ["new", "open", "linked", "closed", "all"];
 
 /** The issues of every connected source (#252): GitHub repositories and own systems that send them by API.
- *  Nothing becomes a ticket by itself; here the user (or the manager) makes one, and the two stay linked. */
+ *  Nothing becomes a ticket by itself; here the user (or the manager) makes one, and the two stay linked.
+ *  Pull requests of the GitHub sources that detect them (#258) have their own tab: only the user takes one over. */
 export function IssuesView({ focus }: { focus?: { id: number; n: number } }) {
   const { t } = useTranslation();
   const { project, isOwner, openProjectSettings } = useShell();
   const sources = useIssueSources(project.id);
+  const [kind, setKind] = useState<Issue["kind"]>("issue");
   const [filter, setFilter] = useState<IssueFilter>(focus ? "all" : "open");
   const [sourceId, setSourceId] = useState("");
   const [query, setQuery] = useState("");
@@ -35,7 +53,7 @@ export function IssuesView({ focus }: { focus?: { id: number; n: number } }) {
     setDetail(true);
   }, [focus]);
 
-  const params = new URLSearchParams({ filter, limit: String(limit) });
+  const params = new URLSearchParams({ filter, limit: String(limit), kind });
   if (sourceId) params.set("source_id", sourceId);
   if (query.trim()) params.set("q", query.trim());
   const page = useQuery({
@@ -45,6 +63,8 @@ export function IssuesView({ focus }: { focus?: { id: number; n: number } }) {
   });
   const items = page.data?.items ?? [];
   const counts = page.data?.counts;
+  const pulls = kind === "pull";
+  const hasPulls = pulls || !!sources.data?.some((s) => s.pulls);
 
   useEffect(() => {
     if (!page.data || detail) return;
@@ -80,9 +100,25 @@ export function IssuesView({ focus }: { focus?: { id: number; n: number } }) {
     <div className="flex h-full">
       <aside data-part="issue-list" className={clsx("flex w-full shrink-0 flex-col border-line md:w-96 md:border-r", detail && "max-md:hidden")}>
         <div className="space-y-2 border-b border-line p-2.5">
+          {hasPulls && (
+            <Segmented<Issue["kind"]>
+              aria-label={t("issues.kind")}
+              value={kind}
+              onChange={(k) => {
+                setKind(k);
+                setSelected(null);
+                setDetail(false);
+                setLimit(PAGE);
+              }}
+              options={[
+                { value: "issue", label: t("issues.kindIssues") },
+                { value: "pull", label: t("issues.kindPulls") },
+              ]}
+            />
+          )}
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-fg-3" aria-hidden />
-            <Input className="pl-8" placeholder={t("issues.search")} aria-label={t("issues.search")} value={query} onChange={(e) => setQuery(e.target.value)} />
+            <Input className="pl-8" placeholder={t(pulls ? "issues.searchPulls" : "issues.search")} aria-label={t(pulls ? "issues.searchPulls" : "issues.search")} value={query} onChange={(e) => setQuery(e.target.value)} />
           </div>
           <div className="scroll-thin -mx-2.5 overflow-x-auto px-2.5">
             <Segmented<IssueFilter>
@@ -123,6 +159,7 @@ export function IssuesView({ focus }: { focus?: { id: number; n: number } }) {
                 className={clsx("w-full border-b border-line px-2.5 py-2 text-left", selected === issue.id ? "bg-sunk" : "hover:bg-sunk")}
               >
                 <div className="flex items-center gap-1.5">
+                  {issue.pull && <PullIcon pull={issue.pull} state={issue.state} />}
                   {issue.number && <span className="shrink-0 text-fg-3 tabular-nums">#{issue.number}</span>}
                   <span className={clsx("min-w-0 flex-1 truncate", issue.new && "font-semibold", issue.state === "closed" && "text-fg-3")}>{issue.title}</span>
                   {issue.task_number !== null && (
@@ -133,6 +170,7 @@ export function IssuesView({ focus }: { focus?: { id: number; n: number } }) {
                 </div>
                 <div className="flex items-center gap-1 text-fg-3">
                   <StateText issue={issue} />
+                  {issue.pull?.checks && <Checks checks={issue.pull.checks} />}
                   <span className="min-w-0 truncate">
                     · {issue.source_name} · {issue.author}
                   </span>
@@ -148,7 +186,7 @@ export function IssuesView({ focus }: { focus?: { id: number; n: number } }) {
             </li>
           ))}
           {page.data && items.length === 0 && (
-            <li className="px-2 py-6 text-center text-fg-3">{sourceId || query.trim() ? t("issues.noMatch") : t(`issues.empty.${filter}`)}</li>
+            <li className="px-2 py-6 text-center text-fg-3">{sourceId || query.trim() ? t(pulls ? "issues.noMatchPulls" : "issues.noMatch") : t(`issues.${pulls ? "emptyPulls" : "empty"}.${filter}`)}</li>
           )}
           {page.data && page.data.total > items.length && (
             <li className="p-2 text-center">
@@ -174,8 +212,8 @@ export function IssuesView({ focus }: { focus?: { id: number; n: number } }) {
           {selected !== null ? (
             <IssuePane key={selected} id={selected} />
           ) : page.data ? (
-            <EmptyState icon={<CircleDot className="size-10" />} title={t("issues.title")}>
-              <p className="mb-4">{t("issues.hint")}</p>
+            <EmptyState icon={pulls ? <GitPullRequest className="size-10" /> : <CircleDot className="size-10" />} title={t(pulls ? "issues.kindPulls" : "issues.title")}>
+              <p className="mb-4">{t(pulls ? "issues.pullHint" : "issues.hint")}</p>
               {settingsButton}
             </EmptyState>
           ) : null}
@@ -185,11 +223,34 @@ export function IssuesView({ focus }: { focus?: { id: number; n: number } }) {
   );
 }
 
-/** The state in words, as the list filter calls it. */
+/** The state in words, as the list filter calls it; a pull request's merged, draft or taken over as such. */
 function StateText({ issue }: { issue: Issue }) {
   const { t } = useTranslation();
   const key = issue.state === "closed" ? "closed" : issue.task_id !== null ? "linked" : issue.new ? "new" : "open";
-  return <span className={clsx("shrink-0", issue.new && "font-semibold text-fg-2")}>{t(`issues.filter.${key}`)}</span>;
+  const pull = issue.pull;
+  const text =
+    pull?.merged ? t("issues.pullState.merged")
+    : pull && key === "linked" ? t("issues.pullState.takenOver")
+    : pull?.draft && key === "open" ? t("issues.pullState.draft")
+    : t(`issues.filter.${key}`);
+  return <span className={clsx("shrink-0", issue.new && "font-semibold text-fg-2")}>{text}</span>;
+}
+
+function PullIcon({ pull, state }: { pull: IssuePull; state: Issue["state"] }) {
+  const Icon = pull.merged ? GitMerge : GitPullRequest;
+  return <Icon aria-hidden className={clsx("size-3.5 shrink-0", state === "open" && !pull.draft ? "text-ok" : "text-fg-3")} />;
+}
+
+/** A pull request's checks: passed, failing or running. */
+function Checks({ checks }: { checks: Exclude<IssuePull["checks"], ""> }) {
+  const { t } = useTranslation();
+  const Icon = checks === "success" ? CircleCheck : checks === "failure" ? CircleX : CircleDashed;
+  return (
+    <span className={clsx("flex shrink-0 items-center gap-0.5", checks === "success" ? "text-ok" : checks === "failure" ? "text-you-fg" : "text-fg-3")} title={`${t("issues.checks")}: ${t(`issues.checksState.${checks}`)}`}>
+      <Icon className="size-3.5" aria-hidden />
+      <span className="sr-only">{t(`issues.checksState.${checks}`)}</span>
+    </span>
+  );
 }
 
 function IssuePane({ id }: { id: number }) {
@@ -221,9 +282,11 @@ function IssuePane({ id }: { id: number }) {
       setBusy(false);
     }
   };
-  const toTicket = () =>
+  const toTicket = (takeOver: boolean) =>
     act(async () => {
-      const task = await api.post<Task>(`/projects/${project.id}/issues/${id}/ticket`, {});
+      const task = takeOver
+        ? await api.post<Task>(`/projects/${project.id}/issues/${id}/take-over`)
+        : await api.post<Task>(`/projects/${project.id}/issues/${id}/ticket`, {});
       void qc.invalidateQueries({ queryKey: qk.tasks(project.id) });
       openTask(task.id);
     });
@@ -274,6 +337,21 @@ function IssuePane({ id }: { id: number }) {
           <dd className="min-w-0 truncate">
             {i.author} · {formatDateTime(i.created_at)}
           </dd>
+          {i.pull?.head && (
+            <>
+              <dt>{t("issues.branch")}</dt>
+              <dd className="min-w-0 truncate font-mono">{t("issues.branchInto", { head: i.pull.head, base: i.pull.base })}</dd>
+            </>
+          )}
+          {i.pull?.checks && (
+            <>
+              <dt>{t("issues.checks")}</dt>
+              <dd className="flex min-w-0 items-center gap-1">
+                <Checks checks={i.pull.checks} />
+                {t(`issues.checksState.${i.pull.checks}`)}
+              </dd>
+            </>
+          )}
           {i.assignee && (
             <>
               <dt>{t("issues.assignee")}</dt>
@@ -297,9 +375,15 @@ function IssuePane({ id }: { id: number }) {
           </>
         ) : (
           canWrite && (
-            <Button variant="primary" icon={<Ticket className="size-4" />} loading={busy} onClick={toTicket} title={t("issues.toTicketHint")}>
-              {t("issues.toTicket")}
-            </Button>
+            i.kind === "pull" ? (
+              <Button variant="primary" icon={<GitPullRequest className="size-4" />} loading={busy} onClick={() => toTicket(true)} title={t("issues.takeOverHint")}>
+                {t("issues.takeOver")}
+              </Button>
+            ) : (
+              <Button variant="primary" icon={<Ticket className="size-4" />} loading={busy} onClick={() => toTicket(false)} title={t("issues.toTicketHint")}>
+                {t("issues.toTicket")}
+              </Button>
+            )
           )
         )}
         {i.url && (

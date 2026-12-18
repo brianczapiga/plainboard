@@ -91,14 +91,29 @@ class GitHub:
             page.items.extend(resp.json())
         return page
 
-    async def issues(self, repo: str, since: datetime | None, etag: str = "") -> Page:
-        """Changed issues, oldest change first (pull requests left out). Without ``since``: the open ones."""
+    async def issues(self, repo: str, since: datetime | None, etag: str = "", pulls: bool = False) -> Page:
+        """Changed issues, oldest change first (pull requests only with ``pulls``). Without ``since``: the open ones."""
         params: dict[str, Any] = {"state": "all" if since else "open", "sort": "updated", "direction": "asc", "per_page": 100}
         if since:
             params["since"] = iso(since)
         page = await self.pages(f"/repos/{repo}/issues", params, etag)
-        page.items = [i for i in page.items if "pull_request" not in i]
+        if not pulls:
+            page.items = [i for i in page.items if "pull_request" not in i]
         return page
+
+    async def open_pulls(self, repo: str, etag: str = "") -> Page:
+        """The open pull requests with their branches and head commit (#258)."""
+        return await self.pages(f"/repos/{repo}/pulls", {"state": "open", "sort": "updated", "direction": "desc", "per_page": 100}, etag)
+
+    async def reviews(self, repo: str, number: str) -> list[dict[str, Any]]:
+        return list((await self._send("GET", f"/repos/{repo}/pulls/{number}/reviews", params={"per_page": 100})).json())
+
+    async def checks(self, repo: str, sha: str, etag: str = "") -> tuple[list[dict[str, Any]] | None, str]:
+        """The check runs of a commit and the ETag; None: unchanged since ``etag``."""
+        resp = await self._send("GET", f"/repos/{repo}/commits/{sha}/check-runs", params={"per_page": 100}, headers={"If-None-Match": etag} if etag else {})
+        if resp.status_code == 304:
+            return None, etag
+        return list(resp.json().get("check_runs") or []), resp.headers.get("etag", "")
 
     async def comments(self, repo: str, since: datetime, etag: str = "") -> Page:
         return await self.pages(f"/repos/{repo}/issues/comments", {"since": iso(since), "sort": "updated", "direction": "asc", "per_page": 100}, etag)
