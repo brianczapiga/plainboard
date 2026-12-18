@@ -162,8 +162,11 @@ async def update(session: AsyncSession, project: Project, data: ProjectUpdate) -
             changed = await customer_texts.switch_default(session, project, fields["customer_languages"][0])
     else:
         fields.pop("customer_languages", None)
+    lowered = fields.get("agent_limit") is not None and fields["agent_limit"] != project.agent_limit
     for key, value in fields.items():
         setattr(project, key, value)
+    if lowered:
+        await _tell_over_limit(session, project)
     await session.commit()
     bus.publish(project.id, "project.updated", to_out(project))
     for task in changed:
@@ -172,6 +175,17 @@ async def update(session: AsyncSession, project: Project, data: ProjectUpdate) -
     if ideas := [i for i in changed if isinstance(i, Idea)]:
         await idea_service.publish(session, project.id, ideas)
     return project
+
+
+async def _tell_over_limit(session: AsyncSession, project: Project) -> None:
+    """Once per change of the limit, not every turn: the manager reads it with its next turn, none is spent on it."""
+    count = await agent_service.members(session, project.id)
+    if count > project.agent_limit:
+        manager = await agent_service.get_manager(session, project.id)
+        session.add(InboxItem(agent_id=manager.id, text=(
+            f"The agent limit of this project is now {project.agent_limit} team members, it has {count}. Clean up the team "
+            "(delete_agent) down to the limit, and consider whether the remaining members' areas and open tasks should change to cover the work."
+        )))
 
 
 async def parallel_limit(session: AsyncSession, project: Project) -> int:

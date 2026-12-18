@@ -1772,6 +1772,39 @@ def test_manager_sets_parallel_agents_within_the_users_limit(client, project):
     assert client.get(f"/api/projects/{pid}").json()["parallel_agents"] == 5
 
 
+def test_the_agent_limit_counts_team_members_and_tells_the_manager_once(client, project):
+    from sqlalchemy import select
+
+    from plainboard.db import sessionmaker
+    from plainboard.models import InboxItem
+
+    pid = project["id"]
+    manager = agents_by_slug(client, pid)["manager"]
+
+    async def updates() -> list[str]:
+        async with sessionmaker()() as s:
+            return list(await s.scalars(select(InboxItem.text).where(InboxItem.agent_id == manager["id"], InboxItem.text.contains("agent limit"))))
+
+    assert client.get(f"/api/projects/{pid}").json()["agent_limit"] is None
+    assert client.patch(f"/api/projects/{pid}", json={"agent_limit": 1}).json()["agent_limit"] == 1
+    make_dev(client, pid)  # the manager does not count
+    resp = client.post(f"/api/projects/{pid}/agents", json={"name": "QA", "role": "Tester"})
+    assert resp.status_code == 409 and "Limit of 1 agents reached" in resp.json()["detail"]
+    chat(client, manager["id"], 'TOOL create_agent {"name": "QA", "role": "Tester", "description": "Tests"}\nTOOL get_project')
+    wait_for(lambda: idle(client, pid))
+    results = [m["meta"]["result"] for m in conversation(client, manager["id"])["messages"] if m["kind"] == "tool"]
+    assert any("Limit of 1 agents reached" in r for r in results) and any("Agent limit: 1 of 1 team members" in r for r in results)
+    assert client.portal.call(updates) == []
+
+    # Lowered below the team: the manager is told once, with its next turn, and not again for the same limit.
+    client.patch(f"/api/projects/{pid}", json={"agent_limit": 0})
+    client.patch(f"/api/projects/{pid}", json={"agent_limit": 0})
+    told = client.portal.call(updates)
+    assert len(told) == 1 and "now 0 team members, it has 1" in told[0]
+    client.patch(f"/api/projects/{pid}", json={"agent_limit": None})
+    make_dev(client, pid, name="QA")
+
+
 def test_the_limit_of_parallel_agents_counts_per_project(client, project):
     """Two projects worked at the same time shared one limit: a busy project left the other one waiting."""
     one = project["id"]

@@ -190,6 +190,8 @@ class Project(Timestamps, Base):
     semantic_search: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     # Members of this project working at the same time. Unset: the number from the settings (`max_parallel_runs`).
     parallel_agents: Mapped[int | None] = mapped_column(Integer)
+    # How many team members it may have (manager and doc agents do not count, services/agents.members). Unset: no limit.
+    agent_limit: Mapped[int | None] = mapped_column(Integer)
     # The subscription this project's agents run on, unless an agent has its own. Unset: the one with the most room.
     account_id: Mapped[int | None] = mapped_column(ForeignKey("accounts.id", ondelete="SET NULL"))
     # The only accounts this project's agents may run on, set by an admin (empty: any). A project
