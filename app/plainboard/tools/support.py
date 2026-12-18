@@ -33,17 +33,18 @@ class SupportAgentsArgs(BaseModel):
     instructions: str | None = Field(default=None, max_length=20000)
     notes: list[Annotated[str, Field(max_length=1000)]] | None = Field(default=None, max_length=50, description="Replaces its notes: what it must (not) do or reveal")
     enabled: bool | None = None
+    only_relevant: bool | None = Field(default=None, description="Leaves messages not for it unanswered (no_reply)")
 
 
 def _line(agent) -> str:
     allowed = ",".join(p for p in support_service.PERMISSIONS if (agent.permissions or {}).get(p)) or "none"
     key = "key" if agent.key_hash else "no key"
-    return f"#{agent.id} {agent.name} [{'on' if agent.enabled else 'off'}, {key}] {agent.model or 'default model'}; may: {allowed}; notes: {len(agent.notes or [])}"
+    return f"#{agent.id} {agent.name} [{'on' if agent.enabled else 'off'}, {key}{', only relevant' if agent.only_relevant else ''}] {agent.model or 'default model'}; may: {allowed}; notes: {len(agent.notes or [])}"
 
 
 @tool(
     "support_agents",
-    "Support agents answer outside questions via API (briefing support). List, create or update name, model, effort, instructions, notes; permissions and keys only people set.",
+    "Support agents answer outside questions via API (briefing support). List, create or update name, model, effort, instructions, notes, only_relevant; permissions and keys only people set.",
     SupportAgentsArgs,
     roles=(MANAGER,),
 )

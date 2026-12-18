@@ -2804,6 +2804,7 @@ class SupportAgentConfig(BaseModel):
     instructions: str | None = Field(default=None, max_length=20000)
     notes: list[Annotated[str, Field(max_length=1000)]] | None = Field(default=None, max_length=50)
     enabled: bool | None = None
+    only_relevant: bool | None = None  # answers only fitting questions, ends others as no_reply
 
 
 class SupportAgentUpdate(SupportAgentConfig):
@@ -2830,6 +2831,7 @@ class SupportAgentOut(ORM):
     instructions: str
     notes: list[str]
     enabled: bool
+    only_relevant: bool = False
     permissions: SupportPermissions
     rate_per_minute: int
     rate_per_day: int
@@ -2866,7 +2868,7 @@ class SupportRequestIn(BaseModel):
 
 class SupportRequestOut(BaseModel):
     id: str
-    status: str  # queued | working | asking_manager | answered | failed | cancelled
+    status: str  # queued | working | asking_manager | answered | no_reply | failed | cancelled
     activity: str = ""
     question: str
     answer: str = ""

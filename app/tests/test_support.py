@@ -70,6 +70,21 @@ def test_only_the_tools_of_its_permissions_and_nothing_that_writes(client, proje
     assert {t.name for t in spec.bridge.tools} >= {"search_code", "read_code"} and spec.workspace.path.endswith("/.ask") and spec.credentials.secrets == {}
 
 
+
+def test_with_only_relevant_it_may_leave_a_message_unanswered(client, project):
+    pid = project["id"]
+    runner = client.app_ref.state.runner
+    agent = make(client, pid)
+    body = ask(client, agent["key"], "SAY NO_REPLY", "chat-1").json()
+    assert body["status"] == "answered" and body["answer"] == "NO_REPLY" and "NO_REPLY" not in runner.specs[-1].system_prompt  # off by default
+
+    assert client.patch(f"/api/projects/{pid}/support-agents/{agent['id']}", json={"only_relevant": True}).json()["only_relevant"] is True
+    body = ask(client, agent["key"], "SAY NO_REPLY", "chat-1").json()
+    assert body["status"] == "no_reply" and body["answer"] == "" and body["error"] == "" and "NO_REPLY" in runner.specs[-1].system_prompt
+    assert ask(client, agent["key"], "SAY Use pip.", "chat-1").json()["answer"] == "Use pip."
+    assert runner.specs[-1].resume_session_id is not None  # the chat goes on in its session
+
+
 def test_the_manager_configures_it_but_never_its_permissions(client, project):
     pid = project["id"]
     out = manager_tool(client, pid, "support_agents", {"action": "create", "name": "Bot", "instructions": "Short answers.", "permissions": {"code": True}})

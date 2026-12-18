@@ -242,7 +242,7 @@ function GeneralForm({ agent, onSave, onDelete }: { agent: SupportAgent; onSave:
   const meta = useMeta();
   const provider = meta.data?.providers.find((p) => p.name === (agent.provider || PROVIDER));
   const initial = useMemo(
-    () => ({ name: agent.name, model: agent.model ?? "", effort: agent.effort ?? "", instructions: agent.instructions, enabled: agent.enabled }),
+    () => ({ name: agent.name, model: agent.model ?? "", effort: agent.effort ?? "", instructions: agent.instructions, enabled: agent.enabled, only_relevant: agent.only_relevant }),
     [agent],
   );
   const [form, setForm] = useState(initial);
@@ -275,6 +275,10 @@ function GeneralForm({ agent, onSave, onDelete }: { agent: SupportAgent; onSave:
       <div className="space-y-1">
         <Toggle checked={form.enabled} onChange={(enabled) => set({ enabled })} label={t("support.enabled")} />
         <p className="text-fg-3">{t("support.enabledHint")}</p>
+      </div>
+      <div className="space-y-1">
+        <Toggle checked={form.only_relevant} onChange={(only_relevant) => set({ only_relevant })} label={t("support.onlyRelevant")} />
+        <p className="text-fg-3">{t("support.onlyRelevantHint")}</p>
       </div>
       <SaveRow
         dirty={dirty && !!form.name.trim()}
@@ -404,9 +408,11 @@ def ask(question, conversation):
     r = requests.post(URL, headers=HEADERS, json={"question": question, "conversation": conversation, "wait": 30}).json()
     while r["status"] in ("queued", "working", "asking_manager"):
         r = requests.get(f"{URL}/{r['id']}?wait=30", headers=HEADERS).json()
-    return r["answer"] if r["status"] == "answered" else None
+    return r["answer"] if r["status"] == "answered" else None  # None: no_reply, failed or cancelled
 
-# e.g. in a Discord bot: await message.reply(ask(message.content, f"discord-{message.channel.id}"))`;
+# e.g. in a Discord bot: post only when there is an answer
+# if answer := ask(message.content, f"discord-{message.channel.id}"):
+#     await message.reply(answer)`;
 
   return (
     <>
@@ -486,6 +492,7 @@ const MARK: Record<SupportRequest["status"], string> = {
   working: "mk-run",
   asking_manager: "mk-run",
   answered: "mk-done",
+  no_reply: "",
   failed: "mk-you",
   cancelled: "",
 };
@@ -516,7 +523,13 @@ function Requests({ agent }: { agent: SupportAgent }) {
               <span className="text-right whitespace-nowrap text-fg-3">{timeAgo(r.created_at)}</span>
             </summary>
             <div className="pb-3 pl-[19px] whitespace-pre-wrap">
-              {r.answer ? r.answer : r.error ? <span className="text-you-fg">{r.error}</span> : <span className="text-fg-3">{t("support.noAnswer")}</span>}
+              {r.answer ? (
+                r.answer
+              ) : r.error ? (
+                <span className="text-you-fg">{r.error}</span>
+              ) : (
+                <span className="text-fg-3">{t(r.status === "no_reply" ? "support.noReply" : "support.noAnswer")}</span>
+              )}
             </div>
           </details>
         </li>
