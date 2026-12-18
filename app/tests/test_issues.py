@@ -53,7 +53,7 @@ def test_a_bot_sends_issues_and_reads_back_replies_and_the_ticket_status(client,
     (item,) = page["items"]
     assert (item["title"], item["body"] if "body" in item else None, item["new"], item["comment_count"], item["labels"]) == ("Login broken on mobile", None, True, 1, ["bug"])
     assert page["counts"] == {"new": 1, "open": 1, "linked": 0, "closed": 0}
-    assert client.get(f"/api/projects/{pid}/issues/count").json() == {"new": 1, "open": 1}
+    assert client.get(f"/api/projects/{pid}/issues/count").json() == {"new": 1, "open": 1, "total": 1}
     detail = client.get(f"/api/projects/{pid}/issues/{item['id']}").json()
     assert detail["body"] == "It fails" and detail["comments"][0]["author"] == "ben" and detail["comments"][0]["attachments"][0]["filename"] == "shot.png"
     assert client.get(f"/api/projects/{pid}/issues?filter=new").json()["total"] == 0  # a person looked at it
@@ -218,4 +218,4 @@ def test_the_manager_hears_of_issues_in_bundles_and_makes_tickets_of_them(client
     assert task["labels"] == ["support"] and task["issue"]["id"] == ids[0]
 
     assert "1 issues marked seen" in manager_tool(client, pid, f'TOOL dismiss_issues {{"ids": {json.dumps(ids)}}}')
-    assert client.get(f"/api/projects/{pid}/issues/count").json() == {"new": 0, "open": 2}
+    assert client.get(f"/api/projects/{pid}/issues/count").json() == {"new": 0, "open": 2, "total": 2}

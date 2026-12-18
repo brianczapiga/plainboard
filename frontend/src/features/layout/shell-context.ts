@@ -16,6 +16,8 @@ export interface ShellApi {
   openTask: (taskId: number) => void;
   /** The ideas, with this idea brought into view. */
   openIdea: (ideaId: number) => void;
+  /** The issues, with this issue open. */
+  openIssue: (issueId: number) => void;
   /** PlainBoard settings, at a section (admins only: others see no settings). */
   openSettings: (section?: string) => void;
   /** The project's settings, at a section (owners only). */

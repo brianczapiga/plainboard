@@ -267,6 +267,8 @@ export interface Task {
   working_since: string[];
   /** The running job its open assignments wait for while no turn works. */
   waiting_job: string | null;
+  /** The issue it was made from (#252). */
+  issue?: TaskIssue | null;
 }
 
 export interface Comment {
@@ -1753,4 +1755,95 @@ export interface DocAssistantStats {
   daily_cost: number;
   keep_days: number;
   topics: DocAssistantTopic[];
+}
+
+/** Where issues come from (#252): a GitHub repository or an own system that sends them with a key. */
+export interface IssueSource {
+  id: number;
+  kind: "github" | "api";
+  name: string;
+  /** owner/name of a GitHub source; "" for an API source. */
+  repo: string;
+  repository_id: number | null;
+  enabled: boolean;
+  last_sync_at: string | null;
+  /** Why the last fetch failed; "" while it works. */
+  last_error: string;
+  issue_count: number;
+  open_count: number;
+  new_count: number;
+  /** The last characters of the bot key or webhook secret. */
+  hint: string;
+  /** Where GitHub sends its webhook; "" for an API source. */
+  webhook_url: string;
+  /** The bot key (API) or webhook secret (GitHub): only in the answer that created it or made a new one. */
+  secret?: string;
+}
+
+/** The list filter: new = nobody has looked at it yet; linked = has a ticket. */
+export type IssueFilter = "all" | "new" | "open" | "linked" | "closed";
+
+export interface Issue {
+  id: number;
+  source_id: number;
+  source_name: string;
+  source_kind: IssueSource["kind"];
+  /** The issue's number or id at its source. */
+  number: string | null;
+  title: string;
+  state: "open" | "closed";
+  new: boolean;
+  author: string;
+  url: string;
+  labels: string[];
+  assignee: string;
+  comment_count: number;
+  task_id: number | null;
+  task_number: number | null;
+  task_status: TaskStatus | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface IssuePage {
+  items: Issue[];
+  total: number;
+  counts: Record<Exclude<IssueFilter, "all">, number>;
+}
+
+export interface IssueComment {
+  id: number;
+  author: string;
+  body: string;
+  created_at: string;
+  url: string;
+  /** Sent by PlainBoard (a reply); `sent` false while it waits to be delivered. */
+  outgoing: boolean;
+  sent: boolean | null;
+  attachments: Attachment[];
+}
+
+export interface IssueDetail extends Issue {
+  body: string;
+  comments: IssueComment[];
+  attachments: Attachment[];
+}
+
+export type IssueEvent = "accepted" | "in_progress" | "done";
+
+export interface IssueSettings {
+  auto_reply: boolean;
+  templates: Record<IssueEvent, string>;
+  set_assignee: boolean;
+  manager_manages: boolean;
+}
+
+/** The issue a ticket was made from. */
+export interface TaskIssue {
+  id: number;
+  title: string;
+  number: string | null;
+  url: string;
+  source_name: string;
+  source_kind: IssueSource["kind"];
 }
