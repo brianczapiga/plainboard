@@ -26,12 +26,21 @@ export function TeamView() {
   const todoAgent = agents.find((a) => a.id === todosOf);
   const [notesOf, setNotesOf] = useState<number | null>(null);
   const notesAgent = agents.find((a) => a.id === notesOf);
+  // The project's agent limit: the manager and doc agents (not in this list) don't count.
+  const limit = project.agent_limit ?? null;
+  const full = limit !== null && agents.filter((a) => !a.is_manager).length >= limit;
 
   return (
     <div className="flex h-full flex-col">
       <PageHead title={t("team.title")}>
         {canWrite && (
-          <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setEditing("new")}>
+          <Button
+            variant="primary"
+            icon={<Plus className="size-4" />}
+            disabled={full}
+            title={full ? t("team.limitReached", { limit }) : undefined}
+            onClick={() => setEditing("new")}
+          >
             {t("team.add")}
           </Button>
         )}
@@ -39,6 +48,7 @@ export function TeamView() {
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
       <div className="max-w-5xl px-4 pt-3 pb-6">
         <p className="mb-4 text-fg-2">{t("team.subtitle")}</p>
+        {canWrite && full && <p className="mb-4 text-fg-2">{t("team.limitReached", { limit })}</p>}
         <div className="rule-t">
           {agents.map((agent) => (
             <article
