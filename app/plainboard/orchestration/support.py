@@ -279,7 +279,10 @@ class Support:
                     if result.session_cost_usd is not None:
                         cost = result.session_cost_usd - request.session_cost_usd if result.session_cost_usd >= request.session_cost_usd else result.session_cost_usd
                         request.session_cost_usd = result.session_cost_usd
+                agent = await s.get(SupportAgent, request.support_agent_id)
                 request.status = support_service.CANCELLED if cancelled else support_service.FAILED if error else support_service.ANSWERED
+                if request.status == support_service.ANSWERED and support_service.skipped(agent, answer):
+                    request.status, answer = support_service.NO_REPLY, ""
                 request.answer, request.error, request.activity = answer, truncate(error, 500) if error and not cancelled else "", ""
                 request.session_id = session_id if not error and not cancelled else None
                 request.cost_usd, request.finished_at = cost, utcnow()
@@ -295,7 +298,6 @@ class Support:
                         )
                     )  # fmt: skip
                 await s.commit()
-                agent = await s.get(SupportAgent, request.support_agent_id)
                 url, secret = (agent.webhook_url, agent.webhook_secret) if agent else ("", "")
                 body = support_service.out(request).model_dump_json().encode()
         except Exception:

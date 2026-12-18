@@ -1868,6 +1868,8 @@ export interface SupportAgent {
   instructions: string;
   notes: string[];
   enabled: boolean;
+  /** Answers only fitting questions; leaves others unanswered (status no_reply). */
+  only_relevant: boolean;
   permissions: SupportPermissions;
   rate_per_minute: number;
   rate_per_day: number;
@@ -1881,7 +1883,7 @@ export interface SupportAgent {
   updated_at: string;
 }
 
-export type SupportRequestStatus = "queued" | "working" | "asking_manager" | "answered" | "failed" | "cancelled";
+export type SupportRequestStatus = "queued" | "working" | "asking_manager" | "answered" | "no_reply" | "failed" | "cancelled";
 
 /** One question to a support agent and its answer. */
 export interface SupportRequest {

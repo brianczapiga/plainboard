@@ -118,6 +118,8 @@
     "instructionsPlaceholder": "You help users of our app on Discord. Answer briefly and in the user's language.",
     "enabled": "Answers questions",
     "enabledHint": "Off: its key is refused, questions are not answered.",
+    "onlyRelevant": "Only answer fitting questions",
+    "onlyRelevantHint": "For busy chats: a message that is not for it, like a plain \"Hello\", stays unanswered (status no_reply) and your bot posts nothing.",
     "noNotes": "No notes yet.",
     "noteLabel": "Note {{n}}",
     "notePlaceholder": "e.g. Never name customers or share internal links.",
@@ -148,7 +150,7 @@
     "example": "Example",
     "exampleHint": "Ask a question and wait up to 30 seconds for the answer:",
     "exampleBot": "A small bot in Python: it asks, waits until the answer is there and returns it. An answer can take minutes, e.g. when it reads code or asks the manager: the bot waits in steps of 30 seconds, or a webhook below brings the answer. Questions with the same conversation ID continue one conversation.",
-    "exampleStatus": "A request is queued, working or asking_manager until it ends as answered, failed or cancelled. Too many questions are refused with 429 (see Retry-After).",
+    "exampleStatus": "A request is queued, working or asking_manager until it ends as answered, no_reply (left unanswered on purpose, no answer text), failed or cancelled. Too many questions are refused with 429 (see Retry-After).",
     "limits": "Limits and webhook",
     "perMinute": "Questions per minute",
     "perMinuteHint": "More are refused until the minute is over.",
@@ -160,11 +162,13 @@
     "webhookSecretHint": "Check the signature with it: sha256= HMAC-SHA256 of the body.",
     "noRequests": "No questions yet.",
     "noAnswer": "No answer yet.",
+    "noReply": "Left unanswered: the message was not for it.",
     "status": {
       "queued": "Queued",
       "working": "Working",
       "asking_manager": "Asking the manager",
       "answered": "Answered",
+      "no_reply": "Not answered",
       "failed": "Failed",
       "cancelled": "Cancelled"
     }

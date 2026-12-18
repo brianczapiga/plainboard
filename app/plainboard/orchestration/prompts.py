@@ -222,7 +222,8 @@ BRIEFING = {
   curl -X POST <PlainBoard URL>/api/v1/support/requests -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \\
     -d '{"question": "How do I install it?", "conversation": "discord-123", "wait": 30}'
   curl "<PlainBoard URL>/api/v1/support/requests/<id>?wait=30" -H "Authorization: Bearer <key>"
-  Status: queued, working, asking_manager, answered (answer), failed (error), cancelled; POST .../<id>/cancel stops one.
+  Status: queued, working, asking_manager, answered (answer), no_reply (only_relevant on: not for it, the bot posts
+  nothing), failed (error), cancelled; POST .../<id>/cancel stops one.
   The same conversation goes on in the same session. When one asks you (ask_manager), answer briefly: it goes outside.""",
     "environment": """`du` over big folders takes minutes here: for disk use read list_cleanup (manager) or measure only the folders
 you need, several at once (`ls -d DIR/* | xargs -P8 -n1 du -sxh`).

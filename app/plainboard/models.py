@@ -324,6 +324,7 @@ class SupportAgent(Timestamps, Base):
     instructions: Mapped[str] = mapped_column(Text, default="")
     notes: Mapped[list[str]] = mapped_column(JSON, default=list)  # its own notes: what it must (not) do or tell
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    only_relevant: Mapped[bool] = mapped_column(Boolean, default=False)  # may leave a message that is not for it unanswered (no_reply)
     permissions: Mapped[dict[str, bool]] = mapped_column(JSON, default=dict)
     rate_per_minute: Mapped[int] = mapped_column(Integer, default=6)
     rate_per_day: Mapped[int] = mapped_column(Integer, default=200)
