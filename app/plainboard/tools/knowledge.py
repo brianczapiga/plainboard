@@ -21,7 +21,7 @@ SIMILAR_TITLE_RATIO = 0.8
 
 
 class BriefingArgs(BaseModel):
-    topic: Literal["project", "environment", "delivery", "docs", "signals"] = "project"
+    topic: Literal["project", "environment", "delivery", "docs", "signals", "issues"] = "project"
 
 
 @tool("briefing", "Full project, team and repo descriptions or a guide (environment includes previews, disk and Mermaid).", BriefingArgs)
