@@ -62,7 +62,7 @@ class Table:
 
 AGENT = {"created_by_agent_id": "agents"}
 # Not moved: doc_watch and repo_tags (where the docs watcher read, starts anew), search_documents and search_cursors (services/search), made again from these on the other side,
-# idea_changes (what can be undone right now: its ids are this side's), promotions (#129: like landings and trains, the flow of this side), action_runs (#213: runs of this side, like jobs), and dashboard_values and dashboard_points (#217: fetched anew on the other side).
+# idea_changes (what can be undone right now: its ids are this side's), promotions (#129: like landings and trains, the flow of this side), action_runs (#213: runs of this side, like jobs), dashboard_values and dashboard_points (#217: fetched anew on the other side), and support_requests (#253: questions answered here, with this side's provider sessions).
 TABLES: tuple[Table, ...] = (
     Table("projects", sealed=("github_token_enc",), reset={"workspace_path": None, "account_id": None, "account_ids": [], "blocked_account_ids": None, "runner_id": None, "owner_id": None}),
     Table("agents", reset={"account_id": None, "team_pause": False}, late={"doc_site_id": "doc_sites"}),
@@ -94,6 +94,7 @@ TABLES: tuple[Table, ...] = (
     Table("issues", refs={"source_id": "issue_sources", "task_id": "tasks"}),
     Table("issue_comments", ("issue_id", "issues"), {"issue_id": "issues"}),
     Table("issue_events", refs={"source_id": "issue_sources", "issue_id": "issues"}),
+    Table("support_agents"),  # #253: with its key (only its hash), unless this installation has that key already
     Table("attachments", refs={"task_id": "tasks", "uploaded_by_agent_id": "agents", "doc_site_id": "doc_sites", "signal_id": "signals", "issue_id": "issues", "issue_comment_id": "issue_comments"}, late={"idea_id": "ideas"}),
     Table("comments", ("task_id", "tasks"), {"task_id": "tasks", "author_agent_id": "agents"}),
     Table("decisions", refs={"task_id": "tasks", "requested_by_agent_id": "agents"}, lists={"attachment_ids": "attachments"}),
@@ -325,6 +326,8 @@ async def import_project(session: AsyncSession, source: IO[bytes], *, passphrase
                         values["domain"] = None  # this installation serves that domain already (the project was copied, not moved)
                 elif spec.name in ("public_api_keys", "doc_api_keys") and await session.scalar(select(table.c.id).where(table.c.key_hash == values.get("key_hash"))):
                     continue  # this installation has the key already (the project was copied, not moved)
+                elif spec.name == "support_agents" and values.get("key_hash") and await session.scalar(select(table.c.id).where(table.c.key_hash == values["key_hash"])):
+                    values.update(key_hash=None, key_hint="", key_created_at=None)  # copied: the copy needs a key of its own
                 result = await session.execute(insert(table).values(**values))
                 if spec.key == "id":
                     ids[old] = result.inserted_primary_key[0]
