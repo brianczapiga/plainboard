@@ -57,6 +57,7 @@ class RunTrigger(StrEnum):
     DOCS = "docs"  # translating doc pages (services/docs_translate.py): for the statistics only
     DOC_ASSISTANT = "doc_assistant"  # a visitor's question to a doc site's assistant (orchestration/docs_assistant.py): statistics only
     CLEANUP = "cleanup"  # a disk-space cleanup run (orchestration/cleanup_run.py): for the statistics only
+    SUPPORT = "support"  # a support agent's answer to a question from outside (orchestration/support.py): statistics only
 
 
 class AssignmentStatus(StrEnum):
@@ -302,6 +303,56 @@ class Signal(Timestamps, Base):
     last_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)  # when it came last
     status: Mapped[str] = mapped_column(String(20), default=SignalStatus.NEW)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime)  # its manager was told (orchestration/signals.py)
+
+
+class SupportAgent(Timestamps, Base):
+    """A project's support agent (#253, services/support.py): answers questions from outside (a Discord bot, a
+    website) through its own key (``/api/v1/support``). Not a member of the team: no Agent row, no queue, no
+    roster. It only reads, and only what its ``permissions`` allow (services/support.PERMISSIONS); they are set
+    by people of the project, never by the manager. Only the sha256 of its key is stored."""
+
+    __tablename__ = "support_agents"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    provider: Mapped[str] = mapped_column(String(50), default="claude_code")
+    model: Mapped[str] = mapped_column(String(100), default="")  # "": the provider's small model
+    effort: Mapped[str | None] = mapped_column(String(20))
+    instructions: Mapped[str] = mapped_column(Text, default="")
+    notes: Mapped[list[str]] = mapped_column(JSON, default=list)  # its own notes: what it must (not) do or tell
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    permissions: Mapped[dict[str, bool]] = mapped_column(JSON, default=dict)
+    rate_per_minute: Mapped[int] = mapped_column(Integer, default=6)
+    rate_per_day: Mapped[int] = mapped_column(Integer, default=200)
+    webhook_url: Mapped[str] = mapped_column(String(500), default="")
+    webhook_secret: Mapped[str] = mapped_column(String(64))
+    key_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    key_hint: Mapped[str] = mapped_column(String(8), default="")
+    key_created_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class SupportRequest(Timestamps, Base):
+    """A question to a support agent and its answer (orchestration/support.py). ``public_id`` names it outside;
+    ``session_id`` lets a follow-up in the same ``conversation`` go on in the provider's session."""
+
+    __tablename__ = "support_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(40), unique=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    support_agent_id: Mapped[int] = mapped_column(ForeignKey("support_agents.id", ondelete="CASCADE"), index=True)
+    conversation: Mapped[str] = mapped_column(String(200), default="")
+    question: Mapped[str] = mapped_column(Text)
+    answer: Mapped[str] = mapped_column(Text, default="")
+    error: Mapped[str] = mapped_column(String(500), default="")
+    status: Mapped[str] = mapped_column(String(20), default="queued")  # services/support.STATUSES
+    activity: Mapped[str] = mapped_column(String(100), default="")  # its last look-up (a tool's name)
+    provider: Mapped[str] = mapped_column(String(50), default="")
+    model: Mapped[str] = mapped_column(String(100), default="")
+    session_id: Mapped[str | None] = mapped_column(String(200))
+    session_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)  # the provider session's cost so far
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class SignalRule(Base):

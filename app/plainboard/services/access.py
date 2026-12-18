@@ -98,6 +98,7 @@ RULES: tuple[Rule, ...] = (
     Rule("/api/internal", Need.PUBLIC),
     Rule("/api/public", Need.PUBLIC),
     Rule("/api/v1/docs", Need.PUBLIC),
+    Rule("/api/v1/support", Need.PUBLIC),  # questions to a support agent (#253): its own key, checked by services/support.caller
     Rule("/api/v1/signals", Need.PUBLIC),  # signals from scripts (#227): write only, with a signal key, checked by services/signals.sender  # a doc site's API (#131): its own keys, checked by services/docs_api.reader
     Rule("/api/runners/connect", Need.PUBLIC),  # an external runner's socket: its own token
     # --- the installation
@@ -161,6 +162,7 @@ RULES: tuple[Rule, ...] = (
     _project("/owner", read=Need.OWNER),  # who owns it: an admin, or its owner (services/ownership.py)  # which runner its agents use: its owner chooses
     _project("/public-api-keys", read=Need.OWNER),
     _project("/signals", write=Need.MEMBER),  # the inbox (#227): everyone reads it, members make tickets of signals or close them
+    _project("/support-agents", read=Need.MEMBER, write=Need.MEMBER),  # support agents (#253): their permissions and keys, for who works in it
     _project("/signal-keys", read=Need.MEMBER, write=Need.OWNER),  # keys that send signals: members see them, owners make and revoke them
     _project("/github", read=Need.OWNER),  # what its own token sees on GitHub (an admin: else the installation's)
     _of("/api/agents/{agent_id}", "agent_id", Agent),
