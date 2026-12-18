@@ -570,6 +570,7 @@ class ProjectUpdate(BaseModel):
     semantic_search: bool | None = None
     limit_pause: bool | None = None
     parallel_agents: int | None = Field(default=None, ge=0, le=20)  # null: the number from the settings again
+    agent_limit: int | None = Field(default=None, ge=0, le=1000)  # team members it may have; null: no limit
     account_id: int | None = None  # null: the subscription with the most room again
     auto_archive_days: int | None = Field(default=None, ge=0, le=3650)
     review_days: int | None = Field(default=None, ge=0, le=365)
@@ -610,6 +611,7 @@ class ProjectOut(ORM):
     fast_checks: bool = True
     semantic_search: bool = True
     parallel_agents: int | None = None
+    agent_limit: int | None = None  # team members it may have (manager and doc agents do not count); None: no limit
     account_id: int | None = None
     account_ids: list[int] = []  # the only accounts it may use, set by an admin; empty: any
     runner_id: int | None = None  # its external runner; None: the built-in one
