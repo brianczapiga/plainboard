@@ -220,16 +220,23 @@ export function IssueAutomation({ projectId }: { projectId: number }) {
   const path = `/projects/${projectId}/issue-settings`;
   const stored = useQuery({ queryKey: key, queryFn: () => api.get<IssueSettings>(path) });
   const [form, setForm] = useState<IssueSettings | null>(null);
+  /** Which events get an answer: one switched off is stored as an empty template (no answer); its text stays here until saved. */
+  const [sends, setSends] = useState<Record<IssueEvent, boolean> | null>(null);
   useEffect(() => {
-    if (stored.data && !form) setForm(stored.data);
+    if (stored.data && !form) {
+      setForm(stored.data);
+      setSends(Object.fromEntries(EVENTS.map((e) => [e, !!stored.data.templates[e]?.trim()])) as Record<IssueEvent, boolean>);
+    }
   }, [stored.data, form]);
-  if (!form) return <ErrorText error={stored.error} />;
+  if (!form || !sends) return <ErrorText error={stored.error} />;
   const set = (patch: Partial<IssueSettings>) => setForm({ ...form, ...patch });
-  const dirty = JSON.stringify(form) !== JSON.stringify(stored.data);
+  const effective = { ...form, templates: { ...form.templates, ...Object.fromEntries(EVENTS.map((e) => [e, sends[e] ? (form.templates[e] ?? "") : ""])) } };
+  const dirty = JSON.stringify(effective) !== JSON.stringify(stored.data);
   const save = async () => {
-    const saved = await api.put<IssueSettings>(path, { ...form });
+    const saved = await api.put<IssueSettings>(path, effective);
     qc.setQueryData(key, saved);
-    setForm(saved);
+    // A switched-off event keeps its text in the field until the view is left, to switch it on again.
+    setForm({ ...saved, templates: { ...saved.templates, ...Object.fromEntries(EVENTS.map((e) => [e, saved.templates[e] || form.templates[e] || ""])) } });
   };
   const toggle = (field: "auto_reply" | "set_assignee" | "manager_manages") => (
     <div className="space-y-1">
@@ -243,9 +250,19 @@ export function IssueAutomation({ projectId }: { projectId: number }) {
       <div className="space-y-3">
         <p className="text-fg-3">{t("issueAutomation.templatesHint")}</p>
         {EVENTS.map((e) => (
-          <Field key={e} label={t(`issueAutomation.event.${e}`)} hint={t(`issueAutomation.eventHint.${e}`)}>
-            <Textarea rows={2} value={form.templates[e] ?? ""} onChange={(ev) => set({ templates: { ...form.templates, [e]: ev.target.value } })} />
-          </Field>
+          <div key={e} data-part="issue-event" className="space-y-1.5">
+            <Toggle checked={sends[e]} onChange={(v) => setSends({ ...sends, [e]: v })} label={t(`issueAutomation.event.${e}`)} />
+            <p className="text-fg-3">{t(sends[e] ? `issueAutomation.eventHint.${e}` : "issueAutomation.eventOff")}</p>
+            {sends[e] && (
+              <Textarea
+                rows={2}
+                aria-label={t(`issueAutomation.event.${e}`)}
+                value={form.templates[e] ?? ""}
+                placeholder={t("issueAutomation.eventEmpty")}
+                onChange={(ev) => set({ templates: { ...form.templates, [e]: ev.target.value } })}
+              />
+            )}
+          </div>
         ))}
       </div>
       {toggle("set_assignee")}

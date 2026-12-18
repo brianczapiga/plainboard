@@ -858,7 +858,9 @@
     "description": "Optional and off by default: answers to the issue when something happens, PlainBoard as the issue's assignee, and the manager handling issues on its own.",
     "auto_reply": "Answer issues by template",
     "auto_replyHint": "Posts the text below as a comment on the issue when it happens. Off: nothing is posted unless you reply yourself.",
-    "templatesHint": "Placeholders: {title} the issue's title, {number} its number, {ticket} the ticket's number. Empty: no answer for that event.",
+    "templatesHint": "Choose for each event whether it is answered. Placeholders: {title} the issue's title, {number} its number, {ticket} the ticket's number.",
+    "eventOff": "No message is sent for this event.",
+    "eventEmpty": "Empty: no message for this event",
     "event": { "accepted": "Taken in as a ticket", "in_progress": "Work started", "done": "Done" },
     "eventHint": {
       "accepted": "When a ticket is made of the issue.",
