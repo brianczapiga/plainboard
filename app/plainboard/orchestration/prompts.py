@@ -215,6 +215,15 @@ BRIEFING = {
   (JSON, or multipart with files `file`); POST /api/v1/issues/<external_id>/files; GET
   /api/v1/issues/<external_id>; GET /api/v1/issue-events?after=<cursor> gives replies, the ticket's status and the
   assignee to post back (keep the returned cursor). The key belongs into the bot's own secrets, never into git.""",
+    "support": """- Support agents (support_agents) answer questions from outside, e.g. a Discord bot, through their own API key.
+  They are not part of the team. You set their name, model, instructions and notes (what they must not do or reveal);
+  people of the project give them permissions (code, tickets, search, notes, ask_manager; none by default) and the key
+  under Support. A question returns an id at once; the answer comes by polling (wait up to 60 s), or the webhook:
+  curl -X POST <PlainBoard URL>/api/v1/support/requests -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \\
+    -d '{"question": "How do I install it?", "conversation": "discord-123", "wait": 30}'
+  curl "<PlainBoard URL>/api/v1/support/requests/<id>?wait=30" -H "Authorization: Bearer <key>"
+  Status: queued, working, asking_manager, answered (answer), failed (error), cancelled; POST .../<id>/cancel stops one.
+  The same conversation goes on in the same session. When one asks you (ask_manager), answer briefly: it goes outside.""",
     "environment": """`du` over big folders takes minutes here: for disk use read list_cleanup (manager) or measure only the folders
 you need, several at once (`ls -d DIR/* | xargs -P8 -n1 du -sxh`).
 The user can open a web server you start here (dev server, preview build) in their browser: let it listen on

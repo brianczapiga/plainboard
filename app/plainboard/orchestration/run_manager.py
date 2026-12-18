@@ -140,6 +140,7 @@ class RunContext:
     tools: frozenset[str] | None = None  # the only tools it may call (a question, orchestration/questions.py); None: its role's
     outputs: ToolOutputs = field(default_factory=ToolOutputs)
     doc_chat: Any = None  # a visitor's question to a doc site's assistant (orchestration/docs_assistant.Chat): its tools only
+    support: Any = None  # a support agent's answer to a question from outside (orchestration/support.Turn): ``tools`` holds its permissions'
     turn: tuple[str, int, str | None] | None = None  # the turn's text, its message and scratchpad: a fresh session is built from them again
 
 
@@ -231,6 +232,9 @@ class RunManager:
         from .docs_assistant import DocsAssistant
 
         self.docs_assistant = DocsAssistant(self)  # visitors' questions on doc sites: no queue, no built-in tools
+        from .support import Support
+
+        self.support = Support(self)  # questions from outside to support agents (#253): no queue, only their permissions' tools
         from .ideas import Ideas
 
         self.ideas = Ideas(self)  # sorting ideas and planning tickets from them: no queue, no tools
@@ -2684,7 +2688,7 @@ class RunManager:
                     return resolved
                 name, args = resolved
             result = await registry.execute(name, tool_ctx, args)
-            if ctx.tools is None and not result.is_error and not result.images:
+            if (ctx.tools is None or ctx.support is not None) and not result.is_error and not result.images:
                 result.text = ctx.outputs.compact(name, result.text, ctx.redact)
             return result
 

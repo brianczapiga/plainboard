@@ -2780,3 +2780,104 @@ class PublicDashboard(BaseModel):
     name: str
     spec: dict[str, Any]
     values: DashboardValues
+
+
+# --- support agents (#253, services/support.py) ---------------------------------------------
+
+
+class SupportPermissions(BaseModel):
+    """What a support agent may look at; all off by default. Only people of the project set them."""
+
+    code: bool = False  # the code, read only
+    tickets: bool = False
+    search: bool = False  # the project's search (history by meaning)
+    notes: bool = False  # project notes and doc pages
+    ask_manager: bool = False
+
+
+class SupportAgentConfig(BaseModel):
+    """What the manager may set too (tools/support.py)."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    model: str | None = Field(default=None, max_length=100)  # "": the provider's small model
+    effort: str | None = Field(default=None, max_length=20)  # "": the provider's default
+    instructions: str | None = Field(default=None, max_length=20000)
+    notes: list[Annotated[str, Field(max_length=1000)]] | None = Field(default=None, max_length=50)
+    enabled: bool | None = None
+
+
+class SupportAgentUpdate(SupportAgentConfig):
+    """Everything, for people of the project."""
+
+    provider: str | None = Field(default=None, max_length=50)
+    permissions: SupportPermissions | None = None
+    rate_per_minute: int | None = Field(default=None, ge=1, le=600)
+    rate_per_day: int | None = Field(default=None, ge=1, le=100000)
+    webhook_url: str | None = Field(default=None, max_length=500)
+
+
+class SupportAgentCreate(SupportAgentUpdate):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class SupportAgentOut(ORM):
+    id: int
+    project_id: int
+    name: str
+    provider: str
+    model: str | None = None
+    effort: str | None = None
+    instructions: str
+    notes: list[str]
+    enabled: bool
+    permissions: SupportPermissions
+    rate_per_minute: int
+    rate_per_day: int
+    webhook_url: str
+    webhook_secret: str
+    key_hint: str | None = None
+    key_created_at: UTCDateTime | None = None
+    last_used_at: UTCDateTime | None = None
+    created_at: UTCDateTime
+    updated_at: UTCDateTime
+    key: str | None = None  # only right after it was made
+
+    @model_validator(mode="before")
+    @classmethod
+    def _shown(cls, data: Any) -> Any:
+        if isinstance(data, BaseModel) or not hasattr(data, "key_hash"):
+            return data
+        values = {name: getattr(data, name) for name in cls.model_fields if hasattr(data, name)}
+        values["model"] = data.model or None
+        values["key_hint"] = data.key_hint if data.key_hash else None
+        values["permissions"] = data.permissions or {}
+        return values
+
+
+class SupportKeyOut(BaseModel):
+    key: str
+
+
+class SupportRequestIn(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    conversation: str = Field(default="", max_length=200)  # the platform's conversation: follow-ups go on in the same session
+    wait: int = Field(default=0, ge=0, le=60)  # seconds to wait for the answer
+
+
+class SupportRequestOut(BaseModel):
+    id: str
+    status: str  # queued | working | asking_manager | answered | failed | cancelled
+    activity: str = ""
+    question: str
+    answer: str = ""
+    error: str = ""
+    conversation: str = ""
+    created_at: UTCDateTime
+    finished_at: UTCDateTime | None = None
+
+
+class SupportRequestRow(SupportRequestOut):
+    """For people of the project: what it cost and on which model."""
+
+    model: str = ""
+    cost_usd: float = 0.0
