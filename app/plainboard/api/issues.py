@@ -279,6 +279,13 @@ async def unlink_ticket(project_id: int, issue_id: int, session: Session) -> Res
     return Response(status_code=204)
 
 
+@router.delete("/projects/{project_id}/issues/{issue_id}", status_code=204)
+async def remove_issue(project_id: int, issue_id: int, session: Session) -> Response:
+    """Removed from PlainBoard only (nothing is written outside); a linked ticket stays."""
+    await issue_service.remove(session, project_id, issue_id)
+    return Response(status_code=204)
+
+
 @router.post("/projects/{project_id}/issues/{issue_id}/reply", response_model=IssueCommentOut, status_code=201)
 async def reply(project_id: int, issue_id: int, body: IssueReplyIn, session: Session, who: Who) -> IssueCommentOut:
     comment = await issue_service.reply(session, await issue_service.get(session, project_id, issue_id), body.body, author=who.name)

@@ -1,7 +1,8 @@
 """Keeps issue sources (#252, services/issues.py) in step, without a model.
 
 Every tick: GitHub sources that are due are read (every ``issues.POLL_EVERY``, at once after their webhook; a
-failure waits longer each time and stays visible on the source); the outbox goes to GitHub (replies, assignees);
+failure waits longer each time and stays visible on the source), and every ``issues.GONE_EVERY`` checked for issues
+deleted on GitHub (#260); the outbox goes to GitHub (replies, assignees);
 linked tickets' status changes go to their sources; and managers hear of new issues and comments (and pull requests and
 their changes, #258) in one note per project at most every ``NOTE_EVERY``. Only new issues wake a manager, at most once every ``WAKE_EVERY`` (a wake-up held back comes then, if the note is
 still unread); comments come with his next turn. Every step stands alone: a source that is down never stops the others or any other work.
@@ -88,6 +89,7 @@ class IssueWatcher:
                 try:
                     async with GitHub(await issue_service.token(s, source), self.transport) as gh:
                         await issue_service.sync(s, source, gh, now)
+                        await issue_service.check_gone(s, source, gh, now)
                 except Exception as exc:  # GitHubError, or anything else: recorded, retried later
                     log.info("Issue source %s could not be read: %s", source_id, exc)
                     await issue_service.failed(s, source_id, exc, now)

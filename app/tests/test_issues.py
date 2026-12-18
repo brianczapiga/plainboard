@@ -381,3 +381,69 @@ def test_pull_requests_are_read_when_wanted_told_to_the_manager_and_taken_over_b
     assert posted == ["We take Add dark mode over."]
     assert client.get(f"/api/projects/{pid}/issues/{pr['id']}").json()["pull"]["merged"] is True
     assert any("Pull request #8 was merged" in c["body"] for c in client.get(f"/api/tasks/{task['id']}").json()["comments"])
+
+
+def gone_transport(calls: list, state: dict):
+    def item(number: int, updated: str = "2026-12-02T10:00:00Z", st: str = "open") -> dict:
+        return {"number": number, "title": f"Issue {number}", "state": st, "user": {"login": "octo"}, "created_at": "2026-12-01T10:00:00Z", "updated_at": updated}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        calls.append((request.method, path))
+        if path == "/repos/o/r/issues":
+            if "since" in request.url.params:  # the regular read: what changed
+                return httpx.Response(200, json=[item(n, state["updated"].get(n, "2026-12-02T10:00:00Z")) for n in state["changed"]])
+            return httpx.Response(200, json=[item(n) for n in state["open"]])
+        if path == "/repos/o/r/issues/comments":
+            return httpx.Response(200, json=[])
+        if path == "/repos/o/r":
+            return httpx.Response(200, json={"id": 1, "full_name": "o/r", "has_issues": True}) if state["repo"] else httpx.Response(404, json={"message": "Not Found"})
+        if path.startswith("/repos/o/r/issues/"):
+            number = int(path.rsplit("/", 1)[-1])
+            if number in state["deleted"]:
+                return httpx.Response(410, json={"message": "This issue was deleted"})
+            if number in state["closed"]:
+                return httpx.Response(200, json=item(number, "2026-12-03T10:00:00Z", "closed"))
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    return httpx.MockTransport(handle)
+
+
+def test_issues_deleted_on_github_go_and_a_person_removes_one_that_stays_away_while_unchanged(client, project):
+    pid = project["id"]
+    client.patch(f"/api/projects/{pid}", json={"github_token": "ghp_test"})
+    source(client, pid, kind="github", repo="o/r")
+    calls: list = []
+    state = {"open": [7, 9, 10, 11], "changed": [], "updated": {}, "repo": True, "deleted": {7}, "closed": {11}}
+    client.app_ref.state.issues.transport = gone_transport(calls, state)
+    tick(client)
+    ids = {i["number"]: i["id"] for i in client.get(f"/api/projects/{pid}/issues?filter=all").json()["items"]}
+    assert set(ids) == {"7", "9", "10", "11"}
+    task = client.post(f"/api/projects/{pid}/issues/{ids['7']}/ticket", json={}).json()
+
+    # 7 deleted (410), 9 not there (404), 11 closed: but the repository can't be read with the token, so nothing goes.
+    state.update(open=[10], repo=False)
+    calls.clear()
+    tick(client, 61)
+    assert ("GET", "/repos/o/r") in calls and not any(p.startswith("/repos/o/r/issues/") and p[-1].isdigit() for _, p in calls)
+    assert len(client.get(f"/api/projects/{pid}/issues?filter=all").json()["items"]) == 4
+
+    # Readable: the deleted and missing ones go, the closed one is updated, the linked ticket stays without its link.
+    state["repo"] = True
+    tick(client, 122)
+    left = {i["number"]: i["state"] for i in client.get(f"/api/projects/{pid}/issues?filter=all").json()["items"]}
+    assert left == {"10": "open", "11": "closed"}
+    ticket = client.get(f"/api/tasks/{task['id']}").json()
+    assert ticket["issue"] is None and any("Issue #7 of o/r was deleted on GitHub" in c["body"] for c in ticket["comments"])
+    calls.clear()
+    tick(client, 150)
+    assert ("GET", "/repos/o/r") not in calls  # once an hour
+
+    # Removed by a person: it stays away while unchanged on GitHub, and comes back once it changes.
+    assert client.delete(f"/api/projects/{pid}/issues/{ids['10']}").status_code == 204
+    state["changed"] = [10]
+    tick(client, 153)
+    assert [i["number"] for i in client.get(f"/api/projects/{pid}/issues?filter=all").json()["items"]] == ["11"]
+    state["updated"][10] = "2099-01-01T00:00:00Z"
+    tick(client, 156)
+    assert {i["number"] for i in client.get(f"/api/projects/{pid}/issues?filter=all").json()["items"]} == {"10", "11"}

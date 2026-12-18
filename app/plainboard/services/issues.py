@@ -83,6 +83,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 KINDS_OF_ISSUES = ("issue", "pull")
 MAX_REVIEW_READS = 20  # pull requests whose reviews are read per poll
 MAX_CHECK_READS = 30  # open pull requests whose checks are read per poll (with ETags)
+GONE_EVERY = timedelta(hours=1)  # a GitHub source looks this often for issues deleted there (#260)
+MAX_GONE_READS = 30  # known open issues missing from GitHub's open list, read one by one per look (the rest next time)
+MAX_REMOVED = 1000  # issues a person removed, remembered per source
 
 LIMITS = RateLimit(RATE)
 
@@ -269,6 +272,44 @@ async def _delete_issues(session: AsyncSession, ids: list[int]) -> None:
         await session.execute(delete(IssueEvent).where(IssueEvent.issue_id.in_(part)))
         await session.execute(delete(IssueComment).where(IssueComment.issue_id.in_(part)))
         await session.execute(delete(Issue).where(Issue.id.in_(part)))
+
+
+async def _remove(session: AsyncSession, issues: Sequence[Issue], source: IssueSource | None, how: str) -> list[int]:
+    """Issues gone with their comments, events and files; a linked ticket stays and is told. Returns its ids."""
+    task_ids = []
+    for issue in issues:
+        if issue.task_id and (task := await session.get(Task, issue.task_id)) is not None:
+            await board_service.add_comment(session, task, f"{_what(issue)} {_ref(issue)} of {source.name if source else 'its source'} {how}; the link is gone.", author_kind="system")
+            task_ids.append(task.id)
+    await _delete_issues(session, [issue.id for issue in issues])
+    return task_ids
+
+
+async def remove(session: AsyncSession, project_id: int, issue_id: int) -> None:
+    """A person removes an issue or pull request from PlainBoard (nothing is written outside). A GitHub source
+    remembers it: reading brings it back only once it changes there."""
+    issue = await get(session, project_id, issue_id)
+    source = await session.get(IssueSource, issue.source_id)
+    if source is not None and source.kind == "github":
+        removed = {k: v for k, v in (source.removed or {}).items() if k != issue.external_id}
+        removed[issue.external_id] = utcnow().isoformat()
+        source.removed = dict(list(removed.items())[-MAX_REMOVED:])
+    task_ids = await _remove(session, [issue], source, "was removed from PlainBoard")
+    await session.commit()
+    for task_id in task_ids:
+        await board_service.publish_task_id(session, task_id)
+    publish(project_id)
+
+
+def _removed(source: IssueSource, data: IssueIn) -> bool:
+    """Removed by a person and unchanged on GitHub since: not read. Changed since: read again (and forgotten)."""
+    at = (source.removed or {}).get(data.external_id)
+    if at is None:
+        return False
+    if data.updated_at is not None and data.updated_at <= datetime.fromisoformat(at):
+        return True
+    source.removed = {k: v for k, v in (source.removed or {}).items() if k != data.external_id}
+    return False
 
 
 async def poke(session: AsyncSession, source: IssueSource) -> None:
@@ -800,6 +841,8 @@ async def sync(session: AsyncSession, source: IssueSource, gh: GitHub, now: date
         newest = source.issues_since
         for item in page.items:
             data = _issue_in(item)
+            if _removed(source, data):
+                continue
             _, created = await upsert_issue(session, source, data, commit=False)
             new_issues += created
             if data.kind == "pull":
@@ -850,7 +893,9 @@ async def _sync_pulls(session: AsyncSession, source: IssueSource, gh: GitHub, et
         for item in page.items:
             pull = {"head": str((item.get("head") or {}).get("ref") or ""), "base": str((item.get("base") or {}).get("ref") or ""),
                     "sha": str((item.get("head") or {}).get("sha") or ""), "draft": bool(item.get("draft")), "merged": False}  # fmt: skip
-            _, created = await upsert_issue(session, source, _issue_in(item, pull), commit=False)
+            if _removed(source, data := _issue_in(item, pull)):
+                continue
+            _, created = await upsert_issue(session, source, data, commit=False)
             new += created
         etags["pulls"] = page.etag
     known = {i.external_id: i for i in await session.scalars(select(Issue).where(Issue.source_id == source.id, Issue.kind == "pull", Issue.external_id.in_(changed)))}
@@ -884,6 +929,44 @@ async def _sync_pulls(session: AsyncSession, source: IssueSource, gh: GitHub, et
         if state != before and state in ("success", "failure"):
             news(issue, "checks passed" if state == "success" else "checks failing")
     return new
+
+
+async def check_gone(session: AsyncSession, source: IssueSource, gh: GitHub, now: datetime) -> int:
+    """Every GONE_EVERY: the open issues and pull requests PlainBoard knows that GitHub's open list lacks are read one
+    by one; deleted (410) or missing (404) ones go here too (``_remove``: a linked ticket stays). Only once the list
+    and the repository itself were read: a token that can't see them never removes anything. Returns how many went."""
+    if source.gone_checked_at is None or now - source.gone_checked_at < GONE_EVERY:
+        if source.gone_checked_at is None:  # the first read just brought the open ones: the first look comes later
+            source.gone_checked_at = now
+            await session.commit()
+        return 0
+    source.gone_checked_at = now
+    gone: list[Issue] = []
+    try:
+        page = await gh.open_issues(source.repo)
+        listed = {str(item.get("number")) for item in page.items}
+        known = await session.scalars(select(Issue).where(Issue.source_id == source.id, Issue.state == "open").order_by(Issue.id))
+        missing = [issue for issue in known if issue.external_id not in listed][:MAX_GONE_READS] if page.complete else []
+        if missing:
+            repository = await gh.repository(source.repo)
+            if not repository.get("id") or str(repository.get("full_name") or "").lower() != source.repo.lower() or repository.get("has_issues") is False:
+                missing = []  # moved, renamed or without issues: nothing is concluded
+        for issue in missing:
+            status, data = await gh.issue(source.repo, issue.number or issue.external_id)
+            if status == 404 or (status == 410 and "disabled" not in str(data.get("message") or "").lower()):
+                gone.append(issue)
+            elif status == 200 and data.get("number"):
+                await upsert_issue(session, source, _issue_in(data), commit=False)  # closed meanwhile
+    except GitHubError as exc:
+        log.info("Issue source %s: deleted issues could not be looked for: %s", source.id, exc)
+        gone = []
+    task_ids = await _remove(session, gone, source, "was deleted on GitHub") if gone else []
+    await session.commit()
+    for task_id in task_ids:
+        await board_service.publish_task_id(session, task_id)
+    if gone:
+        publish(source.project_id)
+    return len(gone)
 
 
 def checks_state(runs: list[dict[str, Any]]) -> str:
