@@ -224,6 +224,9 @@ class Project(Timestamps, Base):
     attachment_retention_min_mb: Mapped[int | None] = mapped_column(Integer, nullable=True)  # only files from this size; 0: all; None with the days: the default
     # Signals nobody handled are deleted this many days after they came last, with their files (services/signals.py); 0: never.
     signal_retention_days: Mapped[int] = mapped_column(Integer, default=30, server_default="30")
+    # Issues (#252, services/issues.py): what PlainBoard may do on its own about them (auto replies, assignee, the
+    # manager writing outside). None: the defaults, all off.
+    issue_settings: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     # What answers people's questions (orchestration/questions.py). Empty: the default (questions.DEFAULT_*).
     ask_provider: Mapped[str] = mapped_column(String(50), default="", server_default="")
     ask_model: Mapped[str] = mapped_column(String(100), default="", server_default="")
@@ -372,6 +375,99 @@ class SignalRule(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     hits: Mapped[int] = mapped_column(Integer, default=0)
     last_hit_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class IssueSource(Timestamps, Base):
+    """Where a project's issues come from (#252, services/issues.py): a GitHub repository, polled by
+    orchestration/issues.py (optionally poked by its webhook), or "api": an own system (a Discord bot, a help desk)
+    that sends issues with this source's key (``POST /api/v1/issues``) and reads PlainBoard's answers back."""
+
+    __tablename__ = "issue_sources"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # github | api
+    name: Mapped[str] = mapped_column(String(200), default="")
+    repo: Mapped[str] = mapped_column(String(200), default="")  # github: owner/name
+    # github: the project's repository whose own token it uses (else the project's or installation's GitHub token)
+    repository_id: Mapped[int | None] = mapped_column(ForeignKey("repositories.id", ondelete="SET NULL"))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # api: the sha256 of its key; github: its webhook secret, encrypted (HMAC needs it). Shown once.
+    secret_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    secret_enc: Mapped[str | None] = mapped_column(Text)
+    hint: Mapped[str] = mapped_column(String(8), default="")
+    created_by: Mapped[str] = mapped_column(String(100), default="")
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # github polling: when it was last read, what went wrong (""), the next time, ETags and the newest change seen
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_error: Mapped[str] = mapped_column(String(500), default="")
+    failures: Mapped[int] = mapped_column(Integer, default=0)
+    sync_due_at: Mapped[datetime | None] = mapped_column(DateTime)
+    etags: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    issues_since: Mapped[datetime | None] = mapped_column(DateTime)
+    comments_since: Mapped[datetime | None] = mapped_column(DateTime)
+    login: Mapped[str] = mapped_column(String(200), default="")  # the token's account (set as assignee)
+
+
+class Issue(Timestamps, Base):
+    """An issue of a source (services/issues.py). Never a ticket by itself: a person or the manager turns it into
+    one (``task_id``); after that its new comments and files go to the ticket too."""
+
+    __tablename__ = "issues"
+    __table_args__ = (UniqueConstraint("source_id", "external_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("issue_sources.id", ondelete="CASCADE"), index=True)
+    external_id: Mapped[str] = mapped_column(String(200))  # github: its number; api: the sender's id
+    number: Mapped[str | None] = mapped_column(String(50))  # shown as #number
+    title: Mapped[str] = mapped_column(String(300))
+    body: Mapped[str] = mapped_column(Text, default="")  # Markdown
+    state: Mapped[str] = mapped_column(String(10), default="open")  # open | closed
+    author: Mapped[str] = mapped_column(String(200), default="")
+    url: Mapped[str] = mapped_column(String(500), default="")
+    labels: Mapped[list[str]] = mapped_column(JSON, default=list)
+    assignee: Mapped[str] = mapped_column(String(200), default="")
+    comment_count: Mapped[int] = mapped_column(Integer, default=0)
+    external_created_at: Mapped[datetime | None] = mapped_column(DateTime)
+    external_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
+    seen: Mapped[bool] = mapped_column(Boolean, default=False)  # a person or the manager looked at it ("new" until then)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime)  # its manager was told of it
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"), index=True)
+    task_status: Mapped[str] = mapped_column(String(20), default="")  # the ticket's status the source last heard of
+    assigned_at: Mapped[datetime | None] = mapped_column(DateTime)  # PlainBoard set itself as its assignee
+
+
+class IssueComment(Base):
+    """A comment of an issue: from its source, or written in PlainBoard (``outgoing``) and sent there."""
+
+    __tablename__ = "issue_comments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"), index=True)
+    external_id: Mapped[str | None] = mapped_column(String(200))
+    author: Mapped[str] = mapped_column(String(200), default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    url: Mapped[str] = mapped_column(String(500), default="")
+    outgoing: Mapped[bool] = mapped_column(Boolean, default=False)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime)  # outgoing: reached the source
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime)  # incoming: its manager (and ticket) got it
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class IssueEvent(Base):
+    """What PlainBoard tells a source (services/issues.py): a reply, the linked ticket's status, an assignee. GitHub
+    gets it pushed by orchestration/issues.py (``done_at``); an "api" source reads them (``GET /api/v1/issue-events``)."""
+
+    __tablename__ = "issue_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("issue_sources.id", ondelete="CASCADE"), index=True)
+    issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # comment | ticket | assigned | state
+    data: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    done_at: Mapped[datetime | None] = mapped_column(DateTime)
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(String(300), default="")
 
 
 class AccessKey(Base):
@@ -783,6 +879,9 @@ class Attachment(Base):
     doc_site_id: Mapped[int | None] = mapped_column(ForeignKey("doc_sites.id", ondelete="CASCADE"), index=True)
     # A file sent with a signal (services/signals.py): goes with the signal; made a ticket, it moves to the ticket.
     signal_id: Mapped[int | None] = mapped_column(ForeignKey("signals.id", ondelete="CASCADE"), index=True)
+    # A file of an issue (#252), or of one of its comments: stays with the issue; a linked ticket shows it too (task_id).
+    issue_id: Mapped[int | None] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"), index=True)
+    issue_comment_id: Mapped[int | None] = mapped_column(ForeignKey("issue_comments.id", ondelete="SET NULL"))
     filename: Mapped[str] = mapped_column(String(300))
     content_type: Mapped[str] = mapped_column(String(150))
     size: Mapped[int] = mapped_column(Integer)

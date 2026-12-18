@@ -724,6 +724,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("PLAINBOARD_LIMIT_PAUSE_INTERVAL_SECONDS", "3600")  # tests look with app.state.limit_pause.tick
     monkeypatch.setenv("PLAINBOARD_DASHBOARD_INTERVAL_SECONDS", "3600")  # tests look with app.state.dashboards.tick
     monkeypatch.setenv("PLAINBOARD_SIGNAL_INTERVAL_SECONDS", "3600")  # tests look with app.state.signals.tick
+    monkeypatch.setenv("PLAINBOARD_ISSUE_INTERVAL_SECONDS", "3600")  # tests look with app.state.issues.tick
     for var in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN", "PLAINBOARD_PASSWORD"):
         monkeypatch.delenv(var, raising=False)
     from plainboard import config, main

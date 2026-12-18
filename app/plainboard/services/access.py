@@ -100,6 +100,10 @@ RULES: tuple[Rule, ...] = (
     Rule("/api/v1/docs", Need.PUBLIC),
     Rule("/api/v1/support", Need.PUBLIC),  # questions to a support agent (#253): its own key, checked by services/support.caller
     Rule("/api/v1/signals", Need.PUBLIC),  # signals from scripts (#227): write only, with a signal key, checked by services/signals.sender  # a doc site's API (#131): its own keys, checked by services/docs_api.reader
+    # issues from own systems (#252): with an issue source's key, checked by services/issues.sender; GitHub's webhook by its signature
+    Rule("/api/v1/issues", Need.PUBLIC),
+    Rule("/api/v1/issue-events", Need.PUBLIC),
+    Rule("/api/v1/issue-sources", Need.PUBLIC),
     Rule("/api/runners/connect", Need.PUBLIC),  # an external runner's socket: its own token
     # --- the installation
     Rule("/api/auth/me", Need.USER),
@@ -164,6 +168,9 @@ RULES: tuple[Rule, ...] = (
     _project("/signals", write=Need.MEMBER),  # the inbox (#227): everyone reads it, members make tickets of signals or close them
     _project("/support-agents", read=Need.MEMBER, write=Need.MEMBER),  # support agents (#253): their permissions and keys, for who works in it
     _project("/signal-keys", read=Need.MEMBER, write=Need.OWNER),  # keys that send signals: members see them, owners make and revoke them
+    _project("/issues", write=Need.MEMBER),  # issues (#252): everyone reads them, members make tickets of them and reply
+    _project("/issue-sources", read=Need.MEMBER, write=Need.OWNER),  # where they come from: owners connect, change and remove them
+    _project("/issue-settings", read=Need.MEMBER, write=Need.OWNER),  # what PlainBoard writes outside on its own (off by default)
     _project("/github", read=Need.OWNER),  # what its own token sees on GitHub (an admin: else the installation's)
     _of("/api/agents/{agent_id}", "agent_id", Agent),
     _of("/api/agent-notes/{note_id}", "note_id", AgentNote),
