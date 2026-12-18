@@ -266,6 +266,14 @@ async def unmarked_in_review(session: AsyncSession, project_id: int) -> list[Tas
     return [t for t in tasks if t.id not in asked]
 
 
+async def asked(session: AsyncSession, task_ids: list[int]) -> dict[int, int]:
+    """Tickets with an open question for the user: ticket id -> the first open decision's id."""
+    if not task_ids:
+        return {}
+    rows = await session.execute(select(Decision.task_id, Decision.id).where(Decision.task_id.in_(task_ids), Decision.status == DecisionStatus.OPEN).order_by(Decision.id.desc()))
+    return dict(rows.all())
+
+
 async def stale_reviews(session: AsyncSession) -> list[tuple[Project, Agent, list[Task]]]:
     """Tickets that lay in review unchanged for their project's review_days, per project with its manager,
     who decides what happens to them. Each comes once per stale period: again only after another
