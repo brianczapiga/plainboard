@@ -146,7 +146,7 @@
     "copyKey": "Copy the key now: it is shown only this once.",
     "example": "Example",
     "exampleHint": "Ask a question and wait up to 30 seconds for the answer:",
-    "exampleBot": "A small bot in Python: it asks, waits until the answer is there and returns it. Questions with the same conversation ID continue one conversation.",
+    "exampleBot": "A small bot in Python: it asks, waits until the answer is there and returns it. An answer can take minutes, e.g. when it reads code or asks the manager: the bot waits in steps of 30 seconds, or a webhook below brings the answer. Questions with the same conversation ID continue one conversation.",
     "exampleStatus": "A request is queued, working or asking_manager until it ends as answered, failed or cancelled. Too many questions are refused with 429 (see Retry-After).",
     "limits": "Limits and webhook",
     "perMinute": "Questions per minute",
