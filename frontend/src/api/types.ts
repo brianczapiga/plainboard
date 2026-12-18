@@ -1754,3 +1754,52 @@ export interface DocAssistantStats {
   keep_days: number;
   topics: DocAssistantTopic[];
 }
+
+/** What a support agent (#253) may look at or do, each off until given. */
+export interface SupportPermissions {
+  code: boolean;
+  tickets: boolean;
+  search: boolean;
+  notes: boolean;
+  ask_manager: boolean;
+}
+
+/** An agent that answers questions from outside (e.g. a Discord bot) over its own key. Not a team member. */
+export interface SupportAgent {
+  id: number;
+  project_id: number;
+  name: string;
+  provider: string;
+  model: string | null;
+  effort: string | null;
+  instructions: string;
+  notes: string[];
+  enabled: boolean;
+  permissions: SupportPermissions;
+  rate_per_minute: number;
+  rate_per_day: number;
+  webhook_url: string;
+  webhook_secret: string;
+  /** The key's last 4 characters; null: no key. */
+  key_hint: string | null;
+  key_created_at: string | null;
+  last_used_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type SupportRequestStatus = "queued" | "working" | "asking_manager" | "answered" | "failed" | "cancelled";
+
+/** One question to a support agent and its answer. */
+export interface SupportRequest {
+  id: string;
+  status: SupportRequestStatus;
+  activity: string;
+  question: string;
+  answer: string;
+  error: string;
+  conversation: string;
+  created_at: string;
+  finished_at: string | null;
+  cost_usd?: number;
+}
