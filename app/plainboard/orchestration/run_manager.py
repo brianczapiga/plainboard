@@ -64,6 +64,7 @@ from ..models import (
 from ..schemas import AssignmentOut, MessageOut, RunOut, TaskUpdate
 from ..services import agents as agent_service
 from ..services import board as board_service
+from ..services import cleanup as cleanup_service
 from ..services import decisions as decision_service
 from ..services import docs as docs_service
 from ..services import docs_proposals
@@ -218,6 +219,7 @@ class RunManager:
         self._sm = sessionmaker
         self.runner = runner  # the built-in runner: what is the installation's, not a project's
         self.runners = Runners(runner)  # each project's runner (orchestration/runners.py)
+        self.gate = cleanup_service.Gate(self._working)  # starts wait while PlainBoard deletes in their folder (#246)
         self.updates = RunnerUpdates(self)  # external runners update themselves when free
         self.runners.on_connect = lambda _runner_id: self._wake.set()
         self.context = ContextManager(self.runners)
@@ -1783,7 +1785,8 @@ class RunManager:
         own_login = False
         self._preparing.add(run_id)
         try:
-            prepared = await self._prepare(run_id)
+            async with self.gate.start(await self._folder(agent_id), agent_id, turn=True):
+                prepared = await self._prepare(run_id)
             if prepared is None:
                 return
             spec, ctx = prepared
@@ -1866,6 +1869,15 @@ class RunManager:
                     await agent_service.publish_by_id(s, agent_id)
             except Exception:
                 log.exception("Could not publish agent state")
+
+    async def _working(self, agent_id: int) -> bool:
+        async with self._sm() as s:
+            return agent_id in await cleanup_service.working_agents(s, servers=False)
+
+    async def _folder(self, agent_id: int) -> str:
+        async with self._sm() as s:
+            row = (await s.execute(select(Project, Agent).join(Agent, Agent.project_id == Project.id).where(Agent.id == agent_id))).one_or_none()
+            return workspace_path(row[0], row[1]) if row else ""
 
     async def _prepare(self, run_id: int) -> tuple[RunSpec, RunContext] | None:
         async with self._sm() as s:
@@ -2555,12 +2567,13 @@ class RunManager:
             raise ServiceError("Could not start the job: the runner this project runs on is not connected")
         if not self.runners.accepts(project.id):
             raise ServiceError("Could not start the job: the runner this project runs on is updating itself (a few minutes): start it in a later turn")
-        try:
-            state = await self.runners.of(project.id).start_job(spec)
-        except RunnerError as exc:
-            raise ServiceError(f"Could not start the job: {exc}") from exc
-        # Only now, so that the watcher never looks for a job the runner has not accepted yet.
-        return await job_service.add(s, project.id, agent.id, spec.id, command, state.log_path, assignment_id, action_run_id)
+        async with self.gate.start(workspace_path(project, agent), agent.id, turn=False):
+            try:
+                state = await self.runners.of(project.id).start_job(spec)
+            except RunnerError as exc:
+                raise ServiceError(f"Could not start the job: {exc}") from exc
+            # Only now, so that the watcher never looks for a job the runner has not accepted yet.
+            return await job_service.add(s, project.id, agent.id, spec.id, command, state.log_path, assignment_id, action_run_id)
 
     async def stop_job(self, s: AsyncSession, job: Job, *, settle: bool = True, by: str = "") -> bool:
         """``by``: a person stopped it in the UI. Its agent reads that with its next turn, so it does not

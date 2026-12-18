@@ -342,6 +342,7 @@ class CleanupFolder(BaseModel):
     idle_since: float = 0  # unix time of its agent's last turn; oldest first
     orphan: bool = False  # no agent has it any more (deleted or renamed): may go entirely if nothing in it is unpushed
     busy: bool = False  # its agent works (turn, open assignment, running job): only listed, deleted only when asked to
+    locked: bool = False  # a turn or job of its agent runs now: nothing in it is deleted, not even with force
     clones: list[str] | None = None  # names of the project's repositories (its clones there); other folders in it are extra work folders. None: none are offered
 
 
@@ -387,6 +388,7 @@ class CleanupCandidate(BaseModel):
     agents: list[int] = Field(default_factory=list)  # home: the agents (PLAINBOARD_AGENT) whose processes work in it now
     unused: bool = False  # build: no process works in it or in the folder it is in, runs a program from it or has a file in it open (False: not known)
     measured: float = 0  # unix time its size was measured (sizes are kept for a while)
+    locked: bool = False  # in use: a turn or job runs in its folder, or a process works in it or uses it; never deleted, not even with force
 
 
 class CandidatesSpec(BaseModel):
@@ -421,7 +423,7 @@ class TrimSpec(BaseModel):
 class DeleteSpec(BaseModel):
     paths: list[str]
     folders: list[CleanupFolder] = Field(default_factory=list)
-    force: bool = False  # also busy and unsure candidates; never what holds unpushed work
+    force: bool = False  # also busy and unsure candidates; never what holds unpushed work or is locked (in use)
     unused: bool = False  # only build outputs no process uses right now, also of busy agents (the app's build sweep)
 
 
