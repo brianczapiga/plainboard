@@ -813,7 +813,7 @@
     "confirmDelete": "Delete this note?",
     "back": "All notes",
     "budget": "Pinned notes in every prompt",
-    "budgetHint": "Characters of pinned notes added to every agent's prompt. Beyond the budget only titles are included."
+    "budgetHint": "Characters of pinned notes added to every agent's prompt, always in full. Beyond this size the manager is told once and decides what to condense or unpin."
   },
   "schedules": {
     "title": "Schedules",

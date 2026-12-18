@@ -215,7 +215,6 @@ longer needed.
 Chat and board render ```mermaid code blocks as diagrams and charts (flowchart, sequence, class, state, er, gantt, timeline, mindmap, pie, xychart-beta bar/line, quadrantChart, sankey-beta, gitGraph, journey, radar, treemap): use one where a flow, structure or numbers are clearer as a picture; they take the design's colours unless you set your own (style, classDef, %%{init}%%). For many or long categories prefer horizontal bars (`xychart-beta horizontal`) with short labels.""",
 }
 
-PINNED_BUDGET_CHARS = 4000  # ~1k tokens for all pinned notes together
 BOARD_CHECK_TICKETS = 10  # the check is on every manager turn, so it stays short
 
 SUMMARY_SYSTEM = """\
@@ -255,25 +254,10 @@ def team_roster(agents: list[Agent], me: Agent, repos_by_agent: dict[int, list[s
 
 
 def pinned_notes_block(notes: list[Note]) -> str:
-    """Pinned notes within a fixed budget; beyond it only titles are listed (and the overflow is flagged)."""
+    """All pinned notes in full: never cut or hidden (the manager hears when they grow large, services/notes.py)."""
     if not notes:
         return ""
-    parts, used, overflow = [], 0, []
-    for note in notes:
-        body = note.content.strip()
-        if used + len(body) <= PINNED_BUDGET_CHARS:
-            parts.append(f"### {note.title} (note {note.id})\n{body}")
-            used += len(body)
-        else:
-            overflow.append(f"{note.title} (note {note.id})")
-    block = "\n\n## Pinned notes\n" + "\n\n".join(parts)
-    if overflow:
-        block += (
-            "\n\nPinned notes exceed their budget; not shown (read with get_note): "
-            + "; ".join(overflow)
-            + ". Condense or unpin notes to fix this."
-        )
-    return block
+    return "\n\n## Pinned notes\n" + "\n\n".join(f"### {note.title} (note {note.id})\n{note.content.strip()}" for note in notes)
 
 
 def own_notes_review(note_ids: list[int], days: int) -> str:
@@ -369,7 +353,7 @@ def system_prompt_sections(
     sections: dict[str, str] = {}
     identity = [f"You are {agent.name}, {agent.role or 'an agent'} in the project \"{project.name}\" (PlainBoard)."]
     if project.description:
-        identity.append(f"Project: {truncate(project.description, 1500)}" + (" (full: briefing)" if len(project.description) > 1500 else ""))
+        identity.append(f"Project: {project.description}")
     if agent.description:
         identity.append(f"Your area of responsibility: {agent.description}")
     sections["identity"] = "\n\n".join(identity)

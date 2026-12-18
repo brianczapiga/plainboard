@@ -21,6 +21,9 @@ from . import settings as settings_service
 from .errors import NotFound, ServiceError
 from .util import slugify
 
+# The description is in every prompt in full; above this size the manager hears it once (when it is crossed).
+DESCRIPTION_LARGE_CHARS = 1500
+
 # What a project made in the UI starts with, in To do: a manager knows how to run a project, not what
 # this one is, and a team is easy to get wrong (too many members, the strongest model for everyone).
 # No model is named here: names age, and list_models shows what the installation offers today.
@@ -163,10 +166,13 @@ async def update(session: AsyncSession, project: Project, data: ProjectUpdate) -
     else:
         fields.pop("customer_languages", None)
     lowered = fields.get("agent_limit") is not None and fields["agent_limit"] != project.agent_limit
+    grown = len(project.description) <= DESCRIPTION_LARGE_CHARS < len(fields.get("description") or "")
     for key, value in fields.items():
         setattr(project, key, value)
     if lowered:
         await _tell_over_limit(session, project)
+    if grown:
+        await _tell_description_large(session, project)
     await session.commit()
     bus.publish(project.id, "project.updated", to_out(project))
     for task in changed:
@@ -175,6 +181,15 @@ async def update(session: AsyncSession, project: Project, data: ProjectUpdate) -
     if ideas := [i for i in changed if isinstance(i, Idea)]:
         await idea_service.publish(session, project.id, ideas)
     return project
+
+
+async def _tell_description_large(session: AsyncSession, project: Project) -> None:
+    """Once, when the description grows past DESCRIPTION_LARGE_CHARS: it stays in every prompt in full, the manager decides."""
+    manager = await agent_service.get_manager(session, project.id)
+    session.add(InboxItem(agent_id=manager.id, text=(
+        f"The project description now has {len(project.description)} characters; every agent reads it in full on every turn. "
+        "If not everyone needs all of it, shorten it (update_project) and keep details in notes."
+    )))
 
 
 async def _tell_over_limit(session: AsyncSession, project: Project) -> None:
