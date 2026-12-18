@@ -36,6 +36,7 @@ import type {
   Promotion,
   PromotionPreview,
   Idea,
+  IssueSource,
   IdeasData,
   IdeaVersion,
   Stats,
@@ -71,6 +72,7 @@ export const qk = {
   assignments: (pid: number) => ["assignments", pid] as const,
   notes: (pid: number) => ["notes", pid] as const,
   signals: (pid: number) => ["signals", pid] as const,
+  issues: (pid: number) => ["issues", pid] as const,
   schedules: (pid: number) => ["schedules", pid] as const,
   actions: (pid: number) => ["actions", pid] as const,
   dashboards: (pid: number) => ["dashboards", pid] as const,
@@ -191,6 +193,14 @@ export const useAssignments = (pid: number) =>
   useQuery({ queryKey: qk.assignments(pid), queryFn: () => api.get<Assignment[]>(`/projects/${pid}/assignments?limit=100`) });
 export const useNotes = (pid: number) =>
   useQuery({ queryKey: qk.notes(pid), queryFn: () => api.get<Note[]>(`/projects/${pid}/notes`) });
+/** The project's issue sources (#252). */
+export const useIssueSources = (pid: number) =>
+  useQuery({ queryKey: [...qk.issues(pid), "sources"], queryFn: () => api.get<IssueSource[]>(`/projects/${pid}/issue-sources`) });
+
+/** New and open issues, for the menu's counter. */
+export const useIssueCount = (pid: number) =>
+  useQuery({ queryKey: [...qk.issues(pid), "count"], queryFn: () => api.get<{ new: number; open: number }>(`/projects/${pid}/issues/count`) });
+
 /** How many signals are in the inbox, per severity: for the menu's counter. */
 export const useSignalCounts = (pid: number) =>
   useQuery({ queryKey: [...qk.signals(pid), "count"], queryFn: () => api.get<SignalPage["counts"]>(`/projects/${pid}/signals/count`) });

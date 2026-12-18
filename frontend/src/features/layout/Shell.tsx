@@ -6,6 +6,7 @@ import {
   BarChart3,
   BookOpen,
   CalendarClock,
+  CircleDot,
   FolderKanban,
   GitMerge,
   Inbox,
@@ -36,6 +37,7 @@ import {
   useAccounts,
   useAgents,
   useDashboards,
+  useIssueCount,
   useMe,
   useMeta,
   useProjects,
@@ -81,11 +83,13 @@ const DashboardsView = lazy(() => import("../dashboards/DashboardsView").then((m
 const StatsView = lazy(() => import("../stats/StatsView").then((m) => ({ default: m.StatsView })));
 const IdeasView = lazy(() => import("../ideas/IdeasView").then((m) => ({ default: m.IdeasView })));
 const DocsView = lazy(() => import("../docs/DocsView").then((m) => ({ default: m.DocsView })));
+const IssuesView = lazy(() => import("../issues/IssuesView").then((m) => ({ default: m.IssuesView })));
 const TeamView = lazy(() => import("../team/TeamView").then((m) => ({ default: m.TeamView })));
 
 export type View =
   | "board"
   | "ideas"
+  | "issues"
   | "chat"
   | "team"
   | "notes"
@@ -103,6 +107,7 @@ const VIEWS: { id: View; icon: (cls: string) => ReactNode }[] = [
   { id: "board", icon: (c) => <FolderKanban className={c} /> },
   { id: "chat", icon: (c) => <MessageSquare className={c} /> },
   { id: "ideas", icon: (c) => <Lightbulb className={c} /> },
+  { id: "issues", icon: (c) => <CircleDot className={c} /> },
   { id: "flow", icon: (c) => <GitMerge className={c} /> },
   { id: "dashboards", icon: (c) => <LayoutDashboard className={c} /> },
   { id: "team", icon: (c) => <Users className={c} /> },
@@ -117,7 +122,7 @@ const VIEWS: { id: View; icon: (cls: string) => ReactNode }[] = [
   { id: "project", icon: (c) => <SlidersHorizontal className={c} /> },
 ];
 /** The main navigation: daily work, in the sidebar and as the phone's tabs. */
-const MAIN: View[] = ["board", "chat", "ideas", "flow", "dashboards", "team"];
+const MAIN: View[] = ["board", "chat", "ideas", "issues", "flow", "dashboards", "team"];
 /** On phones the tabs have room for four views and the search: the team moves to the "…" menu. */
 const PHONE_MAIN: View[] = ["board", "chat", "ideas", "flow"];
 /** The rest: in the "…" menu at the project name and in the palette (Ctrl+K). */
@@ -372,6 +377,7 @@ function ProjectWorkspace({
   const [lookOpen, setLookOpen] = useState(false);
   const [noteRequest, setNoteRequest] = useState<{ id?: number; n: number }>({ n: 0 });
   const [ideaRequest, setIdeaRequest] = useState<{ id: number; n: number }>();
+  const [issueRequest, setIssueRequest] = useState<{ id: number; n: number }>();
   const [docRequest, setDocRequest] = useState<{ pageId: number; n: number }>();
   const [panelOpen, setPanelOpen] = useStored<boolean>(
     "plainboard.chatOpen",
@@ -407,6 +413,8 @@ function ProjectWorkspace({
   // Signals waiting in the inbox: a small number at its menu entry, nothing while it is empty.
   const signalCounts = useSignalCounts(project.id);
   const signalCount = Object.values(signalCounts.data ?? {}).reduce((sum, n) => sum + (n ?? 0), 0);
+  // New issues nobody has looked at yet: a number at the menu entry.
+  const newIssues = useIssueCount(project.id).data?.new ?? 0;
   const api: ShellApi = useMemo(
     () => ({
       project,
@@ -430,6 +438,10 @@ function ProjectWorkspace({
       openIdea: (id) => {
         setIdeaRequest((last) => ({ id, n: (last?.n ?? 0) + 1 }));
         setView("ideas");
+      },
+      openIssue: (id) => {
+        setIssueRequest((last) => ({ id, n: (last?.n ?? 0) + 1 }));
+        setView("issues");
       },
       openSettings,
       openProjectSettings: (section) => {
@@ -473,7 +485,7 @@ function ProjectWorkspace({
     label: t(`nav.${id}`),
     icon: VIEWS.find((v) => v.id === id)!.icon,
     marked: marked(id),
-    count: id === "signals" ? signalCount : undefined,
+    count: id === "signals" ? signalCount : id === "issues" ? newIssues : undefined,
   });
   const reachable = views.map((v) => v.id);
   // Dashboards join the main navigation once the project has one; until then they wait in the "…" menu.
@@ -683,6 +695,7 @@ function ProjectWorkspace({
               >
                 {view === "team" && <TeamView />}
                 {view === "ideas" && <IdeasView focus={ideaRequest} />}
+                {view === "issues" && <IssuesView focus={issueRequest} />}
                 {view === "notes" && <NotesView key={noteRequest.n} initial={noteRequest.id} />}
                 {view === "signals" && <SignalsView />}
                 {view === "docs" && <DocsView focus={docRequest} />}
