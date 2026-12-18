@@ -89,7 +89,12 @@ TABLES: tuple[Table, ...] = (
     Table("signal_keys"),
     Table("signal_rules"),
     Table("signals", refs={"key_id": "signal_keys"}),
-    Table("attachments", refs={"task_id": "tasks", "uploaded_by_agent_id": "agents", "doc_site_id": "doc_sites", "signal_id": "signals"}, late={"idea_id": "ideas"}),
+    # Issues (#252): a GitHub source reads anew from its cursors; an api source's key is only its hash and keeps working.
+    Table("issue_sources", refs={"repository_id": "repositories"}, sealed=("secret_enc",)),
+    Table("issues", refs={"source_id": "issue_sources", "task_id": "tasks"}),
+    Table("issue_comments", ("issue_id", "issues"), {"issue_id": "issues"}),
+    Table("issue_events", refs={"source_id": "issue_sources", "issue_id": "issues"}),
+    Table("attachments", refs={"task_id": "tasks", "uploaded_by_agent_id": "agents", "doc_site_id": "doc_sites", "signal_id": "signals", "issue_id": "issues", "issue_comment_id": "issue_comments"}, late={"idea_id": "ideas"}),
     Table("comments", ("task_id", "tasks"), {"task_id": "tasks", "author_agent_id": "agents"}),
     Table("decisions", refs={"task_id": "tasks", "requested_by_agent_id": "agents"}, lists={"attachment_ids": "attachments"}),
     Table("assignments", refs={"task_id": "tasks", "agent_id": "agents", **AGENT}, reset={"run_id": None, "landing_id": None, "train_id": None}),

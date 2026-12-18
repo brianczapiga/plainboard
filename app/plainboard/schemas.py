@@ -793,6 +793,17 @@ class UserActionDone(BaseModel):
     note: str = ""
 
 
+class TaskIssue(BaseModel):
+    """The issue a ticket was made of (#252)."""
+
+    id: int
+    title: str
+    url: str
+    number: str | None
+    source_name: str
+    source_kind: str
+
+
 class TaskOut(ORM):
     id: int
     project_id: int
@@ -823,6 +834,7 @@ class TaskOut(ORM):
     work_seconds: int = 0
     working_since: list[UTCDateTime] = Field(default_factory=list)
     waiting_job: str | None = None  # the job its open assignments wait for while no turn works
+    issue: TaskIssue | None = None  # the issue it was made of (#252)
 
 
 class StatsDay(BaseModel):
@@ -1066,6 +1078,115 @@ class SignalKeyOut(ORM):
     expires_at: UTCDateTime | None = None
     last_used_at: UTCDateTime | None = None
     key: str | None = None
+
+
+class IssueSourceIn(BaseModel):
+    kind: Literal["github", "api"]
+    name: str = Field(default="", max_length=200)
+    repo: str = Field(default="", max_length=200)  # github: owner/name
+    repository_id: int | None = None  # github: a repository of the project (its token, its GitHub name)
+
+
+class IssueSourcePatch(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    enabled: bool | None = None
+
+
+class IssueSourceOut(BaseModel):
+    id: int
+    kind: str
+    name: str
+    repo: str
+    repository_id: int | None
+    enabled: bool
+    last_sync_at: UTCDateTime | None
+    last_error: str
+    issue_count: int = 0
+    open_count: int = 0
+    new_count: int = 0
+    hint: str
+    webhook_url: str = ""
+    created_at: UTCDateTime
+    secret: str | None = None  # this once, when made or renewed
+
+
+class IssueOut(BaseModel):
+    id: int
+    source_id: int
+    source_name: str
+    source_kind: str
+    number: str | None
+    title: str
+    state: str
+    new: bool
+    author: str
+    url: str
+    labels: list[str]
+    assignee: str
+    comment_count: int
+    task_id: int | None
+    task_number: int | None = None
+    task_status: str | None = None
+    created_at: UTCDateTime
+    updated_at: UTCDateTime
+
+
+class IssueCommentOut(BaseModel):
+    id: int
+    author: str
+    body: str
+    created_at: UTCDateTime
+    url: str
+    outgoing: bool
+    sent: bool | None = None
+    attachments: list[AttachmentOut] = Field(default_factory=list)
+
+
+class IssueDetail(IssueOut):
+    body: str
+    comments: list[IssueCommentOut]
+    attachments: list[AttachmentOut]
+
+
+class IssuePage(BaseModel):
+    items: list[IssueOut]
+    total: int
+    counts: dict[str, int]
+
+
+class IssueTicketIn(BaseModel):
+    title: str = Field(default="", max_length=300)
+    priority: Literal["low", "medium", "high", "urgent"] = "medium"
+    status: Literal["backlog", "todo"] = "backlog"
+    ticket_number: int | None = None  # link to this ticket instead of making one
+
+
+class IssueReplyIn(BaseModel):
+    body: str = Field(min_length=1, max_length=65000)
+
+
+class IssueIdsIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+
+
+class IssueTemplates(BaseModel):
+    accepted: str | None = Field(default=None, max_length=4000)
+    in_progress: str | None = Field(default=None, max_length=4000)
+    done: str | None = Field(default=None, max_length=4000)
+
+
+class IssueSettingsIn(BaseModel):
+    auto_reply: bool | None = None
+    templates: IssueTemplates | None = None
+    set_assignee: bool | None = None
+    manager_manages: bool | None = None
+
+
+class IssueSettingsOut(BaseModel):
+    auto_reply: bool
+    templates: dict[str, str]
+    set_assignee: bool
+    manager_manages: bool
 
 
 class RetentionCount(BaseModel):

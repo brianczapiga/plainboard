@@ -21,7 +21,7 @@ from ..services.errors import ServiceError
 
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS", "TRACE")
 # Authenticated by a token in the request, never by the login cookie; and the previewed servers' own business.
-NO_CSRF_CHECK = ("/api/internal/", "/api/public/", "/api/v1/signals", preview.PREFIX + "/", preview.BASE_PREFIX + "/")
+NO_CSRF_CHECK = ("/api/internal/", "/api/public/", "/api/v1/signals", "/api/v1/issue", preview.PREFIX + "/", preview.BASE_PREFIX + "/")
 # What the preview origin serves: previews, and how one gets in (a token from PlainBoard, a share's password).
 PREVIEW_HOST_PATHS = (preview.PREFIX + "/", preview.BASE_PREFIX + "/", "/api/public/preview/")
 OWN_SOCKETS = re.compile(r"^/api/(projects/\d+/(ws|browser)|runners/connect)$")
