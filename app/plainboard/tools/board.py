@@ -124,6 +124,12 @@ def ticket_line(task: Task) -> str:
     return f"#{task.number} [{task.status}{', archived' if task.archived_at else ''}] ({task.priority}) {task.title}{labels}{waiting}"
 
 
+def skip_asked(tasks: list[Task], asked: dict[int, int]) -> str:
+    """What an agent learns when its user_action was left out: the open question is on the user's list already."""
+    skipped = [f"#{t.number} (decision {asked[t.id]})" for t in tasks if t.id in asked]
+    return f" user_action not set for {', '.join(skipped)}: the open decision is on the user's list already." if skipped else ""
+
+
 REVIEW_HINT = " Review is only for what the user has to look at: set user_action with what to check, or move it to done."
 
 
@@ -210,9 +216,16 @@ async def create_tasks(ctx: ToolContext, args: CreateTasksArgs) -> str:
 async def update_task(ctx: ToolContext, args: UpdateTaskArgs) -> str:
     task = await board_service.get_task_by_number(ctx.session, ctx.project.id, args.number)
     fields = args.model_dump(exclude_none=True, exclude={"number"})
+    # Asking twice: a user_action while a decision is open would wait for a second click (#249).
+    asked = await board_service.asked(ctx.session, [task.id]) if fields.get("user_action") else {}
+    if asked:
+        fields.pop("user_action")
+    skipped = skip_asked([task], asked)
+    if not fields:
+        return skipped.strip()
     task, _ = await board_service.update_task(ctx.session, task, TaskUpdate(**fields))
     unmarked = args.status == "review" and task in await board_service.unmarked_in_review(ctx.session, ctx.project.id)
-    return f"Updated: {ticket_line(task)}" + (REVIEW_HINT if unmarked else "")
+    return f"Updated: {ticket_line(task)}" + (REVIEW_HINT if unmarked else "") + skipped
 
 
 @tool("update_tasks", "Use numbers for one shared change, or changes for different edits (one per ticket).", UpdateTasksArgs, roles=(MANAGER,))
@@ -233,12 +246,23 @@ async def update_tasks(ctx: ToolContext, args: UpdateTasksArgs) -> str:
         if not args.numbers or not (fields or args.add_labels or args.remove_labels):
             raise ToolError("Nothing to change.")
         changes = dict.fromkeys(args.numbers, TaskUpdate(**fields))
+    found = await board_service.tasks_by_number(ctx.session, ctx.project.id, [n for n, change in changes.items() if change.user_action])
+    asked = await board_service.asked(ctx.session, [t.id for t in found.values()])
+    skipped = skip_asked(list(found.values()), asked)
+    for task in found.values():
+        if task.id in asked:
+            rest = {k: v for k, v in changes[task.number].model_dump(exclude_unset=True).items() if k != "user_action"}
+            if rest or args.add_labels or args.remove_labels:
+                changes[task.number] = TaskUpdate(**rest)
+            else:
+                del changes[task.number]
     tasks, missing = await board_service.update_tasks(
         ctx.session, ctx.project.id, changes, add_labels=args.add_labels, remove_labels=args.remove_labels
     )
     text = f"Updated {numbers_text(tasks)}." if tasks else "Nothing updated."
     if args.changes and tasks:
         text = "\n".join(f"Updated: {ticket_line(t)}" for t in tasks)
+    text += skipped
     review = [t for t in tasks if changes[t.number].status == "review"]
     if review:
         unmarked = await board_service.unmarked_in_review(ctx.session, ctx.project.id)
@@ -308,7 +332,10 @@ async def request_decision(ctx: ToolContext, args: RequestDecisionArgs) -> str:
     decision = await decision_service.create(
         ctx.session, task, args.question, details=args.details, options=args.options, attachment_ids=args.attachment_ids, agent_id=ctx.agent.id
     )
-    return f"Decision {decision.id} is waiting for the user on ticket #{task.number}."
+    text = f"Decision {decision.id} is waiting for the user on ticket #{task.number}; it is on their list, no user_action needed."
+    if task.user_action:
+        text += f" #{task.number} also has user to do: {task.user_action!r}. If that only asks for this decision, clear it (update_task user_action \"\")."
+    return text
 
 
 @tool("resolve_decision", "Record the answer the user gave you directly, or withdraw the question.", ResolveDecisionArgs, roles=(MANAGER,))

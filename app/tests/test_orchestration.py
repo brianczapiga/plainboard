@@ -701,6 +701,30 @@ def test_user_decision_answer_reaches_the_manager(client, project):
     assert client.post(f"/api/decisions/{decision['id']}/answer", json={"option_index": 0}).status_code == 409
 
 
+def test_open_decision_gets_no_second_user_action(client, project):
+    pid = project["id"]
+    manager = agents_by_slug(client, pid)["manager"]
+    ticket, attachment_id = decision_ticket(client, pid)
+    other = client.post(f"/api/projects/{pid}/tasks", json={"title": "Other"}).json()
+    request_decision(client, pid, manager["id"], ticket["number"], attachment_id)
+    results = lambda: [m["meta"].get("result") for m in conversation(client, manager["id"])["messages"] if m["kind"] == "tool"]  # noqa: E731
+    assert "no user_action needed" in results()[-1]
+
+    change = {"number": ticket["number"], "status": "review", "user_action": "Decide the layout"}
+    chat(client, manager["id"], f"TOOL update_task {json.dumps(change)}")
+    wait_for(lambda: idle(client, pid) and len(results()) == 2)
+    assert f"user_action not set for #{ticket['number']}" in results()[-1]
+    detail = client.get(f"/api/tasks/{ticket['id']}").json()
+    assert detail["status"] == "review" and detail["user_action"] == ""
+
+    shared = {"changes": [{"number": n, "user_action": "Test it on a phone"} for n in (ticket["number"], other["number"])]}
+    chat(client, manager["id"], f"TOOL update_tasks {json.dumps(shared)}")
+    wait_for(lambda: idle(client, pid) and len(results()) == 3)
+    assert f"user_action not set for #{ticket['number']}" in results()[-1]
+    assert client.get(f"/api/tasks/{ticket['id']}").json()["user_action"] == ""
+    assert client.get(f"/api/tasks/{other['id']}").json()["user_action"] == "Test it on a phone"
+
+
 def test_decision_answer_needs_content_and_a_known_option(client, project):
     pid = project["id"]
     manager = agents_by_slug(client, pid)["manager"]

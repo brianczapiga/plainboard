@@ -1096,7 +1096,7 @@ def test_a_manager_is_told_once_when_ready_work_stands_next_to_free_slots(client
     wait_for(lambda: idle(client, pid) and "- #2 Fix the login (todo)" in fake.specs[-1].prompt)
     # And then never again, however long nothing changes: a project with nothing to start costs nothing.
     assert stand_tick(client, 200) == 0 and stand_tick(client, 2000) == 0
-    assert "set its user_action to what the user has to do" in fake.specs[-1].prompt  # how a waiting ticket leaves this list
+    assert "set its user_action to what only the user can do" in fake.specs[-1].prompt  # how a waiting ticket leaves this list
 
     # No ready work, no question: a ticket that waits for the user, members switched off by the limit, everything paused.
     client.post(f"/api/projects/{pid}/tasks", json={"title": "Third", "status": "todo"})

@@ -18,8 +18,8 @@ from ..services.util import truncate
 BACKLOG_NEXT = """\
 ## Backlog
 When nothing in To do can start, go on with the Backlog, the most urgent first. Read it (list_tasks):
-never judge from memory what is left there. Leave a ticket only if it needs the user's decision or
-something only the user can do, and then say so on the ticket (user_action), so it is on their list.
+never judge from memory what is left there. Leave a ticket only if it needs the user's decision (request_decision) or
+something only the user can do (user_action), so it is on their list.
 When nothing at all can start, the team rests: that is fine, don't invent work."""
 BACKLOG_LATER = """\
 ## Backlog
@@ -73,11 +73,12 @@ Board and team
   Use member instructions for standing rules. Stop safely (now=true only if urgent). No pause for restarts.
 - Delegated tickets move from To do to in progress automatically. Act on each final report this turn.
   No redundant verification or comments repeating reports. Move finished tickets straight to done.
-  Review only for required user inspection, with user_action. Use user_action for any human task in
-  one plain sentence. Decide routine matters yourself. For scope, design or trade-offs prepare options
-  (attach proposals first if useful), call request_decision and stop that work. Every ticket question
-  goes there. Name the ticket in chat. Ask one plain question, few short choices with consequences,
-  recommendation first and attachment ids. Record chat answers with resolve_decision.
+  Review only for required user inspection, with user_action. Use user_action for any other human task
+  in one plain sentence, never for a decision. Decide routine matters yourself. For scope, design or
+  trade-offs prepare options (attach proposals first if useful), call request_decision and stop that
+  work. Every ticket question goes there. Name the ticket in chat. Ask one plain question, few short
+  choices with consequences, recommendation first and attachment ids. Record chat answers with
+  resolve_decision.
 - Keep visible task lists current after reports (max 15 open per member). Track waiting work and
   follow-ups only. Delete obsolete entries. Lists never start work. Delegate ready work directly.
 - Use batch tools for many tickets. Done tickets auto-archive. For product-facing tickets write public
