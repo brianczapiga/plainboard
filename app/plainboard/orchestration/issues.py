@@ -3,8 +3,8 @@
 Every tick: GitHub sources that are due are read (every ``issues.POLL_EVERY``, at once after their webhook; a
 failure waits longer each time and stays visible on the source); the outbox goes to GitHub (replies, assignees);
 linked tickets' status changes go to their sources; and managers hear of new issues and comments (and pull requests and
-their changes, #258) in one note per project at most every ``NOTE_EVERY``. Only new issues wake a manager, at most once every ``WAKE_EVERY``; comments come
-with his next turn. Every step stands alone: a source that is down never stops the others or any other work.
+their changes, #258) in one note per project at most every ``NOTE_EVERY``. Only new issues wake a manager, at most once every ``WAKE_EVERY`` (a wake-up held back comes then, if the note is
+still unread); comments come with his next turn. Every step stands alone: a source that is down never stops the others or any other work.
 """
 
 from __future__ import annotations
@@ -122,6 +122,8 @@ class IssueWatcher:
             return 0
         told = 0
         async with self._sm() as s:
+            for project_id in await inbox.wake_due(s, self._runs, now):  # held back by WAKE_EVERY, still unread
+                self._woken[project_id] = now
             for project_id, (issues, comments) in (await issue_service.undelivered(s)).items():
                 project = await s.get(Project, project_id)
                 if project is None or project.paused_at or project.limit_paused_at:
@@ -133,14 +135,16 @@ class IssueWatcher:
                     continue
                 task_ids = {i.task_id for _, i in comments if i.task_id}
                 tickets = {t.id: t.number for t in await s.scalars(select(Task).where(Task.id.in_(task_ids)))} if task_ids else {}
-                await inbox.push(s, manager.id, issue_service.note(issues, comments, tickets))
+                fresh = any(not i.task_id and not (i.pull or {}).get("news") for i in issues)  # changes of pull requests only come with his next turn
+                quiet = (woken := self._woken.get(project_id)) and now - woken < WAKE_EVERY
+                wake = fresh and not quiet
+                await inbox.push(s, manager.id, issue_service.note(issues, comments, tickets), wake_at=woken + WAKE_EVERY if fresh and quiet else None)
                 await issue_service.mark_delivered(s, issues, comments, now)
                 self._noted[project_id] = now
-                fresh = any(not i.task_id and not (i.pull or {}).get("news") for i in issues)  # changes of pull requests only come with his next turn
-                wake = fresh and not ((woken := self._woken.get(project_id)) and now - woken < WAKE_EVERY)
                 if wake:
                     self._woken[project_id] = now
                     await self._runs.request_wake(s, manager.id)
+                    await inbox.woken(s, manager.id)
                 await flow_log.record(s, project_id, "manager.told_of_issues", agent_id=manager.id, issues=len(issues), comments=len(comments), woken=wake)
                 told += 1
         return told

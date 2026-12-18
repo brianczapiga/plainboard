@@ -1681,6 +1681,7 @@ class InboxItem(Base):
     agent_id: Mapped[int] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), index=True)
     text: Mapped[str] = mapped_column(Text)
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    wake_at: Mapped[datetime | None] = mapped_column(DateTime)  # a wake-up held back by its quiet time: a turn then, if still unread
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
