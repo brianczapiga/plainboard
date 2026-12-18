@@ -224,7 +224,13 @@ BRIEFING = {
   curl "<PlainBoard URL>/api/v1/support/requests/<id>?wait=30" -H "Authorization: Bearer <key>"
   Status: queued, working, asking_manager, answered (answer), no_reply (only_relevant on: not for it, the bot posts
   nothing), failed (error), cancelled; POST .../<id>/cancel stops one.
-  The same conversation goes on in the same session. When one asks you (ask_manager), answer briefly: it goes outside.""",
+  A busy chat: POST /api/v1/support/messages {"conversation": "thread-1", "messages": [{"id", "author", "at", "text"}],
+  "answer": true} takes up to 100 messages at once; "answer": false only reads them along (no turn). Messages within
+  batch_seconds (default 5) make one turn, so do those that come while one runs; the answer's reply_to names the message
+  it refers to (the bot replies there). Only turns count against rate_per_minute/rate_per_day, messages against
+  messages_per_day. The same conversation goes on in the same session until it passes context_tokens (default 40000)
+  or rests idle_minutes (default 10); then a fresh one starts with a short recap. Messages and requests go after
+  keep_days (default 30). When one asks you (ask_manager), answer briefly: it goes outside.""",
     "environment": """`du` over big folders takes minutes here: for disk use read list_cleanup (manager) or measure only the folders
 you need, several at once (`ls -d DIR/* | xargs -P8 -n1 du -sxh`).
 The user can open a web server you start here (dev server, preview build) in their browser: let it listen on

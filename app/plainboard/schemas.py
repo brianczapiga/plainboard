@@ -2826,6 +2826,9 @@ class SupportAgentConfig(BaseModel):
     notes: list[Annotated[str, Field(max_length=1000)]] | None = Field(default=None, max_length=50)
     enabled: bool | None = None
     only_relevant: bool | None = None  # answers only fitting questions, ends others as no_reply
+    context_tokens: int | None = Field(default=None, ge=5000, le=1_000_000)  # a conversation's session beyond this starts fresh
+    idle_minutes: int | None = Field(default=None, ge=1, le=1440)  # ... as after this long without a turn
+    batch_seconds: int | None = Field(default=None, ge=0, le=300)  # messages this close together make one turn
 
 
 class SupportAgentUpdate(SupportAgentConfig):
@@ -2835,6 +2838,8 @@ class SupportAgentUpdate(SupportAgentConfig):
     permissions: SupportPermissions | None = None
     rate_per_minute: int | None = Field(default=None, ge=1, le=600)
     rate_per_day: int | None = Field(default=None, ge=1, le=100000)
+    messages_per_day: int | None = Field(default=None, ge=1, le=1_000_000)
+    keep_days: int | None = Field(default=None, ge=1, le=3650)
     webhook_url: str | None = Field(default=None, max_length=500)
 
 
@@ -2856,6 +2861,11 @@ class SupportAgentOut(ORM):
     permissions: SupportPermissions
     rate_per_minute: int
     rate_per_day: int
+    messages_per_day: int = 20000
+    context_tokens: int = 40000
+    idle_minutes: int = 10
+    batch_seconds: int = 5
+    keep_days: int = 30
     webhook_url: str
     webhook_secret: str
     key_hint: str | None = None
@@ -2887,6 +2897,25 @@ class SupportRequestIn(BaseModel):
     wait: int = Field(default=0, ge=0, le=60)  # seconds to wait for the answer
 
 
+class SupportMessageIn(BaseModel):
+    """A message of the conversation as the platform has it (#256)."""
+
+    id: str = Field(default="", max_length=100)  # the platform's id: the answer names it in reply_to; a known one is skipped
+    author: str = Field(default="", max_length=100)
+    at: UTCDateTime | None = None  # when it was written; default now
+    text: str = Field(min_length=1, max_length=4000)
+
+
+class SupportMessagesIn(BaseModel):
+    """Messages of one conversation (#256). With ``answer`` they are considered for an answer: messages close together
+    and those that come while a turn runs make one turn after it. Without, they are only read along (no turn)."""
+
+    conversation: str = Field(min_length=1, max_length=200)
+    messages: list[SupportMessageIn] = Field(min_length=1, max_length=100)
+    answer: bool = True
+    wait: int = Field(default=0, ge=0, le=60)
+
+
 class SupportRequestOut(BaseModel):
     id: str
     status: str  # queued | working | asking_manager | answered | no_reply | failed | cancelled
@@ -2895,6 +2924,7 @@ class SupportRequestOut(BaseModel):
     answer: str = ""
     error: str = ""
     conversation: str = ""
+    reply_to: str = ""  # the message (its id) the answer refers to: the bot replies to it
     created_at: UTCDateTime
     finished_at: UTCDateTime | None = None
 
@@ -2904,3 +2934,10 @@ class SupportRequestRow(SupportRequestOut):
 
     model: str = ""
     cost_usd: float = 0.0
+
+
+class SupportMessagesOut(BaseModel):
+    stored: int  # new messages (known ids are skipped)
+    request: SupportRequestOut | None = None  # the turn that will consider them; none: only read along, or limited
+    limited: str = ""  # why no turn was started (its limits); the messages are kept for the next one
+    retry_after: int = 0

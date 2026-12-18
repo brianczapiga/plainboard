@@ -1892,8 +1892,17 @@ export interface SupportAgent {
   /** Answers only fitting questions; leaves others unanswered (status no_reply). */
   only_relevant: boolean;
   permissions: SupportPermissions;
+  /** Turns (answers) a minute and a day; messages read along count only against messages_per_day. */
   rate_per_minute: number;
   rate_per_day: number;
+  messages_per_day: number;
+  /** A conversation's session past this context, or after idle_minutes without a turn, starts fresh with a recap. */
+  context_tokens: number;
+  idle_minutes: number;
+  /** Messages of a conversation this close together make one turn. */
+  batch_seconds: number;
+  /** Its messages and requests are deleted after this. */
+  keep_days: number;
   webhook_url: string;
   webhook_secret: string;
   /** The key's last 4 characters; null: no key. */
@@ -1915,6 +1924,8 @@ export interface SupportRequest {
   answer: string;
   error: string;
   conversation: string;
+  /** The message (its id on the platform) the answer refers to. */
+  reply_to: string;
   created_at: string;
   finished_at: string | null;
   model?: string;

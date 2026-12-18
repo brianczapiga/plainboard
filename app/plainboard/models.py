@@ -328,6 +328,11 @@ class SupportAgent(Timestamps, Base):
     permissions: Mapped[dict[str, bool]] = mapped_column(JSON, default=dict)
     rate_per_minute: Mapped[int] = mapped_column(Integer, default=6)
     rate_per_day: Mapped[int] = mapped_column(Integer, default=200)
+    messages_per_day: Mapped[int] = mapped_column(Integer, default=20000)  # messages taken a day (UTC), read along or answered (#256)
+    context_tokens: Mapped[int] = mapped_column(Integer, default=40000)  # a conversation's session beyond this starts fresh with a recap
+    idle_minutes: Mapped[int] = mapped_column(Integer, default=10)  # ... as after this long without a turn (the prompt cache is gone)
+    batch_seconds: Mapped[int] = mapped_column(Integer, default=5)  # messages of a conversation this close together make one turn
+    keep_days: Mapped[int] = mapped_column(Integer, default=30)  # its messages and requests are deleted after this
     webhook_url: Mapped[str] = mapped_column(String(500), default="")
     webhook_secret: Mapped[str] = mapped_column(String(64))
     key_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
@@ -355,8 +360,27 @@ class SupportRequest(Timestamps, Base):
     model: Mapped[str] = mapped_column(String(100), default="")
     session_id: Mapped[str | None] = mapped_column(String(200))
     session_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)  # the provider session's cost so far
+    context_tokens: Mapped[int] = mapped_column(Integer, default=0)  # the session's context after the turn (#256)
+    reply_to: Mapped[str] = mapped_column(String(100), default="")  # the message (its id outside) the answer refers to
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class SupportMessage(Base):
+    """A message of a conversation a support agent reads (#256): read along only, or one a turn answers. ``request_id``
+    is the turn that got it (no foreign key: it stays when that request is deleted); none yet = new for the next turn."""
+
+    __tablename__ = "support_messages"
+    __table_args__ = (Index("ix_support_messages_conversation", "support_agent_id", "conversation", "id"), Index("ix_support_messages_created", "support_agent_id", "created_at"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    support_agent_id: Mapped[int] = mapped_column(ForeignKey("support_agents.id", ondelete="CASCADE"))
+    conversation: Mapped[str] = mapped_column(String(200), default="")
+    external_id: Mapped[str] = mapped_column(String(100), default="")  # the platform's id of the message (a reply goes to it)
+    author: Mapped[str] = mapped_column(String(100), default="")
+    text: Mapped[str] = mapped_column(Text)
+    at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)  # when it was written (the platform's time)
+    request_id: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class SignalRule(Base):
