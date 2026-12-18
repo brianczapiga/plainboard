@@ -15,6 +15,7 @@ import {
   Send,
   Settings2,
   Ticket,
+  Trash2,
   Unlink,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -210,7 +211,14 @@ export function IssuesView({ focus }: { focus?: { id: number; n: number } }) {
         </button>
         <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
           {selected !== null ? (
-            <IssuePane key={selected} id={selected} />
+            <IssuePane
+              key={selected}
+              id={selected}
+              onRemoved={() => {
+                setSelected(null);
+                setDetail(false);
+              }}
+            />
           ) : page.data ? (
             <EmptyState icon={pulls ? <GitPullRequest className="size-10" /> : <CircleDot className="size-10" />} title={t(pulls ? "issues.kindPulls" : "issues.title")}>
               <p className="mb-4">{t(pulls ? "issues.pullHint" : "issues.hint")}</p>
@@ -253,7 +261,7 @@ function Checks({ checks }: { checks: Exclude<IssuePull["checks"], ""> }) {
   );
 }
 
-function IssuePane({ id }: { id: number }) {
+function IssuePane({ id, onRemoved }: { id: number; onRemoved: () => void }) {
   const { t } = useTranslation();
   const { project, canWrite, openTask } = useShell();
   const qc = useQueryClient();
@@ -295,6 +303,14 @@ function IssuePane({ id }: { id: number }) {
     void act(async () => {
       await api.del(`/projects/${project.id}/issues/${id}/ticket`);
       void qc.invalidateQueries({ queryKey: qk.tasks(project.id) });
+    });
+  };
+  const remove = () => {
+    if (!confirm(t(issue.data?.kind === "pull" ? "issues.removePullConfirm" : "issues.removeConfirm"))) return;
+    void act(async () => {
+      await api.del(`/projects/${project.id}/issues/${id}`);
+      void qc.invalidateQueries({ queryKey: qk.tasks(project.id) });
+      onRemoved();
     });
   };
   const send = () =>
@@ -391,6 +407,11 @@ function IssuePane({ id }: { id: number }) {
             <ExternalLink className="size-4" />
             {t(i.source_kind === "github" ? "issues.openOnGithub" : "issues.openAtSource")}
           </a>
+        )}
+        {canWrite && (
+          <Button variant="ghost" icon={<Trash2 className="size-4" />} disabled={busy} onClick={remove} className="ml-auto">
+            {t("issues.remove")}
+          </Button>
         )}
       </div>
       <ErrorText error={error} />

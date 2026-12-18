@@ -26,6 +26,7 @@ class Page:
     items: list[dict[str, Any]] = field(default_factory=list)
     etag: str = ""
     unchanged: bool = False  # 304: nothing changed since the ETag
+    complete: bool = True  # False: more pages than MAX_PAGES
 
 
 def parse_time(value: str | None) -> datetime | None:
@@ -54,7 +55,7 @@ class GitHub:
     async def __aexit__(self, *exc: object) -> None:
         await self._client.aclose()
 
-    async def _send(self, method: str, url: str, **kw: Any) -> httpx.Response:
+    async def _send(self, method: str, url: str, ok: tuple[int, ...] = (), **kw: Any) -> httpx.Response:
         try:
             resp = await self._client.request(method, url, **kw)
         except httpx.HTTPError as exc:
@@ -66,7 +67,7 @@ class GitHub:
             elif after := resp.headers.get("retry-after"):
                 retry = datetime.now(UTC).replace(tzinfo=None) + _seconds(after)
             raise GitHubError("GitHub's rate limit is used up", retry)
-        if resp.status_code >= 400 and resp.status_code != 304:
+        if resp.status_code >= 400 and resp.status_code != 304 and resp.status_code not in ok:
             message = ""
             try:
                 message = str(resp.json().get("message") or "")
@@ -89,6 +90,7 @@ class GitHub:
                 break
             resp = await self._send("GET", following)
             page.items.extend(resp.json())
+        page.complete = not resp.links.get("next")
         return page
 
     async def issues(self, repo: str, since: datetime | None, etag: str = "", pulls: bool = False) -> Page:
@@ -104,6 +106,22 @@ class GitHub:
     async def open_pulls(self, repo: str, etag: str = "") -> Page:
         """The open pull requests with their branches and head commit (#258)."""
         return await self.pages(f"/repos/{repo}/pulls", {"state": "open", "sort": "updated", "direction": "desc", "per_page": 100}, etag)
+
+    async def open_issues(self, repo: str, etag: str = "") -> Page:
+        """The open issues and pull requests (#260: which known ones are gone)."""
+        return await self.pages(f"/repos/{repo}/issues", {"state": "open", "per_page": 100}, etag)
+
+    async def repository(self, repo: str) -> dict[str, Any]:
+        return dict((await self._send("GET", f"/repos/{repo}")).json())
+
+    async def issue(self, repo: str, number: str) -> tuple[int, dict[str, Any]]:
+        """One issue or pull request and GitHub's status: 404 (not there) and 410 (deleted) don't raise."""
+        resp = await self._send("GET", f"/repos/{repo}/issues/{number}", ok=(404, 410))
+        try:
+            data = resp.json()
+        except ValueError:
+            data = {}
+        return resp.status_code, data if isinstance(data, dict) else {}
 
     async def reviews(self, repo: str, number: str) -> list[dict[str, Any]]:
         return list((await self._send("GET", f"/repos/{repo}/pulls/{number}/reviews", params={"per_page": 100})).json())

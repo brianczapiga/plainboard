@@ -434,6 +434,9 @@ class IssueSource(Timestamps, Base):
     # github: its own token (encrypted; never shown again), before the repository's, project's or installation's
     token_enc: Mapped[str | None] = mapped_column(Text)
     pulls: Mapped[bool] = mapped_column(Boolean, default=False)  # github: its pull requests are read too (#258)
+    gone_checked_at: Mapped[datetime | None] = mapped_column(DateTime)  # github: last look for issues deleted there (#260)
+    # issues a person removed from PlainBoard: external id -> its GitHub update time then (read again once it changes)
+    removed: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
 
 class Issue(Timestamps, Base):
