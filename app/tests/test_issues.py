@@ -7,7 +7,7 @@ from datetime import timedelta
 
 import httpx
 from conftest import idle, wait_for
-from test_flow import manager_of, runner
+from test_flow import chat, manager_of, runner
 from test_signals import bearer, inbox_of, manager_tool
 
 API = "/api/v1/issues"
@@ -219,6 +219,47 @@ def test_the_manager_hears_of_issues_in_bundles_and_makes_tickets_of_them(client
 
     assert "1 issues marked seen" in manager_tool(client, pid, f'TOOL dismiss_issues {{"ids": {json.dumps(ids)}}}')
     assert client.get(f"/api/projects/{pid}/issues/count").json() == {"new": 0, "open": 2, "total": 2}
+
+
+def test_a_wake_up_held_back_by_the_quiet_time_comes_later_while_the_note_is_unread(client, project):
+    pid = project["id"]
+    key = source(client, pid, kind="api", name="Helpdesk")["secret"]
+    manager = manager_of(client, pid)
+    fake = runner(client)
+    wait_for(lambda: idle(client, pid))
+    cookies = dict(client.cookies)
+
+    def issue(n: int) -> None:
+        client.cookies.clear()
+        client.post(API, json={"external_id": f"q-{n}", "title": f"Question {n}"}, headers=bearer(key))
+        client.cookies.update(cookies)
+
+    issue(0)
+    assert tick(client) == 1
+    wait_for(lambda: idle(client, pid))
+    turns = len(fake.specs)
+    issue(1)
+    assert tick(client, 11) == 1  # told, but within the quiet time: no turn yet
+    assert tick(client, 25) == 0
+    wait_for(lambda: idle(client, pid))
+    assert len(fake.specs) == turns
+    client.app_ref.state.issues._woken.clear()  # a restart: the held wake-up is kept on the note
+    assert tick(client, 25) == 0
+    tick(client, 31)
+    wait_for(lambda: idle(client, pid) and len(fake.specs) == turns + 1)
+    assert "Question 1" in fake.specs[-1].prompt
+    assert tick(client, 40) == 0
+    wait_for(lambda: idle(client, pid))
+    assert len(fake.specs) == turns + 1  # once
+
+    # Read meanwhile: no turn of its own any more.
+    issue(2)
+    assert tick(client, 45) == 1
+    chat(client, manager["id"], "SAY ok")
+    wait_for(lambda: idle(client, pid) and len(fake.specs) == turns + 2)
+    tick(client, 70)
+    wait_for(lambda: idle(client, pid))
+    assert len(fake.specs) == turns + 2
 
 
 def test_a_github_source_uses_its_own_token_which_is_never_shown(client, project):

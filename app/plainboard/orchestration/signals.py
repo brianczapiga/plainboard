@@ -2,7 +2,7 @@
 
 New signals come as one short note per bundle in the manager's updates: at most one note per project every
 ``NOTE_EVERY``, so a burst becomes one note. Only a bundle with an error wakes the manager with a turn of its own,
-and at most once every ``WAKE_EVERY``; the rest arrives with his next turn. While the project, its limits or
+and at most once every ``WAKE_EVERY`` (one held back comes then, if the note is still unread); the rest arrives with his next turn. While the project, its limits or
 everything is paused, nothing is told: the signals wait in the inbox and come afterwards. Signals that lie longer
 than a day are mentioned again once a day (no turn), and the retention deletes what nobody handled.
 """
@@ -72,6 +72,8 @@ class SignalWatcher:
                         await inbox.push(s, manager.id, f"Signals: {n} nobody handled for {project.signal_retention_days} days were deleted from the inbox, with their files.")
             if self._runs.paused:
                 return 0
+            for project_id in await inbox.wake_due(s, self._runs, now):  # held back by WAKE_EVERY, still unread
+                self._woken[project_id] = now
             for project_id, signals in (await signal_service.undelivered(s)).items():
                 project = await s.get(Project, project_id)
                 if project is None or project.paused_at or project.limit_paused_at:
@@ -82,14 +84,16 @@ class SignalWatcher:
                 if manager is None:
                     continue
                 total = sum((await signal_service.open_counts(s, project_id)).values())
-                await inbox.push(s, manager.id, signal_service.note(signals, total))
+                error = any(x.severity == SignalSeverity.ERROR for x in signals)
+                quiet = (woken := self._woken.get(project_id)) and now - woken < WAKE_EVERY
+                wake = error and not quiet
+                await inbox.push(s, manager.id, signal_service.note(signals, total), wake_at=woken + WAKE_EVERY if error and quiet else None)
                 await signal_service.mark_delivered(s, signals, now)
                 self._noted[project_id] = self._reminded[project_id] = now
-                error = any(x.severity == SignalSeverity.ERROR for x in signals)
-                wake = error and not ((woken := self._woken.get(project_id)) and now - woken < WAKE_EVERY)
                 if wake:
                     self._woken[project_id] = now
                     await self._runs.request_wake(s, manager.id)
+                    await inbox.woken(s, manager.id)
                 await flow_log.record(s, project_id, "manager.told_of_signals", agent_id=manager.id, signals=len(signals), woken=wake)
                 told += 1
             for project_id, (n, oldest) in (await signal_service.lying(s, now)).items():
