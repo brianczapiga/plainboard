@@ -34,17 +34,20 @@ class SupportAgentsArgs(BaseModel):
     notes: list[Annotated[str, Field(max_length=1000)]] | None = Field(default=None, max_length=50, description="Replaces its notes: what it must (not) do or reveal")
     enabled: bool | None = None
     only_relevant: bool | None = Field(default=None, description="Leaves messages not for it unanswered (no_reply)")
+    context_tokens: int | None = Field(default=None, ge=5000, le=1_000_000, description="A conversation past this context starts a fresh session with a recap")
+    idle_minutes: int | None = Field(default=None, ge=1, le=1440, description="... as after this long without a turn")
+    batch_seconds: int | None = Field(default=None, ge=0, le=300, description="Messages this close together make one turn")
 
 
 def _line(agent) -> str:
     allowed = ",".join(p for p in support_service.PERMISSIONS if (agent.permissions or {}).get(p)) or "none"
     key = "key" if agent.key_hash else "no key"
-    return f"#{agent.id} {agent.name} [{'on' if agent.enabled else 'off'}, {key}{', only relevant' if agent.only_relevant else ''}] {agent.model or 'default model'}; may: {allowed}; notes: {len(agent.notes or [])}"
+    return f"#{agent.id} {agent.name} [{'on' if agent.enabled else 'off'}, {key}{', only relevant' if agent.only_relevant else ''}] {agent.model or 'default model'}; may: {allowed}; notes: {len(agent.notes or [])}; fresh past {agent.context_tokens} tokens or {agent.idle_minutes} min, batch {agent.batch_seconds}s"
 
 
 @tool(
     "support_agents",
-    "Support agents answer outside questions via API (briefing support). List, create or update name, model, effort, instructions, notes, only_relevant; permissions and keys only people set.",
+    "Support agents answer outside questions via API (briefing support). List, create or update name, model, effort, instructions, notes, only_relevant, context limits, batching; permissions, rate limits and keys only people set.",
     SupportAgentsArgs,
     roles=(MANAGER,),
 )
