@@ -40,6 +40,8 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
   const repos = useRepositories(project.id);
   const meta = useMeta();
   const agents = useAgents(project.id);
+  // Agents the limit counts: not the manager, not the hidden doc agents.
+  const counted = agents.data?.filter((a) => !a.is_manager && !a.doc_site_id).length ?? 0;
   const defaultParallel = Number(settings.data?.values.max_parallel_runs ?? 3);
   const [form, setForm] = useState({
     description: project.description,
@@ -49,6 +51,7 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
     auto_wake_manager: project.auto_wake_manager,
     continue_with_backlog: project.continue_with_backlog,
     parallel_agents: project.parallel_agents,
+    agent_limit: project.agent_limit ?? null,
     account_id: project.account_id,
     account_ids: project.account_ids ?? [],
     auto_archive_days: project.auto_archive_days,
@@ -74,6 +77,7 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
     ...project,
     attachment_retention_days: project.attachment_retention_days ?? null,
     attachment_retention_min_mb: project.attachment_retention_min_mb ?? null,
+    agent_limit: project.agent_limit ?? null,
     workspace_path: project.workspace_path ?? "", github_token: "" };
   const dirty = (...keys: (keyof typeof form)[]) => keys.some((k) => form[k] !== stored[k]);
   const save = async (...keys: (keyof typeof form)[]) => {
@@ -92,7 +96,7 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
       await api.put(`/projects/${project.id}/accounts`, { account_ids: form.account_ids });
       await qc.invalidateQueries({ queryKey: ["project-accounts", project.id] });
     }
-    await save("parallel_agents", "account_id", "auto_wake_manager", "continue_with_backlog", "ask_provider", "ask_model", "ask_effort", "idea_provider", "idea_model", "idea_effort", "cleanup_provider", "cleanup_model", "cleanup_effort");
+    await save("parallel_agents", "agent_limit", "account_id", "auto_wake_manager", "continue_with_backlog", "ask_provider", "ask_model", "ask_effort", "idea_provider", "idea_model", "idea_effort", "cleanup_provider", "cleanup_model", "cleanup_effort");
   };
   // Quick questions: the provider's small model with effort high, unless chosen here.
   const providers = meta.data?.providers ?? [];
@@ -291,6 +295,28 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
               onChange={(e) => set({ parallel_agents: e.target.value === "" ? null : days(e.target.value, 20) })}
             />
           </Field>
+          <div className="space-y-2">
+            <div className="space-y-1">
+              <Toggle
+                checked={form.agent_limit !== null}
+                onChange={(v) => set({ agent_limit: v ? Math.max(1, counted) : null })}
+                label={t("projects.agentLimit")}
+              />
+              <p className="text-fg-3">{t("projects.agentLimitHint", { count: counted })}</p>
+            </div>
+            {form.agent_limit !== null && (
+              <Field label={t("projects.agentLimitMax")}>
+                <Input
+                  type="number"
+                  min={0}
+                  max={1000}
+                  className="w-28"
+                  value={form.agent_limit}
+                  onChange={(e) => set({ agent_limit: days(e.target.value, 1000) })}
+                />
+              </Field>
+            )}
+          </div>
           <Field label={t("newProject.team.subscription")} hint={t("newProject.team.subscriptionHint")}>
             <Select value={form.account_id ?? ""} onChange={(e) => set({ account_id: e.target.value ? Number(e.target.value) : null })}>
               <option value="">{t("newProject.team.subscriptionAuto")}</option>
@@ -438,7 +464,7 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
             {cleanupBlocked && <ErrorText error={t("projects.cleanupBlocked", { provider: cleanupProvider?.label ?? cleanupProviderName })} />}
           </Field>
           <SaveRow
-            dirty={accountsDirty || dirty("parallel_agents", "account_id", "auto_wake_manager", "continue_with_backlog", "ask_provider", "ask_model", "ask_effort", "idea_provider", "idea_model", "idea_effort", "cleanup_provider", "cleanup_model", "cleanup_effort")}
+            dirty={accountsDirty || dirty("parallel_agents", "agent_limit", "account_id", "auto_wake_manager", "continue_with_backlog", "ask_provider", "ask_model", "ask_effort", "idea_provider", "idea_model", "idea_effort", "cleanup_provider", "cleanup_model", "cleanup_effort")}
             onSave={saveTeam}
           >
             <Button variant="ghost" onClick={onOpenTeam}>

@@ -30,6 +30,8 @@ export interface Project {
   /** Pause by itself before every subscription is used up; off: never. */
   limit_pause: boolean;
   parallel_agents: number | null;
+  /** Most agents the project may have, the manager and doc agents not counted; null: no limit. */
+  agent_limit?: number | null;
   /** The subscription the project's agents run on; null: the one with the most room. */
   account_id: number | null;
   /** The only subscriptions it may use, set by an admin; empty: any. */
