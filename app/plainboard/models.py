@@ -407,6 +407,8 @@ class IssueSource(Timestamps, Base):
     issues_since: Mapped[datetime | None] = mapped_column(DateTime)
     comments_since: Mapped[datetime | None] = mapped_column(DateTime)
     login: Mapped[str] = mapped_column(String(200), default="")  # the token's account (set as assignee)
+    # github: its own token (encrypted; never shown again), before the repository's, project's or installation's
+    token_enc: Mapped[str | None] = mapped_column(Text)
 
 
 class Issue(Timestamps, Base):

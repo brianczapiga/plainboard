@@ -12,7 +12,8 @@ From outside, with an "api" source's key (``Authorization: Bearer pbi_...``; the
   status}, assignee?}], cursor}``. Keep ``cursor`` and ask with it next time.
 - ``POST /api/v1/issue-sources/{id}/github``: a GitHub source's webhook (signed with its secret): reads it at once.
 
-For people (services/access.py): sources (owners make, change and delete them), issues, tickets of them, replies and
+For people (services/access.py): sources (owners make, change and delete them, and set a GitHub source's own token,
+which is never shown again: only whether one is set and its account), issues, tickets of them, replies and
 the project's settings.
 """
 
@@ -150,6 +151,7 @@ async def _source_outs(session, request: Request, project_id: int, items: list[I
             id=s.id, kind=s.kind, name=s.name, repo=s.repo, repository_id=s.repository_id, enabled=s.enabled, last_sync_at=s.last_sync_at, last_error=s.last_error,
             issue_count=c.get("issues", 0), open_count=c.get("open", 0), new_count=c.get("new", 0), hint=s.hint, created_at=s.created_at,
             webhook_url=f"{origin}/api/v1/issue-sources/{s.id}/github" if s.kind == "github" else "",
+            token_set=bool(s.token_enc), token_login=s.login if s.token_enc else "",
         ))  # fmt: skip
     return out
 
@@ -162,14 +164,20 @@ async def list_sources(project_id: int, request: Request, session: Session) -> l
 @router.post("/projects/{project_id}/issue-sources", response_model=IssueSourceOut, status_code=201)
 async def create_source(project_id: int, body: IssueSourceIn, request: Request, session: Session, who: Who) -> IssueSourceOut:
     """The answer carries the secret (an api source's key, a GitHub source's webhook secret), this once."""
-    source, secret = await issue_service.create_source(session, project_id, body.kind, body.name, repo=body.repo, repository_id=body.repository_id, created_by=who.name)
+    source, secret = await issue_service.create_source(
+        session, project_id, body.kind, body.name, repo=body.repo, repository_id=body.repository_id, created_by=who.name, token=body.token or "",
+        transport=request.app.state.issues.transport,
+    )  # fmt: skip
     (out,) = await _source_outs(session, request, project_id, [source])
     return out.model_copy(update={"secret": secret})
 
 
 @router.patch("/projects/{project_id}/issue-sources/{source_id}", response_model=IssueSourceOut)
 async def update_source(project_id: int, source_id: int, body: IssueSourcePatch, request: Request, session: Session) -> IssueSourceOut:
-    source = await issue_service.update_source(session, await issue_service.get_source(session, project_id, source_id), name=body.name, enabled=body.enabled)
+    source = await issue_service.update_source(
+        session, await issue_service.get_source(session, project_id, source_id), name=body.name, enabled=body.enabled, token=body.token,
+        transport=request.app.state.issues.transport,
+    )  # fmt: skip
     return (await _source_outs(session, request, project_id, [source]))[0]
 
 

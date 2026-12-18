@@ -90,7 +90,7 @@ TABLES: tuple[Table, ...] = (
     Table("signal_rules"),
     Table("signals", refs={"key_id": "signal_keys"}),
     # Issues (#252): a GitHub source reads anew from its cursors; an api source's key is only its hash and keeps working.
-    Table("issue_sources", refs={"repository_id": "repositories"}, sealed=("secret_enc",)),
+    Table("issue_sources", refs={"repository_id": "repositories"}, sealed=("secret_enc", "token_enc")),
     Table("issues", refs={"source_id": "issue_sources", "task_id": "tasks"}),
     Table("issue_comments", ("issue_id", "issues"), {"issue_id": "issues"}),
     Table("issue_events", refs={"source_id": "issue_sources", "issue_id": "issues"}),

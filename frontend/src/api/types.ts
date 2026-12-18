@@ -1776,6 +1776,10 @@ export interface IssueSource {
   hint: string;
   /** Where GitHub sends its webhook; "" for an API source. */
   webhook_url: string;
+  /** A GitHub source's own token is set (it is never sent back). */
+  token_set: boolean;
+  /** The GitHub account of that token, read when it was saved. */
+  token_login: string;
   /** The bot key (API) or webhook secret (GitHub): only in the answer that created it or made a new one. */
   secret?: string;
 }

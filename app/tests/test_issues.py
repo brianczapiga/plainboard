@@ -219,3 +219,33 @@ def test_the_manager_hears_of_issues_in_bundles_and_makes_tickets_of_them(client
 
     assert "1 issues marked seen" in manager_tool(client, pid, f'TOOL dismiss_issues {{"ids": {json.dumps(ids)}}}')
     assert client.get(f"/api/projects/{pid}/issues/count").json() == {"new": 0, "open": 2, "total": 2}
+
+
+def test_a_github_source_uses_its_own_token_which_is_never_shown(client, project):
+    pid = project["id"]
+    client.patch(f"/api/projects/{pid}", json={"github_token": "ghp_project"})
+    calls: list = []
+    watcher = client.app_ref.state.issues
+    watcher.transport = gh_transport(calls)
+    src = source(client, pid, kind="github", repo="o/r", token="ghp_own")
+    assert (src["token_set"], src["token_login"]) == (True, "plainboard-bot") and "ghp_own" not in json.dumps(src)
+    assert calls[-1][1:] == ("/user", None, "Bearer ghp_own")
+    listed = client.get(f"/api/projects/{pid}/issue-sources").json()[0]
+    assert listed["token_set"] and "ghp_own" not in json.dumps(listed)
+
+    calls.clear()
+    tick(client)
+    assert calls and all(c[3] == "Bearer ghp_own" for c in calls)
+
+    # A token GitHub refuses is not saved; removed, the project's token is used again.
+    watcher.transport = gh_transport(calls, fail=True)
+    refused = client.patch(f"/api/projects/{pid}/issue-sources/{src['id']}", json={"token": "ghp_bad"})
+    assert refused.status_code == 422 and "ghp_bad" not in refused.text
+    watcher.transport = gh_transport(calls)
+    removed = client.patch(f"/api/projects/{pid}/issue-sources/{src['id']}", json={"token": ""}).json()
+    assert (removed["token_set"], removed["token_login"]) == (False, "")
+    calls.clear()
+    tick(client)
+    assert calls and all(c[3] == "Bearer ghp_project" for c in calls)
+    api = source(client, pid, kind="api", name="Bot")
+    assert client.patch(f"/api/projects/{pid}/issue-sources/{api['id']}", json={"token": "x"}).status_code == 422
