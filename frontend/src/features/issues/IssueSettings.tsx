@@ -38,6 +38,7 @@ export function IssueSourcesEditor({ projectId }: { projectId: number }) {
   const [repoId, setRepoId] = useState("");
   const [repo, setRepo] = useState("");
   const [name, setName] = useState("");
+  const [token, setToken] = useState("");
   const [secret, setSecret] = useState<{ id: number; value: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -65,11 +66,17 @@ export function IssueSourcesEditor({ projectId }: { projectId: number }) {
       const body =
         kind === "api"
           ? { kind, name: name.trim() }
-          : { kind, name: name.trim() || chosen?.full || repo.trim(), ...(chosen ? { repository_id: chosen.id } : { repo: repo.trim() }) };
+          : {
+              kind,
+              name: name.trim() || chosen?.full || repo.trim(),
+              ...(chosen ? { repository_id: chosen.id } : { repo: repo.trim() }),
+              ...(token.trim() ? { token: token.trim() } : {}),
+            };
       const made = await api.post<IssueSource>(base, body);
       if (made.secret) setSecret({ id: made.id, value: made.secret });
       setName("");
       setRepo("");
+      setToken("");
     });
   const newSecret = (s: IssueSource) => {
     if (s.hint && !confirm(t("issueSources.newSecretConfirm", { name: s.name }))) return;
@@ -127,6 +134,7 @@ export function IssueSourcesEditor({ projectId }: { projectId: number }) {
                     </div>
                   </div>
                 )}
+                {s.kind === "github" && <SourceToken source={s} path={`${base}/${s.id}`} onSaved={() => qc.invalidateQueries({ queryKey: qk.issues(projectId) })} />}
                 {s.kind === "github" && s.webhook_url && (
                   <Field group label={t("issueSources.webhook")} hint={t("issueSources.webhookHint")}>
                     <div className="flex items-center gap-1">
@@ -176,6 +184,11 @@ export function IssueSourcesEditor({ projectId }: { projectId: number }) {
             )}
           </>
         )}
+        {kind === "github" && (
+          <Field label={t("issueSources.token")} hint={t("issueSources.tokenHint")}>
+            <Input className="sm:w-80" type="password" autoComplete="off" placeholder={t("issueSources.tokenEnter")} value={token} onChange={(e) => setToken(e.target.value)} />
+          </Field>
+        )}
         <Field label={t("issueSources.name")} hint={t(kind === "github" ? "issueSources.nameHintGithub" : "issueSources.nameHintApi")}>
           <Input className="sm:w-80" placeholder={kind === "github" ? chosen?.full || repo || "owner/name" : t("issueSources.namePlaceholder")} value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
@@ -209,6 +222,60 @@ export function IssueSourcesEditor({ projectId }: { projectId: number }) {
         </ol>
       </div>
     </div>
+  );
+}
+
+/** A GitHub source's own token (#257): only whether it is set and its account are shown; owners replace or remove it. */
+function SourceToken({ source, path, onSaved }: { source: IssueSource; path: string; onSaved: () => Promise<unknown> }) {
+  const { t } = useTranslation();
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const store = async (token: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.patch(path, { token });
+      setValue("");
+      await onSaved();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const set = source.token_set;
+  return (
+    <Field group label={t("issueSources.token")} hint={t("issueSources.tokenHint")}>
+      <p className="flex items-center gap-2" data-part="issue-source-token">
+        <KeyRound className="size-4 text-fg-3" />
+        {set ? (
+          <span className="text-ok">{source.token_login ? t("issueSources.tokenSet", { login: source.token_login }) : t("issueSources.tokenSetNoLogin")}</span>
+        ) : (
+          <span className="text-fg-3">{t("issueSources.tokenNotSet")}</span>
+        )}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Input
+          type="password"
+          autoComplete="off"
+          aria-label={t("issueSources.token")}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder={t(set ? "issueSources.tokenReplace" : "issueSources.tokenEnter")}
+          className="min-w-48 flex-1"
+        />
+        <Button variant="primary" disabled={!value.trim()} loading={busy} onClick={() => store(value.trim())}>
+          {t("common.save")}
+        </Button>
+        {set && (
+          <Button variant="danger" onClick={() => store("")} disabled={busy}>
+            {t("issueSources.tokenRemove")}
+          </Button>
+        )}
+      </div>
+      <ErrorText error={error} />
+    </Field>
   );
 }
 

@@ -1085,11 +1085,13 @@ class IssueSourceIn(BaseModel):
     name: str = Field(default="", max_length=200)
     repo: str = Field(default="", max_length=200)  # github: owner/name
     repository_id: int | None = None  # github: a repository of the project (its token, its GitHub name)
+    token: str | None = Field(default=None, max_length=500)  # github: its own token (issues read and write)
 
 
 class IssueSourcePatch(BaseModel):
     name: str | None = Field(default=None, max_length=200)
     enabled: bool | None = None
+    token: str | None = Field(default=None, max_length=500)  # github: its own token; "" removes it
 
 
 class IssueSourceOut(BaseModel):
@@ -1106,6 +1108,8 @@ class IssueSourceOut(BaseModel):
     new_count: int = 0
     hint: str
     webhook_url: str = ""
+    token_set: bool = False  # github: an own token (never shown)
+    token_login: str = ""  # its GitHub account, read when it was saved
     created_at: UTCDateTime
     secret: str | None = None  # this once, when made or renewed
 

@@ -4,8 +4,9 @@ A project has issue sources (``IssueSource``): a GitHub repository, read every f
 with ETags (its webhook, if GitHub reaches this instance, only makes the next read come at once), or "api": an own
 system (a Discord bot, a help desk) that sends issues, comments and files with the source's key
 (``POST /api/v1/issues``, api/issues.py) and reads back what PlainBoard tells it (``GET /api/v1/issue-events``:
-replies, the linked ticket's status, the assignee). The token for GitHub is the one of the project's repository the
-source names, else the project's or the installation's GitHub token.
+replies, the linked ticket's status, the assignee). The token for GitHub is the source's own (#257: an account of its
+own that reads, replies and assigns; set by owners, encrypted, never shown again), else the one of the project's
+repository the source names, else the project's or the installation's GitHub token.
 
 Nothing becomes a ticket by itself. The manager hears of new issues and comments in one note per bundle (every
 ``NOTE_EVERY``); a person or the manager turns an issue into a ticket (or links it to one). From then on its new
@@ -29,6 +30,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, BinaryIO
 
+import httpx
 from sqlalchemy import ColumnElement, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -137,8 +139,25 @@ def _new_secret(source: IssueSource) -> str:
     return secret
 
 
+async def _token_login(token: str, transport: httpx.AsyncBaseTransport | None) -> str:
+    """The GitHub account of a token (``GET /user``); a token GitHub refuses is not saved."""
+    try:
+        async with GitHub(token, transport) as gh:
+            return await gh.login()
+    except GitHubError as exc:
+        raise ServiceError(f"GitHub did not accept the token: {exc}", 422) from None
+
+
+def _set_token(source: IssueSource, token: str, login: str) -> None:
+    """Its own token, or none (""): the account it assigns is read again, and it is read again at once."""
+    source.token_enc, source.login = (encrypt(token), login) if token else (None, "")
+    if source.enabled:
+        source.sync_due_at, source.failures, source.last_error = utcnow(), 0, ""
+
+
 async def create_source(
-    session: AsyncSession, project_id: int, kind: str, name: str = "", *, repo: str = "", repository_id: int | None = None, created_by: str = ""
+    session: AsyncSession, project_id: int, kind: str, name: str = "", *, repo: str = "", repository_id: int | None = None, created_by: str = "",
+    token: str = "", transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[IssueSource, str]:  # fmt: skip
     """The source and its secret (an api source's key, a GitHub source's webhook secret), shown this once."""
     if kind not in KINDS:
@@ -160,10 +179,14 @@ async def create_source(
             raise ServiceError("repo: the GitHub repository as owner/name.", 422)
     else:
         repo, repository_id = "", None
+    token = token.strip() if kind == "github" else ""
+    login = await _token_login(token, transport) if token else ""
     source = IssueSource(
         project_id=project_id, kind=kind, name=(name.strip() or repo or "API")[:200], repo=repo, repository_id=repository_id, created_by=created_by[:100],
         sync_due_at=utcnow() if kind == "github" else None,
     )  # fmt: skip
+    if token:
+        _set_token(source, token, login)
     secret = _new_secret(source)
     session.add(source)
     await session.commit()
@@ -171,7 +194,16 @@ async def create_source(
     return source, secret
 
 
-async def update_source(session: AsyncSession, source: IssueSource, *, name: str | None = None, enabled: bool | None = None) -> IssueSource:
+async def update_source(
+    session: AsyncSession, source: IssueSource, *, name: str | None = None, enabled: bool | None = None, token: str | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> IssueSource:  # fmt: skip
+    """``token``: a GitHub source's own token, "" removes it."""
+    if token is not None:
+        if source.kind != "github":
+            raise ServiceError("Only a GitHub source has a token.", 422)
+        token = token.strip()
+        _set_token(source, token, await _token_login(token, transport) if token else "")
     if name is not None and name.strip():
         source.name = name.strip()[:200]
     if enabled is not None and enabled != source.enabled:
@@ -637,9 +669,11 @@ def event_out(event: IssueEvent, issue: Issue) -> dict[str, Any]:
 
 
 async def token(session: AsyncSession, source: IssueSource) -> str | None:
-    """The named repository's own token, else the project's or the installation's GitHub token."""
+    """The source's own token, else the named repository's, else the project's or the installation's GitHub token."""
     from . import permissions
 
+    if own := decrypt(source.token_enc):
+        return own
     if source.repository_id and (repository := await session.get(Repository, source.repository_id)) is not None:
         if repository.auth == "token" and (own := decrypt(repository.token_enc)):
             return own
