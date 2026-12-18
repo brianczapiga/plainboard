@@ -1801,5 +1801,6 @@ export interface SupportRequest {
   conversation: string;
   created_at: string;
   finished_at: string | null;
+  model?: string;
   cost_usd?: number;
 }

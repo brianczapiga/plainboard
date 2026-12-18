@@ -109,7 +109,7 @@
       "requestsHint": "The last questions it was asked, with its answers. Open a row to read the answer."
     },
     "model": "Model",
-    "modelHint": "Empty: a small, fast default model.",
+    "modelHint": "The default is a small, fast model: enough for most questions, and cheap.",
     "effort": "Effort",
     "effortHint": "How long it thinks before it answers.",
     "instructions": "Instructions",

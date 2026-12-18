@@ -256,7 +256,7 @@ function GeneralForm({ agent, onSave, onDelete }: { agent: SupportAgent; onSave:
       </Field>
       <div className="grid gap-4 sm:grid-cols-2">
         <Field group label={t("support.model")} hint={t("support.modelHint")}>
-          <ModelSelect provider={provider} value={form.model} onChange={(model) => set({ model })} />
+          <ModelSelect provider={provider} value={form.model} defaultLabel={t("support.defaultModel")} onChange={(model) => set({ model })} />
         </Field>
         <Field label={t("support.effort")} hint={t("support.effortHint")}>
           <Select value={form.effort} onChange={(e) => set({ effort: e.target.value })}>
@@ -510,12 +510,10 @@ function Requests({ agent }: { agent: SupportAgent }) {
                   {t(`support.status.${r.status}`)}
                   {r.status === "working" && r.activity ? ` · ${r.activity}` : ""}
                   {r.conversation ? ` · ${r.conversation}` : ""}
+                  {r.cost_usd ? ` · ${[r.model, formatCost(r.cost_usd)].filter(Boolean).join(" · ")}` : ""}
                 </span>
               </span>
-              <span className="text-right whitespace-nowrap text-fg-3">
-                {timeAgo(r.created_at)}
-                {r.cost_usd != null && r.cost_usd > 0 && <span className="block">{formatCost(r.cost_usd)}</span>}
-              </span>
+              <span className="text-right whitespace-nowrap text-fg-3">{timeAgo(r.created_at)}</span>
             </summary>
             <div className="pb-3 pl-[19px] whitespace-pre-wrap">
               {r.answer ? r.answer : r.error ? <span className="text-you-fg">{r.error}</span> : <span className="text-fg-3">{t("support.noAnswer")}</span>}
