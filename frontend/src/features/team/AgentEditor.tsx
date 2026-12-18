@@ -130,6 +130,12 @@ export function AgentEditor({ agent, onClose }: { agent?: Agent; onClose: () => 
           <Button onClick={onClose}>{t("common.close")}</Button>
         ) : (
         <>
+          {/* Above the buttons: a refusal (e.g. the project's agent limit) is seen at once, not at the end of the long form. */}
+          {!!error && (
+            <div className="w-full">
+              <ErrorText error={error} />
+            </div>
+          )}
           {agent && !agent.is_manager && (
             <Button variant="danger" className="mr-auto" onClick={remove}>
               {t("common.delete")}
@@ -308,7 +314,6 @@ export function AgentEditor({ agent, onClose }: { agent?: Agent; onClose: () => 
             </Field>
           </div>
         </details>
-        <ErrorText error={error} />
       </div>
       </fieldset>
     </Modal>
