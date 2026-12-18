@@ -139,6 +139,7 @@ class RunContext:
     tools: frozenset[str] | None = None  # the only tools it may call (a question, orchestration/questions.py); None: its role's
     outputs: ToolOutputs = field(default_factory=ToolOutputs)
     doc_chat: Any = None  # a visitor's question to a doc site's assistant (orchestration/docs_assistant.Chat): its tools only
+    turn: tuple[str, int, str | None] | None = None  # the turn's text, its message and scratchpad: a fresh session is built from them again
 
 
 def _count_and_age(stats: tuple[int, datetime | None] | None) -> tuple[int, int]:
@@ -159,6 +160,13 @@ class Outcome:
     resumed: bool = False
     limited: bool = False  # the provider reported a used-up plan limit of the account during the turn
     broken: bool = False  # the connection to the runner broke during the turn
+    provider: str = ""  # the provider the turn ran on: its session means nothing to another one
+
+    @property
+    def session_lost(self) -> bool:
+        """A resumed turn failed at once because the provider no longer has its session."""
+        failed = self.error or (self.result.error if self.result and self.result.is_error else None)
+        return self.resumed and not self.cancelled and not self.tool_messages and not self.last_text and _session_lost(failed)
 
     @property
     def broke_early(self) -> bool:
@@ -1798,6 +1806,11 @@ class RunManager:
                     break
                 spec = switched
                 outcome = await self._stream(spec, ctx)
+            if outcome.session_lost and run_id not in self._cancel_requested:
+                # Taken up again in a fresh session, from the summary and the recent messages: nobody sends anything again.
+                log.warning("Run %s: the provider no longer has session %s, it runs in a fresh one", run_id, spec.resume_session_id)
+                spec = await self._fresh_session(spec, ctx)
+                outcome = await self._stream(spec, ctx)
             if (outcome.empty or outcome.broke_early) and run_id not in self._cancel_requested:
                 log.warning("Run %s ended without a single step (%s), it runs once more", run_id, outcome.error or "no result")
                 if outcome.broke_early:
@@ -2013,6 +2026,7 @@ class RunManager:
                 account_key=account.key if account else None,
                 assignment_id=run.assignment_id,
                 task_id=run.task_id,
+                turn=(full_text, message.id, pad.scratchpad if pad else None),
             )
             self._tokens[ctx.token] = ctx
             spec = RunSpec(
@@ -2041,6 +2055,20 @@ class RunManager:
             )
             return spec, ctx
 
+    async def _fresh_session(self, spec: RunSpec, ctx: RunContext) -> RunSpec:
+        """The same turn for a new session of the provider, built like after a compression."""
+        text, message_id, scratchpad = ctx.turn or (spec.prompt, 0, None)
+        async with self._sm() as s:
+            project, agent = await s.get(Project, ctx.project_id), await s.get(Agent, ctx.agent_id)
+            conv = await agent_service.conversation_for(s, ctx.agent_id)
+            profile = (conv.session_sections or {}).get("_tools")
+            conv.provider_session_id, conv.context_tokens, conv.session_cost_usd = None, 0, 0.0
+            turn = await self.context.build_turn(s, project=project, agent=agent, conv=conv, text=text, message_id=message_id, scratchpad=scratchpad)
+            if profile is not None:  # the tools the turn was given stay those of the session
+                conv.session_sections = {**(conv.session_sections or {}), "_tools": profile}
+            await s.commit()
+        return spec.model_copy(update={"system_prompt": turn.system_prompt, "prompt": turn.prompt, "resume_session_id": None})
+
     async def _events(self, spec: RunSpec, outcome: Outcome, project_id: int) -> AsyncIterator[RunEvent]:
         """The runner's events of a turn. A stream that breaks ends the turn with that error (``outcome.broken``)."""
         try:
@@ -2054,7 +2082,7 @@ class RunManager:
             outcome.error, outcome.broken = (LOST if exc.lost else str(exc)), True
 
     async def _stream(self, spec: RunSpec, ctx: RunContext) -> Outcome:
-        outcome = Outcome(resumed=spec.resume_session_id is not None)
+        outcome = Outcome(resumed=spec.resume_session_id is not None, provider=spec.provider)
         details = outcome.usage_details = {"provider": spec.provider, "model": spec.model, "resumed": outcome.resumed}
         fresh_session = spec.resume_session_id is None
         async with self._sm() as s:
@@ -2064,8 +2092,10 @@ class RunManager:
                 if event.type == "text_delta":
                     bus.publish(ctx.project_id, "message.delta", {**base, "text": ctx.redact(event.text)})
                 elif event.type == "session":
-                    conv.provider_session_id = event.session_id
-                    await s.commit()
+                    # Not after the agent moved to another provider during the turn (it may do that itself).
+                    if await s.scalar(select(Agent.provider).where(Agent.id == ctx.agent_id)) == spec.provider:
+                        conv.provider_session_id = event.session_id
+                        await s.commit()
                 elif event.type == "assistant_text":
                     outcome.last_text = event.text
                     msg = await self._add_message(s, ctx, conv.id, role="assistant", kind="text", content=ctx.redact(event.text))
@@ -2159,6 +2189,8 @@ class RunManager:
             agent = await s.get(Agent, run.agent_id)
             conv = await s.scalar(select(Conversation).where(Conversation.agent_id == run.agent_id))
             res = outcome.result
+            # An agent moved to another provider during its turn starts there in a fresh session (agents.update).
+            same_provider = not outcome.provider or (agent is not None and agent.provider == outcome.provider)
             if outcome.cancelled or run_id in self._cancel_requested:
                 run.status = RunStatus.CANCELLED
                 run.error = "Cancelled"
@@ -2175,7 +2207,7 @@ class RunManager:
                 run.input_tokens, run.output_tokens = res.input_tokens, res.output_tokens
                 run.cache_read_tokens, run.cache_creation_tokens = res.cache_read_tokens, res.cache_creation_tokens
                 run.cost_usd, run.num_turns, run.context_tokens = res.cost_usd, res.num_turns, res.context_tokens
-                if res.session_cost_usd is not None and conv:
+                if res.session_cost_usd is not None and conv and same_provider:
                     before = conv.session_cost_usd if outcome.resumed else 0.0
                     run.cost_usd = res.session_cost_usd - before if res.session_cost_usd >= before else res.session_cost_usd
                     conv.session_cost_usd = res.session_cost_usd
@@ -2183,9 +2215,9 @@ class RunManager:
                 conv.total_input_tokens += run.input_tokens + run.cache_read_tokens + run.cache_creation_tokens
                 conv.total_output_tokens += run.output_tokens
                 conv.total_cost_usd += run.cost_usd
-                if res and res.session_id:
+                if res and res.session_id and same_provider:
                     conv.provider_session_id = res.session_id
-                if res and res.context_tokens:
+                if res and res.context_tokens and same_provider:
                     conv.context_tokens = res.context_tokens
                 if run.status == RunStatus.FAILED and _session_lost(run.error):
                     conv.provider_session_id = None

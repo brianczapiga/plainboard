@@ -204,6 +204,9 @@ class FakeRunner:
                     yield LimitsEvent(windows=[LimitWindow(name=name, utilization=1.0, resets_at=int(time.time()) + int(resets_in), status="rejected")])
                     yield ResultEvent(session_id=session_id, is_error=True, error="You've hit your limit")
                     return
+            elif line == "LOST_SESSION" and spec.resume_session_id:  # the provider no longer has the session
+                yield ResultEvent(session_id=session_id, is_error=True, error=f"No conversation found with session ID: {session_id}")
+                return
             elif line == "READ":  # the agent got the notices with a key sent to this turn so far
                 keys = [key for run_id, key in self.notice_keys if run_id == int(spec.run_id)]
                 self.notice_keys = [(run_id, key) for run_id, key in self.notice_keys if run_id != int(spec.run_id)]

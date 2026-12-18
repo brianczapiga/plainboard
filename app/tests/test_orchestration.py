@@ -1058,6 +1058,36 @@ def test_session_cost_totals_are_not_counted_twice(client, project, monkeypatch)
     assert round(agents_by_slug(client, project["id"])["manager"]["total_cost_usd"], 2) == 0.25
 
 
+def test_a_lost_session_runs_again_fresh_in_the_same_turn(client, project):
+    pid = project["id"]
+    dev = make_dev(client, pid)
+    chat(client, dev["id"], "SAY first answer")
+    wait_for(lambda: idle(client, pid))
+    chat(client, dev["id"], "LOST_SESSION\nSAY second answer")
+    wait_for(lambda: idle(client, pid))
+    lost, fresh = runner(client).specs[-2:]
+    assert lost.resume_session_id and fresh.resume_session_id is None and lost.run_id == fresh.run_id
+    assert "first answer" in fresh.prompt and "SAY second answer" in fresh.prompt  # recent messages and the new one
+    assert [r["status"] for r in runs_of(client, pid, agent_id=dev["id"])] == ["succeeded", "succeeded"]
+    conv = conversation(client, dev["id"])
+    assert not [m for m in conv["messages"] if m["kind"] == "error"] and conv["messages"][-1]["content"] == "second answer"
+    assert conv["provider_session_id"] == f"session-{fresh.run_id}"
+
+
+def test_a_turn_that_moves_its_agent_to_another_provider_keeps_no_old_session(client, project):
+    pid = project["id"]
+    dev = make_dev(client, pid)
+    chat(client, dev["id"], "HOLD\nSAY done")
+    wait_for(lambda: runner(client).active)
+    assert client.patch(f"/api/agents/{dev['id']}", json={"provider": "codex"}).status_code == 200
+    runner(client).released = True
+    wait_for(lambda: idle(client, pid))
+    assert conversation(client, dev["id"])["provider_session_id"] is None
+    chat(client, dev["id"], "SAY on codex")
+    wait_for(lambda: idle(client, pid) and len(runner(client).specs) == 2)
+    assert runner(client).specs[-1].provider == "codex" and runner(client).specs[-1].resume_session_id is None
+
+
 def test_disabling_an_agent_cancels_its_waiting_work(client, project):
     pid = project["id"]
     client.put("/api/settings", json={"values": {"max_parallel_runs": 0}})
