@@ -9,6 +9,13 @@ silently, a model or subscription that cannot run fails the request with the rea
 secrets stay home, and every text bound outside passes the secret filter. A follow-up in the same ``conversation``
 goes on in the provider's session; nothing but the question goes into the turn's prompt.
 
+A conversation's context stays bounded (#256): past the agent's ``context_tokens``, or after ``idle_minutes`` without
+a turn, its next turn starts a fresh session with a short recap (services/support.recap, no model call). Messages
+come in plenty (``/api/v1/support/messages``): read along they cost no turn; those for an answer wait
+``batch_seconds`` for more (at most four times that), and while a turn of the conversation runs, what comes meanwhile
+makes one turn after it. So a conversation has at most one turn running and one waiting; an agent runs at most
+``AT_ONCE`` turns, more wait.
+
 ``ask_manager`` (tools/support.py) queues a question to the manager like ``ask_agent`` and waits for its answer;
 the request says ``asking_manager`` meanwhile. When a turn ends, a ``Run`` without its text is stored on the
 manager (trigger ``support``) for the statistics, the request holds the answer and its cost.
@@ -30,6 +37,7 @@ from sqlalchemy import select
 
 from ..config import get_config
 from ..models import Agent, Project, Run, RunStatus, RunTrigger, SupportAgent, SupportRequest, utcnow
+from ..schemas import SupportMessageIn
 from ..services import accounts as account_service
 from ..services import agents as agent_service
 from ..services import docs_assistant as assistant
@@ -52,6 +60,7 @@ MAX_TURNS = 30
 FOLDER = ".support"  # the empty workspace of an agent that may not read the code
 WEBHOOK_SECONDS = 10.0
 RESTARTED = "Interrupted: PlainBoard restarted. Ask again."
+BATCH_AT_MOST = 4  # times batch_seconds a turn waits for more messages at most, also in a steady stream
 
 
 @dataclass
@@ -69,19 +78,68 @@ class Support:
         self._tasks: dict[int, asyncio.Task[None]] = {}  # request id -> its turn
         self._run_ids: dict[int, int] = {}  # request id -> the runner's id of its turn
         self._changed: dict[int, asyncio.Event] = {}  # request id -> set when it changes (long polling)
+        self._waiting: dict[tuple[int, str], int] = {}  # (support agent, conversation) -> its request whose turn has not begun
+        self._running: dict[tuple[int, str], int] = {}  # ... -> its request whose turn runs
+        self._due: dict[int, tuple[float, float]] = {}  # request id -> (monotonic time its turn may begin, at the latest)
+        self._sooner: dict[int, asyncio.Event] = {}  # request id -> set when its due time changed
+        self._slots: dict[int, asyncio.Semaphore] = {}  # support agent -> its turns at once
 
     # --- the API's side ------------------------------------------------------------------------------------------
 
     async def ask(self, s, agent: SupportAgent, question: str, conversation: str) -> SupportRequest:
-        """Takes the question and starts its turn in the background."""
+        """Takes the question and starts its turn in the background; in a conversation it is a message answered at
+        once, together with what came before (or right after the turn of the conversation that runs)."""
+        conversation = conversation.strip()
+        if conversation:
+            stored, request, limited = await self.messages(s, agent, conversation, [SupportMessageIn(text=question)], delay=0)
+            if limited:
+                raise limited
+            return request
         await support_service.check_rate(s, agent)
+        return await self._new(s, agent, "", question.strip(), "", 0)
+
+    async def messages(self, s, agent: SupportAgent, conversation: str, messages: list[SupportMessageIn], *, answer: bool = True, delay: int | None = None):
+        """Stores the messages; for an answer they join the conversation's waiting turn or make one. Returns the new
+        ones, that turn (none when only read along) and, when its limits allow no turn now, why (a 429 error)."""
+        if not conversation:
+            raise ServiceError("Give the conversation the messages belong to.", 422)
+        await support_service.check_messages(s, agent, len(messages))
+        stored = await support_service.store(s, agent, conversation, messages)
+        key = (agent.id, conversation)
+        if not answer or not stored and key not in self._waiting:
+            return stored, None, None
+        delay = agent.batch_seconds if delay is None else delay
+        to = next((m.external_id for m in reversed(stored) if m.external_id), "")
+        if (waiting := self._waiting.get(key)) is not None:  # its turn has not begun: it will read these too
+            due, latest = self._due[waiting]
+            self._due[waiting] = (min(time.monotonic() + delay, latest), latest)
+            self._sooner[waiting].set()
+            request = await s.get(SupportRequest, waiting)
+            if to and request.status == support_service.QUEUED:
+                request.reply_to = to
+                await s.commit()
+            return stored, request, None
+        try:
+            await support_service.check_rate(s, agent)
+        except ServiceError as exc:
+            return stored, None, exc
+        question = truncate("\n".join(support_service.line(m) for m in stored), 4000)
+        return stored, await self._new(s, agent, conversation, question, to, delay), None
+
+    async def _new(self, s, agent: SupportAgent, conversation: str, question: str, reply_to: str, delay: int) -> SupportRequest:
         request = SupportRequest(
-            public_id=f"sr_{secrets.token_urlsafe(18)}", project_id=agent.project_id, support_agent_id=agent.id, conversation=conversation.strip(),
-            question=question.strip(), status=support_service.QUEUED,
+            public_id=f"sr_{secrets.token_urlsafe(18)}", project_id=agent.project_id, support_agent_id=agent.id, conversation=conversation,
+            question=question, reply_to=reply_to, status=support_service.QUEUED,
         )  # fmt: skip
         s.add(request)
         await s.commit()
-        self._tasks[request.id] = asyncio.create_task(self._work(request.id), name=f"support-{request.id}")
+        key = (agent.id, conversation) if conversation else None
+        if key:
+            now = time.monotonic()
+            self._waiting[key] = request.id
+            self._due[request.id] = (now + delay, now + max(delay, BATCH_AT_MOST * agent.batch_seconds))
+            self._sooner[request.id] = asyncio.Event()
+        self._tasks[request.id] = asyncio.create_task(self._work(request.id, agent.id, key), name=f"support-{request.id}")
         return request
 
     async def current(self, s, request: SupportRequest) -> SupportRequest:
@@ -133,21 +191,57 @@ class Support:
 
     # --- the turn ------------------------------------------------------------------------------------------------
 
-    async def _work(self, request_id: int) -> None:
+    async def _hold(self, request_id: int, key: tuple[int, str]) -> None:
+        """Until the conversation's running turn has ended and no more messages came for ``batch_seconds``."""
+        while True:
+            if (running := self._running.get(key)) is not None and (task := self._tasks.get(running)) is not None:
+                await asyncio.wait({task})
+                continue
+            left = self._due[request_id][0] - time.monotonic()
+            if left <= 0:
+                return
+            sooner = self._sooner[request_id]
+            sooner.clear()
+            try:
+                await asyncio.wait_for(sooner.wait(), left)
+            except TimeoutError:
+                pass
+
+    async def _work(self, request_id: int, agent_id: int, key: tuple[int, str] | None) -> None:
+        slot = self._slots.setdefault(agent_id, asyncio.Semaphore(support_service.AT_ONCE))
         try:
             try:
-                spec, ctx = await self._prepare(request_id)
+                if key:
+                    await self._hold(request_id, key)
+                await slot.acquire()
             except asyncio.CancelledError:
                 await asyncio.shield(self._finish(request_id, None, None, error="", cancelled=True))
                 raise
-            except Exception as exc:
-                error = str(exc) if isinstance(exc, ServiceError) else "The answer could not start."
-                if not isinstance(exc, ServiceError):
-                    log.exception("Support request %s could not start", request_id)
-                await self._finish(request_id, None, None, error=error)
-                return
-            await self._answer(request_id, spec, ctx)
+            try:
+                if key:  # from now on new messages make the next turn
+                    self._waiting.pop(key, None)
+                    self._running[key] = request_id
+                try:
+                    spec, ctx = await self._prepare(request_id)
+                except asyncio.CancelledError:
+                    await asyncio.shield(self._finish(request_id, None, None, error="", cancelled=True))
+                    raise
+                except Exception as exc:
+                    error = str(exc) if isinstance(exc, ServiceError) else "The answer could not start."
+                    if not isinstance(exc, ServiceError):
+                        log.exception("Support request %s could not start", request_id)
+                    await self._finish(request_id, None, None, error=error)
+                    return
+                await self._answer(request_id, spec, ctx)
+            finally:
+                slot.release()
         finally:
+            if key and self._waiting.get(key) == request_id:
+                del self._waiting[key]
+            if key and self._running.get(key) == request_id:
+                del self._running[key]
+            self._due.pop(request_id, None)
+            self._sooner.pop(request_id, None)
             self._tasks.pop(request_id, None)
             self._run_ids.pop(request_id, None)
             self._tell(request_id)
@@ -174,6 +268,14 @@ class Support:
                 model = questions.default_model(agent.provider, catalog)
             manager = await agent_service.get_manager(s, project.id)
             session_id, session_cost = await support_service.last_session(s, agent, request.conversation, agent.provider, model)
+            prompt = request.question
+            if request.conversation:
+                new, left_out = await support_service.take_new(s, agent, request.conversation, request.id)
+                if new:
+                    prompt = support_service.batch(new, left_out)
+                    request.question = truncate(prompt, 4000)
+                if session_id is None:
+                    prompt = support_service.prompt(prompt, await support_service.recap(s, agent, request.conversation, request.id))
             where = self.runs.runners.where(project.id)
             account = await account_service.pick(s, agent.provider, manager, None, model=model, fresh=session_id is None, where=where)
             if account is None and (why := await account_service.shut_out(s, agent.provider, manager) or await account_service.not_signed_in(s, agent.provider, manager, where)):
@@ -205,7 +307,7 @@ class Support:
                 effort=agent.effort,
                 toolset="none",
                 system_prompt=support_service.system_prompt(agent, project, names),
-                prompt=request.question,
+                prompt=prompt,
                 resume_session_id=session_id,
                 max_turns=MAX_TURNS,
                 workspace=workspace,
@@ -275,11 +377,14 @@ class Support:
                     return
                 cost = 0.0
                 if result is not None:
+                    request.context_tokens = result.context_tokens
                     cost = result.cost_usd
                     if result.session_cost_usd is not None:
                         cost = result.session_cost_usd - request.session_cost_usd if result.session_cost_usd >= request.session_cost_usd else result.session_cost_usd
                         request.session_cost_usd = result.session_cost_usd
                 agent = await s.get(SupportAgent, request.support_agent_id)
+                reply_to, answer = support_service.reply(answer)
+                request.reply_to = reply_to or request.reply_to
                 request.status = support_service.CANCELLED if cancelled else support_service.FAILED if error else support_service.ANSWERED
                 if request.status == support_service.ANSWERED and support_service.skipped(agent, answer):
                     request.status, answer = support_service.NO_REPLY, ""

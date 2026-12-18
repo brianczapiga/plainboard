@@ -242,7 +242,17 @@ function GeneralForm({ agent, onSave, onDelete }: { agent: SupportAgent; onSave:
   const meta = useMeta();
   const provider = meta.data?.providers.find((p) => p.name === (agent.provider || PROVIDER));
   const initial = useMemo(
-    () => ({ name: agent.name, model: agent.model ?? "", effort: agent.effort ?? "", instructions: agent.instructions, enabled: agent.enabled, only_relevant: agent.only_relevant }),
+    () => ({
+      name: agent.name,
+      model: agent.model ?? "",
+      effort: agent.effort ?? "",
+      instructions: agent.instructions,
+      enabled: agent.enabled,
+      only_relevant: agent.only_relevant,
+      context_tokens: agent.context_tokens,
+      idle_minutes: agent.idle_minutes,
+      batch_seconds: agent.batch_seconds,
+    }),
     [agent],
   );
   const [form, setForm] = useState(initial);
@@ -279,6 +289,18 @@ function GeneralForm({ agent, onSave, onDelete }: { agent: SupportAgent; onSave:
       <div className="space-y-1">
         <Toggle checked={form.only_relevant} onChange={(only_relevant) => set({ only_relevant })} label={t("support.onlyRelevant")} />
         <p className="text-fg-3">{t("support.onlyRelevantHint")}</p>
+      </div>
+      <h3 className="caps rule-b pt-2 pb-1.5">{t("support.longConversations")}</h3>
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Field label={t("support.contextTokens")} hint={t("support.contextTokensHint")}>
+          <Input type="number" min={5000} step={1000} value={form.context_tokens} onChange={(e) => set({ context_tokens: Number(e.target.value) })} />
+        </Field>
+        <Field label={t("support.idleMinutes")} hint={t("support.idleMinutesHint")}>
+          <Input type="number" min={1} value={form.idle_minutes} onChange={(e) => set({ idle_minutes: Number(e.target.value) })} />
+        </Field>
+        <Field label={t("support.batchSeconds")} hint={t("support.batchSecondsHint")}>
+          <Input type="number" min={0} max={300} value={form.batch_seconds} onChange={(e) => set({ batch_seconds: Number(e.target.value) })} />
+        </Field>
       </div>
       <SaveRow
         dirty={dirty && !!form.name.trim()}
@@ -364,7 +386,13 @@ function AccessForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const initial = useMemo(
-    () => ({ rate_per_minute: agent.rate_per_minute, rate_per_day: agent.rate_per_day, webhook_url: agent.webhook_url }),
+    () => ({
+      rate_per_minute: agent.rate_per_minute,
+      rate_per_day: agent.rate_per_day,
+      messages_per_day: agent.messages_per_day,
+      keep_days: agent.keep_days,
+      webhook_url: agent.webhook_url,
+    }),
     [agent],
   );
   const [form, setForm] = useState(initial);
@@ -393,26 +421,41 @@ function AccessForm({
       onKey(null);
     });
 
-  const url = `${window.location.origin}/api/v1/support/requests`;
+  const url = `${window.location.origin}/api/v1/support`;
   const key = freshKey ?? "<key>";
-  const curl = `curl -X POST ${url} \\
+  const curl = `curl -X POST ${url}/messages \\
   -H "Authorization: Bearer ${key}" \\
   -H "Content-Type: application/json" \\
-  -d '{"question": "How do I install it?", "conversation": "discord-123", "wait": 30}'`;
+  -d '{"conversation": "thread-123", "wait": 30, "messages": [
+        {"id": "1001", "author": "ann", "at": "2026-12-18T14:03:00Z", "text": "How do I install it?"}]}'`;
   const python = `import requests
 
 URL = "${url}"
 HEADERS = {"Authorization": "Bearer ${key}"}
+posted = set()  # messages close together share one request: post its answer once
 
-def ask(question, conversation):
-    r = requests.post(URL, headers=HEADERS, json={"question": question, "conversation": conversation, "wait": 30}).json()
-    while r["status"] in ("queued", "working", "asking_manager"):
-        r = requests.get(f"{URL}/{r['id']}?wait=30", headers=HEADERS).json()
-    return r["answer"] if r["status"] == "answered" else None  # None: no_reply, failed or cancelled
+def read(conversation, message, answer=True):
+    """message: {"id", "author", "at", "text"}. answer=False only reads it along (no turn)."""
+    body = {"conversation": conversation, "messages": [message], "answer": answer, "wait": 30}
+    r = requests.post(f"{URL}/messages", headers=HEADERS, json=body).json()["request"]
+    while r and r["status"] in ("queued", "working", "asking_manager"):
+        r = requests.get(f"{URL}/requests/{r['id']}?wait=30", headers=HEADERS).json()
+    if r and r["status"] == "answered" and r["id"] not in posted:  # not: no_reply, failed, cancelled
+        posted.add(r["id"])
+        return r["answer"], r["reply_to"]  # reply_to: the message's id it answers
 
-# e.g. in a Discord bot: post only when there is an answer
-# if answer := ask(message.content, f"discord-{message.channel.id}"):
-#     await message.reply(answer)`;
+# e.g. in a Discord bot: read every message along (a thread is a conversation of its own)
+# and reply to the message the answer refers to
+# @client.event
+# async def on_message(message):
+#     own = message.author == client.user  # its own posts: context only
+#     msg = {"id": str(message.id), "author": message.author.display_name,
+#            "at": message.created_at.isoformat(), "text": message.content}
+#     result = await asyncio.to_thread(read, f"discord-{message.channel.id}", msg, not own)
+#     if result:
+#         answer, reply_to = result
+#         target = await message.channel.fetch_message(int(reply_to)) if reply_to else message
+#         await target.reply(answer)`;
 
   return (
     <>
@@ -470,6 +513,12 @@ def ask(question, conversation):
         <Field label={t("support.perDay")} hint={t("support.perDayHint")}>
           <Input type="number" min={1} value={form.rate_per_day} onChange={(e) => set({ rate_per_day: Number(e.target.value) })} />
         </Field>
+        <Field label={t("support.messagesPerDay")} hint={t("support.messagesPerDayHint")}>
+          <Input type="number" min={1} value={form.messages_per_day} onChange={(e) => set({ messages_per_day: Number(e.target.value) })} />
+        </Field>
+        <Field label={t("support.keepDays")} hint={t("support.keepDaysHint")}>
+          <Input type="number" min={1} value={form.keep_days} onChange={(e) => set({ keep_days: Number(e.target.value) })} />
+        </Field>
       </div>
       <Field label={t("support.webhook")} hint={t("support.webhookHint")}>
         <Input type="url" value={form.webhook_url} placeholder="https://bot.example.com/plainboard" onChange={(e) => set({ webhook_url: e.target.value.trim() })} />
@@ -517,6 +566,7 @@ function Requests({ agent }: { agent: SupportAgent }) {
                   {t(`support.status.${r.status}`)}
                   {r.status === "working" && r.activity ? ` · ${r.activity}` : ""}
                   {r.conversation ? ` · ${r.conversation}` : ""}
+                  {r.reply_to ? ` · ${t("support.replyTo", { id: r.reply_to })}` : ""}
                   {r.cost_usd ? ` · ${[r.model, formatCost(r.cost_usd)].filter(Boolean).join(" · ")}` : ""}
                 </span>
               </span>

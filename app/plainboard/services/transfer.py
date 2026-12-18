@@ -62,7 +62,7 @@ class Table:
 
 AGENT = {"created_by_agent_id": "agents"}
 # Not moved: doc_watch and repo_tags (where the docs watcher read, starts anew), search_documents and search_cursors (services/search), made again from these on the other side,
-# idea_changes (what can be undone right now: its ids are this side's), promotions (#129: like landings and trains, the flow of this side), action_runs (#213: runs of this side, like jobs), dashboard_values and dashboard_points (#217: fetched anew on the other side), and support_requests (#253: questions answered here, with this side's provider sessions).
+# idea_changes (what can be undone right now: its ids are this side's), promotions (#129: like landings and trains, the flow of this side), action_runs (#213: runs of this side, like jobs), dashboard_values and dashboard_points (#217: fetched anew on the other side), and support_requests and support_messages (#253, #256: questions answered here, with this side's provider sessions).
 TABLES: tuple[Table, ...] = (
     Table("projects", sealed=("github_token_enc",), reset={"workspace_path": None, "account_id": None, "account_ids": [], "blocked_account_ids": None, "runner_id": None, "owner_id": None}),
     Table("agents", reset={"account_id": None, "team_pause": False}, late={"doc_site_id": "doc_sites"}),

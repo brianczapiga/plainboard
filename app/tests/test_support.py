@@ -1,6 +1,7 @@
 """Support agents (#253): questions from outside through their own key, answered with only their permissions' tools."""
 
 import json
+from datetime import timedelta
 
 from conftest import agents_by_slug, idle, runs_of, wait_for
 from test_users import as_admin, new_user, sign_in
@@ -147,3 +148,101 @@ def test_a_request_can_be_cancelled_and_polled(client, project):
     runner.released = True
     later = client.get(f"{ASK}/{body['id']}", headers=headers).json()
     assert later["status"] == "cancelled" and later["answer"] == "" and later["finished_at"]
+
+
+MSG = "/api/v1/support/messages"
+
+
+def post(client, key: str, conversation: str, messages: list[dict], **fields):
+    return client.post(MSG, json={"conversation": conversation, "messages": messages, **fields}, headers={"Authorization": f"Bearer {key}"})
+
+
+def db(client, fn):
+    from plainboard.db import sessionmaker
+
+    async def call():
+        async with sessionmaker()() as s:
+            return await fn(s)
+
+    return client.portal.call(call)
+
+
+def test_messages_read_along_cost_no_turn_and_close_ones_make_one(client, project):
+    pid = project["id"]
+    runner = client.app_ref.state.runner
+    agent = make(client, pid, batch_seconds=1, rate_per_minute=3)
+    key, headers = agent["key"], {"Authorization": f"Bearer {agent['key']}"}
+    body = post(client, key, "t1", [{"id": "1", "author": "ann", "text": "hi all"}, {"id": "2", "author": "bob", "text": "hello"}], answer=False).json()
+    assert body == {"stored": 2, "request": None, "limited": "", "retry_after": 0} and runner.specs == []
+    assert post(client, key, "t1", [{"id": "2", "author": "bob", "text": "hello"}], answer=False).json()["stored"] == 0  # a retry
+
+    first = post(client, key, "t1", [{"id": "3", "author": "ann", "text": "how?\nSAY [re:3] Use pip."}]).json()["request"]
+    second = post(client, key, "t1", [{"id": "4", "author": "cy", "text": "me too"}]).json()["request"]
+    assert first["id"] == second["id"] and first["status"] == "queued"  # one turn for both
+    done = client.get(f"{ASK}/{first['id']}?wait=30", headers=headers).json()
+    assert done["answer"] == "Use pip." and done["reply_to"] == "3"
+    (spec,) = runner.specs
+    assert "[1] ann" in spec.prompt and "[4] cy" in spec.prompt and spec.resume_session_id is None
+
+    runner.released = False  # messages while a turn runs make one turn after it
+    held = post(client, key, "t1", [{"id": "5", "author": "ann", "text": "x\nHOLD\nSAY first"}]).json()["request"]
+    wait_for(lambda: client.get(f"{ASK}/{held['id']}", headers=headers).json()["status"] == "working")
+    a = post(client, key, "t1", [{"id": "6", "author": "bob", "text": "y"}]).json()["request"]
+    b = post(client, key, "t1", [{"id": "7", "author": "cy", "text": "z\nSAY [re:7] later"}]).json()["request"]
+    assert a["id"] == b["id"] != held["id"]
+    runner.released = True
+    done = client.get(f"{ASK}/{b['id']}?wait=30", headers=headers).json()
+    assert done["answer"] == "later" and done["reply_to"] == "7" and len(runner.specs) == 3
+    assert "[6] bob" in runner.specs[-1].prompt and "[5]" not in runner.specs[-1].prompt and runner.specs[-1].resume_session_id
+    assert len(runs_of(client, pid)) == 3  # only turns count, not the 7 messages
+
+    limited = post(client, key, "t2", [{"id": "8", "text": "SAY hi"}]).json()  # its turns of a minute are used up
+    assert limited["request"] is None and limited["stored"] == 1 and limited["retry_after"] > 0 and "a minute" in limited["limited"]
+    client.patch(f"/api/projects/{pid}/support-agents/{agent['id']}", json={"messages_per_day": 9})
+    assert post(client, key, "t2", [{"text": "a"}, {"text": "b"}], answer=False).status_code == 429
+
+
+def test_a_long_or_resting_conversation_starts_fresh_with_a_recap(client, project):
+    from sqlalchemy import select
+
+    from plainboard.models import SupportRequest
+
+    pid = project["id"]
+    runner = client.app_ref.state.runner
+    agent = make(client, pid, context_tokens=5000, idle_minutes=5, batch_seconds=0)
+
+    def say(n: int, text: str) -> dict:
+        return post(client, agent["key"], "c1", [{"id": str(n), "author": "ann", "text": text}], wait=30).json()["request"]
+
+    say(1, "q\nSAY one")
+    say(2, "q\nCONTEXT 6000\nSAY two")
+    assert runner.specs[-1].resume_session_id
+    say(3, "q\nSAY three")  # past its context: fresh, with a recap
+    spec = runner.specs[-1]
+    assert spec.resume_session_id is None and spec.prompt.startswith("Earlier in this conversation") and "you: one" in spec.prompt
+    assert "[1] ann" in spec.prompt and spec.prompt.endswith("SAY three")
+    say(4, "q\nSAY four")
+    assert runner.specs[-1].resume_session_id == f"session-{spec.run_id}" and runner.specs[-1].prompt.startswith("[4] ann")
+
+    async def rest(s):
+        for r in (await s.scalars(select(SupportRequest))).all():
+            r.finished_at -= timedelta(minutes=6)
+        await s.commit()
+
+    db(client, rest)
+    say(5, "q\nSAY five")  # rested longer than idle_minutes
+    assert runner.specs[-1].resume_session_id is None and "you: four" in runner.specs[-1].prompt
+
+
+def test_old_messages_and_requests_are_cleaned_up(client, project, monkeypatch):
+    from plainboard.models import utcnow
+    from plainboard.services import support as support_service
+
+    pid = project["id"]
+    agent = make(client, pid, keep_days=2, batch_seconds=0)
+    monkeypatch.setattr(support_service, "MESSAGES_KEPT", 3)
+    assert post(client, agent["key"], "c1", [{"author": "ann", "text": f"m{i}"} for i in range(5)], answer=False).json()["stored"] == 5
+    post(client, agent["key"], "c2", [{"text": "SAY hi"}], wait=30)
+    assert db(client, lambda s: support_service.purge(s, utcnow())) == 2  # beyond the newest of c1
+    assert db(client, lambda s: support_service.purge(s, utcnow() + timedelta(days=3))) == 5  # past keep_days: 4 messages, 1 request
+    assert client.get(f"/api/projects/{pid}/support-agents/{agent['id']}/requests").json() == []
