@@ -220,7 +220,7 @@ async def list_issues(
 @router.get("/projects/{project_id}/issues/count")
 async def count_issues(project_id: int, session: Session) -> dict[str, int]:
     c = await issue_service.counts(session, project_id)
-    return {"new": c["new"], "open": c["open"]}
+    return {"new": c["new"], "open": c["open"], "total": c["open"] + c["closed"]}
 
 
 @router.post("/projects/{project_id}/issues/seen", status_code=204)

@@ -414,7 +414,8 @@ function ProjectWorkspace({
   const signalCounts = useSignalCounts(project.id);
   const signalCount = Object.values(signalCounts.data ?? {}).reduce((sum, n) => sum + (n ?? 0), 0);
   // New issues nobody has looked at yet: a number at the menu entry.
-  const newIssues = useIssueCount(project.id).data?.new ?? 0;
+  const issueCount = useIssueCount(project.id).data;
+  const newIssues = issueCount?.new ?? 0;
   const api: ShellApi = useMemo(
     () => ({
       project,
@@ -488,9 +489,11 @@ function ProjectWorkspace({
     count: id === "signals" ? signalCount : id === "issues" ? newIssues : undefined,
   });
   const reachable = views.map((v) => v.id);
-  // Dashboards join the main navigation once the project has one; until then they wait in the "…" menu.
+  // Dashboards join the main navigation once the project has one, issues once it has any; until then they wait in the "…" menu.
   const dashboards = useDashboards(project.id);
-  const main = MAIN.filter((id) => id !== "dashboards" || (dashboards.data?.length ?? 0) > 0);
+  const main = MAIN.filter(
+    (id) => (id !== "dashboards" || (dashboards.data?.length ?? 0) > 0) && (id !== "issues" || (issueCount?.total ?? 0) > 0),
+  );
   // The inbox has its icon at the foot of the desktop sidebar, next to the settings; on phones it stays in the "…".
   const rare = [...MAIN.filter((id) => !(isDesktop ? main : PHONE_MAIN).includes(id)), ...RARE].filter(
     (id) => reachable.includes(id) && !(isDesktop && id === "signals"),

@@ -199,7 +199,7 @@ export const useIssueSources = (pid: number) =>
 
 /** New and open issues, for the menu's counter. */
 export const useIssueCount = (pid: number) =>
-  useQuery({ queryKey: [...qk.issues(pid), "count"], queryFn: () => api.get<{ new: number; open: number }>(`/projects/${pid}/issues/count`) });
+  useQuery({ queryKey: [...qk.issues(pid), "count"], queryFn: () => api.get<{ new: number; open: number; total: number }>(`/projects/${pid}/issues/count`) });
 
 /** How many signals are in the inbox, per severity: for the menu's counter. */
 export const useSignalCounts = (pid: number) =>
