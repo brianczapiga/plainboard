@@ -127,11 +127,11 @@ const VIEWS: { id: View; icon: (cls: string) => ReactNode }[] = [
   { id: "project", icon: (c) => <SlidersHorizontal className={c} /> },
 ];
 /** The main navigation: daily work, in the sidebar and as the phone's tabs. */
-const MAIN: View[] = ["board", "chat", "ideas", "issues", "flow", "dashboards", "team", "support"];
-/** On phones the tabs have room for four views and the search: the team and support move to the "…" menu. */
+const MAIN: View[] = ["board", "chat", "ideas", "issues", "flow", "dashboards", "team"];
+/** On phones the tabs have room for four views and the search: the team moves to the "…" menu. */
 const PHONE_MAIN: View[] = ["board", "chat", "ideas", "flow"];
-/** The rest: in the "…" menu at the project name and in the palette (Ctrl+K). */
-const RARE: View[] = ["notes", "signals", "docs", "schedules", "actions", "browser", "stats", "project"];
+/** The rest, support included: in the "…" menu at the project name and in the palette (Ctrl+K). */
+const RARE: View[] = ["support", "notes", "signals", "docs", "schedules", "actions", "browser", "stats", "project"];
 
 export function Shell() {
   const { t } = useTranslation();
