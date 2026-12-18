@@ -10,13 +10,17 @@ from .errors import NotFound
 
 
 TIDY_EVERY = 30  # remind the manager to consolidate notes at 30, 60, 90 ... notes
+# Pinned notes are always in every prompt in full; above this size the manager hears it once (when it is crossed).
+PINNED_LARGE_CHARS = 4000  # ~1k tokens for all pinned notes together
 
 
 async def create(session: AsyncSession, project_id: int, data: NoteCreate, *, by_agent_id: int | None = None) -> Note:
+    before = await pinned_chars(session, project_id)
     note = Note(project_id=project_id, created_by_agent_id=by_agent_id, **data.model_dump())
     session.add(note)
     await session.commit()
     bus.publish(project_id, "note.upserted", NoteOut.model_validate(note))
+    await _tell_if_pinned_large(session, project_id, before)
     count = await session.scalar(select(func.count(Note.id)).where(Note.project_id == project_id)) or 0
     if count % TIDY_EVERY == 0:
         await _remind_manager(session, project_id, count)
@@ -36,11 +40,33 @@ async def _remind_manager(session: AsyncSession, project_id: int, count: int) ->
     )
 
 
+async def pinned_chars(session: AsyncSession, project_id: int) -> int:
+    return sum(len(n.content.strip()) for n in await pinned(session, project_id))
+
+
+async def _tell_if_pinned_large(session: AsyncSession, project_id: int, before: int) -> None:
+    """Once, when the pinned notes grow past PINNED_LARGE_CHARS: they stay in every prompt in full, the manager decides."""
+    after = await pinned_chars(session, project_id)
+    if before <= PINNED_LARGE_CHARS < after:
+        from ..orchestration import inbox
+        from . import agents as agent_service
+
+        manager = await agent_service.get_manager(session, project_id)
+        await inbox.push(
+            session,
+            manager.id,
+            f"Pinned notes now have {after} characters together; every agent reads them in full on every turn. "
+            "If not everyone needs all of it, condense or merge them, or unpin what only some need.",
+        )
+
+
 async def update(session: AsyncSession, note: Note, data: NoteUpdate) -> Note:
+    before = await pinned_chars(session, note.project_id)
     for key, value in data.model_dump(exclude_unset=True).items():
         setattr(note, key, value)
     await session.commit()
     bus.publish(note.project_id, "note.upserted", NoteOut.model_validate(note))
+    await _tell_if_pinned_large(session, note.project_id, before)
     return note
 
 

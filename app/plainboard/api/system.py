@@ -14,12 +14,12 @@ from pydantic import BaseModel
 from .. import db_move
 from ..config import get_config
 from ..models import TaskStatus, utcnow
-from ..orchestration.prompts import PINNED_BUDGET_CHARS
 from ..schemas import AccessKeyOut, CheckOut, LimitsOut, PauseOut, PublicApiKeyIn, SearchModelIn, RetentionPreviewOut, SearchStatusOut, SettingsOut, SettingsUpdate, TokenUsageOut, UsageOut
 from ..services import access_keys as access_key_service
 from ..services import accounts as account_service
 from ..services import db_read as db_read_service
 from ..services import limits as limits_service
+from ..services import notes as note_service
 from ..services import pause as pause_service
 from ..services import retention as retention_service
 from ..services import runners as runner_service
@@ -62,7 +62,7 @@ async def meta(runner: Runner, session: Session) -> dict[str, Any]:
         "endpoints": [p.model_dump() for p in every if p.endpoint is not None],
         "runner_ok": runner_ok,
         "statuses": [s.value for s in TaskStatus],
-        "pinned_note_budget_chars": PINNED_BUDGET_CHARS,
+        "pinned_note_budget_chars": note_service.PINNED_LARGE_CHARS,
         # Semantic search can exist here (PostgreSQL with pgvector): the project settings show its switch.
         "semantic_search": await search_service.available(session),
         # The running commit and how far it is behind the newest PlainBoard; None: not known or not wanted.
