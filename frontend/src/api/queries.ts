@@ -40,6 +40,8 @@ import type {
   IdeasData,
   IdeaVersion,
   Stats,
+  SupportAgent,
+  SupportRequest,
   Task,
   TaskDetail,
   TodoPage,
@@ -90,6 +92,8 @@ export const qk = {
   ideasAll: (pid: number) => ["ideas", pid, "all"] as const,
   ideaQuestions: (pid: number) => ["ideaQuestions", pid] as const,
   ideaVersions: (id: number) => ["ideaVersions", id] as const,
+  supportAgents: (pid: number) => ["supportAgents", pid] as const,
+  supportRequests: (pid: number, id: number) => ["supportAgents", pid, id, "requests"] as const,
 };
 
 export interface AuthStatus {
@@ -139,6 +143,15 @@ export async function putSettings(qc: QueryClient, values: Record<string, unknow
 export const useProjects = () => useQuery({ queryKey: qk.projects, queryFn: () => api.get<Project[]>("/projects") });
 export const useAgents = (pid: number) =>
   useQuery({ queryKey: qk.agents(pid), queryFn: () => api.get<Agent[]>(`/projects/${pid}/agents`) });
+export const useSupportAgents = (pid: number) =>
+  useQuery({ queryKey: qk.supportAgents(pid), queryFn: () => api.get<SupportAgent[]>(`/projects/${pid}/support-agents`) });
+/** A support agent's last questions, newest first; looked at again while one is open. */
+export const useSupportRequests = (pid: number, id: number) =>
+  useQuery({
+    queryKey: qk.supportRequests(pid, id),
+    queryFn: () => api.get<SupportRequest[]>(`/projects/${pid}/support-agents/${id}/requests?limit=50`),
+    refetchInterval: (q) => (q.state.data?.some((r) => !r.finished_at) ? 5000 : false),
+  });
 /** Whether everything is paused. On the way to rest it is asked often: that is what tells when the server can be restarted. */
 export const usePause = () =>
   useQuery({
