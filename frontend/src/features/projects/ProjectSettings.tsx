@@ -24,6 +24,7 @@ import { CustomerLanguages } from "./CustomerLanguages";
 import { RepositoriesEditor, toBody, toDraft } from "./RepositoriesEditor";
 import { SkillsEditor } from "./SkillsEditor";
 import { ToolsView } from "../tools/ToolsView";
+import { IssueAutomation, IssueSourcesEditor } from "../issues/IssueSettings";
 
 const days = (value: string, max: number) => Math.max(0, Math.min(max, Math.round(Number(value) || 0)));
 
@@ -617,6 +618,8 @@ export function ProjectSettings({ onOpenTeam, onDeleted }: { onOpenTeam: () => v
         </div>
       ),
     },
+    { id: "issues", label: t("issueSources.label"), description: t("issueSources.description"), content: <IssueSourcesEditor projectId={project.id} /> },
+    { id: "issueAutomation", label: t("issueAutomation.label"), description: t("issueAutomation.description"), content: <IssueAutomation projectId={project.id} /> },
     { id: "tools", label: t("tools.title"), description: t("tools.subtitle"), content: <ToolsView embedded /> },
     { id: "runner", label: t("projectRunner.title"), description: t("projectRunner.description"), content: <ProjectRunnerEditor projectId={project.id} isOwner={isOwner} /> },
     { id: "move", label: t("move.label"), description: t("move.description"), content: <ExportProject project={project} /> },
