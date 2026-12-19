@@ -41,6 +41,7 @@ from ..services import jobs as job_service
 from ..services import board as board_service
 from ..services import preview as preview_service
 from ..services import docs_questions, retention
+from ..services import support as support_service
 from ..services import scratchpad as scratchpad_service
 from ..services import settings as settings_service
 from ..services import storage
@@ -120,6 +121,11 @@ class CleanupWatcher:
                     await docs_questions.purge(s, now)  # visitors' questions past their doc site's retention (#225)
             except Exception:
                 log.exception("Doc question retention failed")
+            try:
+                async with self._sm() as s:
+                    await support_service.purge(s, now)  # support agents' messages and requests past their retention (#256)
+            except Exception:
+                log.exception("Support retention failed")
         hub = self._runs.runners
         waits = [self._interval]
         for runner_id in hub.in_use():
@@ -196,6 +202,8 @@ class CleanupWatcher:
         if watching and machine.measured_at is not None and now.timestamp() - machine.measured_at > MEASURE_EVERY:
             with contextlib.suppress(RunnerError):
                 await client.usage(measure=True)  # fresh folder sizes for the next notice: who grows
+        if self._runs.gate.drains:
+            await self._runs.gate.idle()  # members who went idle: their build outputs waiting for a gap go now
         emergency = storage.limit(settings, "storage_emergency_percent")
         at = self._emergency_at.get(runner_id)
         if settings["cleanup"] and f.percent >= emergency and (at is None or now - at >= storage.EMERGENCY_AGAIN):
@@ -217,6 +225,7 @@ class CleanupWatcher:
             async with self._sm() as s:
                 await storage.close_last(s, runner_id)
             self.cleanups.forget()
+            self._runs.gate.forget(runner_id)
             return
         reason = storage.notice_due(f, settings, last, now)
         if reason is not None:
@@ -354,7 +363,8 @@ class CleanupWatcher:
         ]
         if not paths:
             return
-        result = await client.cleanup_delete(DeleteSpec(paths=paths, folders=folders))
+        async with self._sm() as s:
+            result = await storage.checked(s, client, self._runs.gate, DeleteSpec(paths=paths, folders=folders))
         async with self._sm() as s:
             for agent in agents:
                 project = next((p for p in projects if p.id == agent.project_id), None)
@@ -395,7 +405,8 @@ class CleanupWatcher:
         unix = cleanup_service._unix(now)
         for project in found.projects:
             if items := storage.routine_items(found, project.id, unix):
-                result = await client.cleanup_delete(DeleteSpec(paths=[i.candidate.path for i in items], folders=found.folders))
+                async with self._sm() as s:
+                    result = await storage.checked(s, client, self._runs.gate, DeleteSpec(paths=[i.candidate.path for i in items], folders=found.folders), _users(items))
                 went[project.id] = result.items
                 whole.items += result.items
                 whole.freed += result.freed
@@ -431,7 +442,8 @@ class CleanupWatcher:
             items = storage.sweep_items(found, cleanup_service._unix(now), need)
             if not items:
                 return 0
-            result = await client.cleanup_delete(DeleteSpec(paths=[i.candidate.path for i in items], folders=found.folders, unused=True))
+            async with self._sm() as s:
+                result = await storage.checked(s, client, self._runs.gate, DeleteSpec(paths=[i.candidate.path for i in items], folders=found.folders, unused=True), _users(items))
         except RunnerError as exc:
             log.warning("Build outputs not swept on runner %s: %s", runner_id, exc)
             return 0
@@ -456,7 +468,9 @@ class CleanupWatcher:
         return result.freed
 
     async def _emergency(self, runner_id: int | None, client: Any, f: storage.Forecast, machine: MachineUsage, settings: dict, now: datetime) -> None:
-        """Nearly full: delete what is made again when needed (idle agents' folders only), and say exactly what."""
+        """Nearly full: delete what is made again when needed (idle agents' folders only, no turn or job starts there
+        meanwhile), trim the shared caches and sweep unused build outputs, and say exactly what. Still nearly full: build
+        outputs of members at work go in the gap before their next turn or job (``_drain``), never during one (#246)."""
         root = get_config().workspaces_root
         target = storage.limit(settings, "storage_notify_percent")
         async with self._sm() as s:
@@ -464,9 +478,13 @@ class CleanupWatcher:
             agents = list(await s.scalars(select(Agent)))
             folders = cleanup_service.folders(projects, agents, await cleanup_service.busy_agents(s), await cleanup_service.last_turns(s), machine.folders, root)
         free = f.total - f.used
-        spec = CleanupSpec(level="soft", need=cleanup_service.need(f.total, free, target), folders=[x for x in folders if not x.busy])
+        idle = [x for x in folders if not x.busy]
         try:
-            result = await client.clean_up(spec)
+            async with self._runs.gate.closed(x.path for x in idle):
+                async with self._sm() as s:  # a last look: busy now (a turn started meanwhile) stays
+                    busy = await cleanup_service.agent_folders(s, await cleanup_service.busy_agents(s), root)
+                spec = CleanupSpec(level="soft", need=cleanup_service.need(f.total, free, target), folders=[x for x in idle if x.path not in busy])
+                result = await client.clean_up(spec)
         except RunnerError as exc:
             log.warning("Emergency cleanup failed: %s", exc)
             return
@@ -474,6 +492,13 @@ class CleanupWatcher:
             return
         log.warning("Emergency cleanup at %.0f %% freed %d bytes", f.percent, result.freed)
         after = storage.Forecast(f.total, max(0, f.used - result.freed), f.rate)
+        if after.percent >= target:
+            self._trim_at[runner_id] = self._sweep_at[runner_id] = now
+            for step in (self._trim(runner_id, client, after, machine, settings, now), self._sweep(runner_id, client, after, settings, now)):
+                if freed := await step:
+                    after = storage.Forecast(f.total, max(0, after.used - freed), f.rate)
+        if after.percent >= storage.limit(settings, "storage_emergency_percent"):
+            await self._drain(runner_id, client, after, settings, now)
         sizes: dict[int, int] = defaultdict(int)
         for x in machine.folders:
             if (project := cleanup_service.project_of(x.path, root, projects)) is not None:
@@ -490,6 +515,51 @@ class CleanupWatcher:
                 if (manager := await s.scalar(select(Agent).where(Agent.project_id == main.id, Agent.is_manager))) is not None:
                     await inbox.push(s, manager.id, text)  # done already: nothing for him to do, no turn
                 await storage.remember(s, "storage_notices", storage.notice_record("emergency", after, now, [main.name], settings, runner_id))
+
+    async def _drain(self, runner_id: int | None, client: Any, f: storage.Forecast, settings: dict, now: datetime) -> None:
+        """Still nearly full after all else: what is made again in the folders of members at work (build outputs, the
+        biggest first, until below the target) goes in the gap before their next turn or job: that start waits for it
+        (``cleanup.Gate``), no work stops. Those idle now go at once."""
+        need = cleanup_service.need(f.total, f.total - f.used, storage.limit(settings, "storage_notify_percent"))
+        try:
+            async with self._sm() as s:
+                found = await storage.listing(s, client, runner_id=runner_id)
+        except RunnerError as exc:
+            log.warning("Cleanup candidates not listed: %s", exc)
+            return
+        root = get_config().workspaces_root
+        by_folder: dict[str, list[storage.Item]] = defaultdict(list)
+        planned = 0
+        for item in found.items:
+            c = item.candidate
+            folder = cleanup_service.folder_of(c.path, root)
+            if planned >= need or item.agent is None or folder is None or c.what != "build" or c.safety not in ("safe", "busy") or c.bytes < storage.SMALL:
+                continue
+            by_folder[folder].append(item)
+            planned += c.bytes
+        gate = self._runs.gate
+        for folder, items in by_folder.items():
+            agent = items[0].agent
+            assert agent is not None
+
+            async def work(drain: cleanup_service.Drain, items: list[storage.Item] = items, agent: Agent = agent) -> None:
+                async with self._sm() as s:
+                    result = await storage.checked_now(s, client, DeleteSpec(paths=drain.paths, folders=found.folders, force=True), servers=False)
+                if result.items:
+                    await self._drained(agent, result, f, settings)
+
+            gate.drains[folder] = cleanup_service.Drain(agent.id, [i.candidate.path for i in items], work, runner_id)
+        log.warning("Near full on runner %s: %d bytes of build outputs of members at work go in their next gap", runner_id, planned)
+        await gate.idle()
+
+    async def _drained(self, agent: Agent, result: CleanupResult, f: storage.Forecast, settings: dict) -> None:
+        now = utcnow()
+        async with self._sm() as s:
+            await flow_log.record(s, agent.project_id, "storage.cleaned", agent_id=agent.id, level="gap", freed=result.freed, items=[i.model_dump() for i in result.items[:40]])
+            await storage.remember(s, "storage_cleanups", cleanup_service.record("gap", now, f.total, f.total - f.used, result, by=agent.name))
+            manager = await s.scalar(select(Agent).where(Agent.project_id == agent.project_id, Agent.is_manager))
+            if manager is not None:
+                await inbox.push(s, manager.id, storage.gap_text(agent.name, result.items, f.percent, settings))
 
     async def _trim(self, runner_id: int | None, client: Any, f: storage.Forecast, machine: MachineUsage, settings: dict, now: datetime) -> int:
         """Above the target: shrink the big shared tool caches (oldest entries first) to a little below it; the managers of
@@ -573,3 +643,7 @@ class CleanupWatcher:
                     await flow_log.record(s, job.project_id, "storage.server_stopped", agent_id=job.agent_id, job=job.id, command=job.command[:200])
             if stopped:
                 await settings_service.update(s, {"cleanup_servers_last": cleanup_service.stopped_record(now, stopped)}, managed=True)
+
+
+def _users(items: list[storage.Item]) -> dict[str, set[int]]:
+    return {i.candidate.path: i.users for i in items if i.users}

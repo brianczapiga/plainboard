@@ -46,7 +46,7 @@ from ..models import (
     User,
     utcnow,
 )
-from ..schemas import AssignmentOut, AttachmentOut, CommentOut, CommitRefCreate, CommitRefKey, CommitRefOut, DecisionOut, PublicBoard, PublicTask, TaskCreate, TaskDetail, TaskOut, TaskUpdate
+from ..schemas import AssignmentOut, AttachmentOut, CommentOut, CommitRefCreate, CommitRefKey, CommitRefOut, DecisionOut, PublicBoard, PublicTask, TaskCreate, TaskDetail, TaskIssue, TaskOut, TaskUpdate
 from . import customer_texts, flow_log, ticket_state
 from . import mentions as mention_service
 from .errors import NotFound, ServiceError
@@ -267,6 +267,14 @@ async def unmarked_in_review(session: AsyncSession, project_id: int) -> list[Tas
         return []
     asked = set(await session.scalars(select(Decision.task_id).where(Decision.project_id == project_id, Decision.status == DecisionStatus.OPEN)))
     return [t for t in tasks if t.id not in asked]
+
+
+async def asked(session: AsyncSession, task_ids: list[int]) -> dict[int, int]:
+    """Tickets with an open question for the user: ticket id -> the first open decision's id."""
+    if not task_ids:
+        return {}
+    rows = await session.execute(select(Decision.task_id, Decision.id).where(Decision.task_id.in_(task_ids), Decision.status == DecisionStatus.OPEN).order_by(Decision.id.desc()))
+    return dict(rows.all())
 
 
 async def stale_reviews(session: AsyncSession) -> list[tuple[Project, Agent, list[Task]]]:
@@ -654,6 +662,9 @@ async def task_outs(session: AsyncSession, tasks: list[Task]) -> list[TaskOut]:
         phase = "held" if hold in ("message", "manager") else LANDING_PHASE[status]
         landing[task_id] = max(landing.get(task_id, "waiting"), phase, key=LANDING_ORDER.index)
     times = await ticket_times(session, ids, OPEN_ASSIGNMENT_STATUSES)
+    from .issues import issues_of_tasks
+
+    linked = await issues_of_tasks(session, ids)
     out = []
     for task in tasks:
         item = TaskOut.model_validate(task)
@@ -665,6 +676,9 @@ async def task_outs(session: AsyncSession, tasks: list[Task]) -> list[TaskOut]:
         item.active_agent_ids = sorted(active.get(task.id, set()))
         item.manager_active = task.id in manager_busy
         item.open_decisions = decisions.get(task.id, 0)
+        if found := linked.get(task.id):
+            issue, source = found
+            item.issue = TaskIssue(id=issue.id, title=issue.title, url=issue.url, number=issue.number, source_name=source.name, source_kind=source.kind)
         out.append(item)
     return out
 
@@ -900,7 +914,7 @@ async def list_attachments(session: AsyncSession, task_id: int) -> list[Attachme
 
 async def chat_attachments(session: AsyncSession, project_id: int, ids: list[int]) -> list[Attachment]:
     """Files of a chat message (they belong to the project, not to a ticket)."""
-    q = select(Attachment).where(Attachment.project_id == project_id, Attachment.task_id.is_(None), Attachment.idea_id.is_(None), Attachment.doc_site_id.is_(None), Attachment.signal_id.is_(None), Attachment.id.in_(ids))
+    q = select(Attachment).where(Attachment.project_id == project_id, Attachment.task_id.is_(None), Attachment.idea_id.is_(None), Attachment.doc_site_id.is_(None), Attachment.signal_id.is_(None), Attachment.issue_id.is_(None), Attachment.id.in_(ids))
     return list((await session.scalars(q.order_by(Attachment.id))).all())
 
 

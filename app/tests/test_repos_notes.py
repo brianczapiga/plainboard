@@ -104,14 +104,27 @@ def test_note_duplicates_are_rejected(client, project):
     assert len(client.get(f"/api/projects/{pid}/notes").json()) == 2
 
 
-def test_pinned_notes_respect_budget():
+def test_pinned_notes_always_in_full_and_manager_told_once(client, project):
     from plainboard.models import Note
-    from plainboard.orchestration.prompts import PINNED_BUDGET_CHARS, pinned_notes_block
+    from plainboard.orchestration.prompts import pinned_notes_block
+    from plainboard.services.notes import PINNED_LARGE_CHARS
 
-    notes = [Note(id=1, title="Small", content="a" * 100), Note(id=2, title="Huge", content="b" * PINNED_BUDGET_CHARS)]
+    notes = [Note(id=1, title="Small", content="a" * 100), Note(id=2, title="Huge", content="b" * PINNED_LARGE_CHARS)]
     block = pinned_notes_block(notes)
-    assert "a" * 100 in block and "b" * 50 not in block
-    assert "Huge (note 2)" in block and "Condense" in block
+    assert "a" * 100 in block and "b" * PINNED_LARGE_CHARS in block
+
+    pid = project["id"]
+    small = client.post(f"/api/projects/{pid}/notes", json={"title": "Rules", "content": "r" * 100, "pinned": True}).json()
+    client.patch(f"/api/projects/{pid}/notes/{small['id']}", json={"content": "r" * (PINNED_LARGE_CHARS + 1)})
+    client.patch(f"/api/projects/{pid}/notes/{small['id']}", json={"content": "r" * (PINNED_LARGE_CHARS + 2)})  # still large: no second hint
+    client.patch(f"/api/projects/{pid}", json={"description": "d" * 3000})
+    client.patch(f"/api/projects/{pid}", json={"description": "e" * 3000})
+    manager = agents_by_slug(client, pid)["manager"]
+    chat(client, manager["id"], "SAY ok")
+    wait_for(lambda: idle(client, pid))
+    msg = next(m for m in conversation(client, manager["id"])["messages"] if m["role"] == "user")
+    assert sum("Pinned notes now have" in item for item in msg["meta"]["inbox"]) == 1
+    assert sum("project description now has 3000" in item for item in msg["meta"]["inbox"]) == 1
 
 
 def test_many_notes_remind_manager(client, project):

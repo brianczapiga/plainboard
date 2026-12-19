@@ -1,0 +1,449 @@
+"""Issues (#252): issues of GitHub and own systems, turned into linked tickets (services/issues.py). GitHub is mocked."""
+
+import hashlib
+import hmac
+import json
+from datetime import timedelta
+
+import httpx
+from conftest import idle, wait_for
+from test_flow import chat, manager_of, runner
+from test_signals import bearer, inbox_of, manager_tool
+
+API = "/api/v1/issues"
+
+
+def tick(client, minutes: float = 0) -> int:
+    from plainboard.models import utcnow
+
+    async def run() -> int:
+        return await client.app_ref.state.issues.tick(utcnow() + timedelta(minutes=minutes))
+
+    return client.portal.call(run)
+
+
+def source(client, pid: int, **body) -> dict:
+    resp = client.post(f"/api/projects/{pid}/issue-sources", json=body)
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+def test_a_bot_sends_issues_and_reads_back_replies_and_the_ticket_status(client, project):
+    pid = project["id"]
+    src = source(client, pid, kind="api", name="Discord")
+    key = src["secret"]
+    assert key.startswith("pbi_") and src["hint"] == key[-4:]
+    assert client.get(f"/api/projects/{pid}/issue-sources").json()[0]["secret"] is None
+
+    cookies = dict(client.cookies)
+    client.cookies.clear()  # a bot has no login
+    assert client.post(API, json={"external_id": "1", "title": "x"}).status_code == 401
+    assert client.post(API, json={"external_id": "1", "title": "x"}, headers=bearer("pbi_nonsense")).status_code == 401
+    assert client.post(API, json={"title": "x"}, headers=bearer(key)).status_code == 422
+    made = client.post(API, json={"external_id": "d-1", "title": "Login broken", "body": "It fails", "author": "anna", "labels": ["bug"]}, headers=bearer(key))
+    assert made.status_code == 201 and made.json()["created"] is True
+    again = client.post(API, json={"external_id": "d-1", "title": "Login broken on mobile"}, headers=bearer(key))
+    assert again.status_code == 200 and again.json() == {"id": made.json()["id"], "created": False}
+    resp = client.post(f"{API}/d-1/comments", headers=bearer(key), data={"body": "Still happens", "author": "ben", "external_id": "c1"}, files=[("file", ("shot.png", b"\x89PNG\r\n\x1a\nxx", "image/png"))])
+    assert resp.status_code == 201 and resp.json()["files"] == 1
+    assert client.post(f"{API}/nope/comments", json={"body": "x"}, headers=bearer(key)).status_code == 404
+    client.cookies.update(cookies)
+
+    page = client.get(f"/api/projects/{pid}/issues").json()
+    (item,) = page["items"]
+    assert (item["title"], item["body"] if "body" in item else None, item["new"], item["comment_count"], item["labels"]) == ("Login broken on mobile", None, True, 1, ["bug"])
+    assert page["counts"] == {"new": 1, "open": 1, "linked": 0, "closed": 0}
+    assert client.get(f"/api/projects/{pid}/issues/count").json() == {"new": 1, "open": 1, "total": 1}
+    detail = client.get(f"/api/projects/{pid}/issues/{item['id']}").json()
+    assert detail["body"] == "It fails" and detail["comments"][0]["author"] == "ben" and detail["comments"][0]["attachments"][0]["filename"] == "shot.png"
+    assert client.get(f"/api/projects/{pid}/issues?filter=new").json()["total"] == 0  # a person looked at it
+
+    # Made a ticket: linked, with its text and files; later comments come to the ticket.
+    task = client.post(f"/api/projects/{pid}/issues/{item['id']}/ticket", json={}).json()
+    assert task["issue"]["id"] == item["id"] and task["issue"]["source_name"] == "Discord"
+    full = client.get(f"/api/tasks/{task['id']}").json()
+    assert "It fails" in full["description"] and "outside reporter" in full["description"] and [a["filename"] for a in full["attachments"]] == ["shot.png"]
+    assert client.post(f"/api/projects/{pid}/issues/{item['id']}/ticket", json={}).status_code == 400
+    client.cookies.clear()
+    client.post(f"{API}/d-1/comments", json={"body": "Any news?", "author": "anna"}, headers=bearer(key))
+    client.cookies.update(cookies)
+    comments = client.get(f"/api/tasks/{task['id']}").json()["comments"]
+    assert "Any news?" in comments[-1]["body"] and comments[-1]["author_kind"] == "system"
+
+    # A person's reply and the ticket's status go back to the bot; no template reply while that is off.
+    assert client.post(f"/api/projects/{pid}/issues/{item['id']}/reply", json={"body": "Looking into it"}).status_code == 201
+    client.patch(f"/api/tasks/{task['id']}", json={"status": "in_progress"})
+    tick(client)
+    client.cookies.clear()
+    events = client.get("/api/v1/issue-events", headers=bearer(key)).json()
+    kinds = [(e["kind"], e.get("body"), (e.get("ticket") or {}).get("status")) for e in events["events"]]
+    assert kinds == [("ticket", None, "backlog"), ("comment", "Looking into it", None), ("ticket", None, "in_progress")]
+    assert all(e["issue_external_id"] == "d-1" for e in events["events"])
+    assert client.get(f"/api/v1/issue-events?after={events['cursor']}", headers=bearer(key)).json() == {"events": [], "cursor": events["cursor"]}
+    read = client.get(f"{API}/d-1", headers=bearer(key)).json()
+    assert read["ticket"] == {"number": task["number"], "status": "in_progress"} and [c["outgoing"] for c in read["comments"]] == [False, False, True]
+    client.cookies.update(cookies)
+    assert client.get(f"/api/projects/{pid}/issues/{item['id']}").json()["comments"][-1]["sent"] is True
+
+    # Template replies when the project wants them.
+    put = client.put(f"/api/projects/{pid}/issue-settings", json={"auto_reply": True, "templates": {"done": "Fixed in {ticket}: {title}"}}).json()
+    assert put["auto_reply"] and not put["manager_manages"] and put["templates"]["accepted"]
+    client.patch(f"/api/tasks/{task['id']}", json={"status": "done"})
+    tick(client)
+    client.cookies.clear()
+    later = client.get(f"/api/v1/issue-events?after={events['cursor']}", headers=bearer(key)).json()["events"]
+    assert [e.get("body") for e in later if e["kind"] == "comment"] == [f"Fixed in #{task['number']}: Login broken on mobile"]
+    client.cookies.update(cookies)
+
+
+def gh_transport(calls: list, *, fail: bool = False):
+    issues = [
+        {"number": 7, "title": "Crash on start", "body": "Trace", "state": "open", "user": {"login": "octo"}, "html_url": "https://github.com/o/r/issues/7",
+         "labels": [{"name": "bug"}], "assignees": [], "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-02T10:00:00Z"},
+        {"number": 8, "title": "A pull request", "pull_request": {}, "state": "open", "updated_at": "2026-12-02T11:00:00Z"},
+    ]  # fmt: skip
+    comments = [
+        {"id": 501, "issue_url": "https://api.github.com/repos/o/r/issues/7", "body": "Me too", "user": {"login": "cat"}, "html_url": "x", "created_at": "2026-12-02T12:00:00Z", "updated_at": "2026-12-02T12:00:00Z"},
+        {"id": 502, "issue_url": "https://api.github.com/repos/o/r/issues/8", "body": "On the PR", "user": {"login": "cat"}, "created_at": "2026-12-02T12:00:00Z", "updated_at": "2026-12-02T12:00:00Z"},
+    ]  # fmt: skip
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path, request.headers.get("if-none-match"), request.headers.get("authorization")))
+        if fail:
+            return httpx.Response(502, json={"message": "Bad gateway"})
+        if request.method == "GET" and request.url.path == "/repos/o/r/issues":
+            if request.headers.get("if-none-match") == '"i1"':
+                return httpx.Response(304)
+            return httpx.Response(200, json=issues, headers={"etag": '"i1"'})
+        if request.method == "GET" and request.url.path == "/repos/o/r/issues/comments":
+            if request.headers.get("if-none-match") == '"c1"':
+                return httpx.Response(304)
+            return httpx.Response(200, json=comments, headers={"etag": '"c1"'})
+        if request.method == "POST" and request.url.path == "/repos/o/r/issues/7/comments":
+            return httpx.Response(201, json={"id": 900, "html_url": "https://github.com/o/r/issues/7#c900"})
+        if request.method == "GET" and request.url.path == "/user":
+            return httpx.Response(200, json={"login": "plainboard-bot"})
+        if request.method == "POST" and request.url.path == "/repos/o/r/issues/7/assignees":
+            return httpx.Response(201, json={})
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    return httpx.MockTransport(handle)
+
+
+def test_github_is_read_with_etags_and_written_only_through_the_outbox(client, project):
+    pid = project["id"]
+    client.patch(f"/api/projects/{pid}", json={"github_token": "ghp_test"})
+    src = source(client, pid, kind="github", repo="https://github.com/o/r")
+    assert src["repo"] == "o/r" and src["webhook_url"].endswith(f"/api/v1/issue-sources/{src['id']}/github") and src["secret"].startswith("pbw_")
+    calls: list = []
+    watcher = client.app_ref.state.issues
+    watcher.transport = gh_transport(calls)
+
+    tick(client)
+    (issue,) = client.get(f"/api/projects/{pid}/issues").json()["items"]  # the pull request is left out
+    assert (issue["number"], issue["author"], issue["labels"], issue["comment_count"]) == ("7", "octo", ["bug"], 1)
+    assert [(m, p) for m, p, *_ in calls] == [("GET", "/repos/o/r/issues"), ("GET", "/repos/o/r/issues/comments")]
+
+    # Not due yet: nothing asked; due: asked with the ETags, nothing changed.
+    calls.clear()
+    tick(client, 1)
+    assert calls == []
+    tick(client, 3)
+    assert [c[2] for c in calls] == ['"i1"', '"c1"']
+
+    # GitHub down: recorded on the source, later tries wait longer, nothing else stops.
+    watcher.transport = gh_transport(calls, fail=True)
+    tick(client, 6)
+    listed = client.get(f"/api/projects/{pid}/issue-sources").json()[0]
+    assert "502" in listed["last_error"] and listed["issue_count"] == 1
+    calls.clear()
+    tick(client, 8)
+    assert calls == []  # backing off
+
+    # A reply goes out once GitHub is back; the manager may not reply while that is off.
+    watcher.transport = gh_transport(calls)
+    assert "manager_manages is off" in manager_tool(client, pid, f'TOOL reply_issue {{"issue_id": {issue["id"]}, "text": "hi"}}')
+    client.post(f"/api/projects/{pid}/issues/{issue['id']}/reply", json={"body": "Thanks, on it"})
+    client.put(f"/api/projects/{pid}/issue-settings", json={"manager_manages": True})
+    assert "queued" in manager_tool(client, pid, f'TOOL assign_issue {{"issue_id": {issue["id"]}}}')
+    calls.clear()
+    tick(client, 30)
+    posted = [(m, p) for m, p, *_ in calls if m == "POST" or p == "/user"]
+    assert posted == [("POST", "/repos/o/r/issues/7/comments"), ("GET", "/user"), ("POST", "/repos/o/r/issues/7/assignees")]
+    assert all(c[3] == "Bearer ghp_test" for c in calls)
+    detail = client.get(f"/api/projects/{pid}/issues/{issue['id']}").json()
+    assert detail["comments"][-1]["sent"] is True and detail["assignee"] == "plainboard-bot"
+
+    # The webhook only makes the next read come at once, and only when signed.
+    body = json.dumps({"action": "opened"}).encode()
+    signature = "sha256=" + hmac.new(src["secret"].encode(), body, hashlib.sha256).hexdigest()
+    client.cookies.clear()
+    hook = f"/api/v1/issue-sources/{src['id']}/github"
+    assert client.post(hook, content=body, headers={"x-github-event": "issues", "x-hub-signature-256": "sha256=00"}).status_code == 401
+    assert client.post(hook, content=body, headers={"x-github-event": "issues", "x-hub-signature-256": signature, "content-type": "application/json"}).status_code == 204
+
+
+def test_the_manager_hears_of_issues_in_bundles_and_makes_tickets_of_them(client, project):
+    pid = project["id"]
+    key = source(client, pid, kind="api", name="Helpdesk")["secret"]
+    manager = manager_of(client, pid)
+    fake = runner(client)
+    wait_for(lambda: idle(client, pid))
+    turns = len(fake.specs)
+    cookies = dict(client.cookies)
+    client.cookies.clear()
+    for n in range(2):
+        client.post(API, json={"external_id": f"h-{n}", "title": f"Question {n}", "body": "secret details", "author": "x"}, headers=bearer(key))
+    client.cookies.update(cookies)
+
+    assert tick(client) == 1
+    (note,) = [t for t in inbox_of(client, manager["id"]) if t.startswith("Issues:")]
+    assert "2 new" in note and "Question 0" in note and "secret details" not in note
+    wait_for(lambda: idle(client, pid) and len(fake.specs) == turns + 1)  # new issues wake him
+    client.cookies.clear()
+    client.post(f"{API}/h-0/comments", json={"body": "more", "author": "x"}, headers=bearer(key))
+    client.cookies.update(cookies)
+    assert tick(client, 5) == 0  # gathers into the next bundle
+    assert tick(client, 11) == 1
+    assert "1 new comments on 1 issues without a ticket" in inbox_of(client, manager["id"])[-1]
+
+    ids = [i["id"] for i in client.get(f"/api/projects/{pid}/issues").json()["items"]]
+    listed = manager_tool(client, pid, "TOOL list_issues {}")
+    assert "Question 1" in listed and "Helpdesk" in listed
+    assert "secret details" in manager_tool(client, pid, f'TOOL get_issue {{"ids": [{ids[0]}]}}')
+    made = manager_tool(client, pid, f'TOOL issue_to_ticket {{"issue_id": {ids[0]}, "labels": ["support"]}}')
+    assert "linked to #" in made
+    number = int(made.split("#")[1].split(" ")[0].rstrip("."))
+    task = next(t for t in client.get(f"/api/projects/{pid}/tasks").json() if t["number"] == number)
+    assert task["labels"] == ["support"] and task["issue"]["id"] == ids[0]
+
+    assert "1 issues marked seen" in manager_tool(client, pid, f'TOOL dismiss_issues {{"ids": {json.dumps(ids)}}}')
+    assert client.get(f"/api/projects/{pid}/issues/count").json() == {"new": 0, "open": 2, "total": 2}
+
+
+def test_a_wake_up_held_back_by_the_quiet_time_comes_later_while_the_note_is_unread(client, project):
+    pid = project["id"]
+    key = source(client, pid, kind="api", name="Helpdesk")["secret"]
+    manager = manager_of(client, pid)
+    fake = runner(client)
+    wait_for(lambda: idle(client, pid))
+    cookies = dict(client.cookies)
+
+    def issue(n: int) -> None:
+        client.cookies.clear()
+        client.post(API, json={"external_id": f"q-{n}", "title": f"Question {n}"}, headers=bearer(key))
+        client.cookies.update(cookies)
+
+    issue(0)
+    assert tick(client) == 1
+    wait_for(lambda: idle(client, pid))
+    turns = len(fake.specs)
+    issue(1)
+    assert tick(client, 11) == 1  # told, but within the quiet time: no turn yet
+    assert tick(client, 25) == 0
+    wait_for(lambda: idle(client, pid))
+    assert len(fake.specs) == turns
+    client.app_ref.state.issues._woken.clear()  # a restart: the held wake-up is kept on the note
+    assert tick(client, 25) == 0
+    tick(client, 31)
+    wait_for(lambda: idle(client, pid) and len(fake.specs) == turns + 1)
+    assert "Question 1" in fake.specs[-1].prompt
+    assert tick(client, 40) == 0
+    wait_for(lambda: idle(client, pid))
+    assert len(fake.specs) == turns + 1  # once
+
+    # Read meanwhile: no turn of its own any more.
+    issue(2)
+    assert tick(client, 45) == 1
+    chat(client, manager["id"], "SAY ok")
+    wait_for(lambda: idle(client, pid) and len(fake.specs) == turns + 2)
+    tick(client, 70)
+    wait_for(lambda: idle(client, pid))
+    assert len(fake.specs) == turns + 2
+
+
+def test_a_github_source_uses_its_own_token_which_is_never_shown(client, project):
+    pid = project["id"]
+    client.patch(f"/api/projects/{pid}", json={"github_token": "ghp_project"})
+    calls: list = []
+    watcher = client.app_ref.state.issues
+    watcher.transport = gh_transport(calls)
+    src = source(client, pid, kind="github", repo="o/r", token="ghp_own")
+    assert (src["token_set"], src["token_login"]) == (True, "plainboard-bot") and "ghp_own" not in json.dumps(src)
+    assert calls[-1][1:] == ("/user", None, "Bearer ghp_own")
+    listed = client.get(f"/api/projects/{pid}/issue-sources").json()[0]
+    assert listed["token_set"] and "ghp_own" not in json.dumps(listed)
+
+    calls.clear()
+    tick(client)
+    assert calls and all(c[3] == "Bearer ghp_own" for c in calls)
+
+    # A token GitHub refuses is not saved; removed, the project's token is used again.
+    watcher.transport = gh_transport(calls, fail=True)
+    refused = client.patch(f"/api/projects/{pid}/issue-sources/{src['id']}", json={"token": "ghp_bad"})
+    assert refused.status_code == 422 and "ghp_bad" not in refused.text
+    watcher.transport = gh_transport(calls)
+    removed = client.patch(f"/api/projects/{pid}/issue-sources/{src['id']}", json={"token": ""}).json()
+    assert (removed["token_set"], removed["token_login"]) == (False, "")
+    calls.clear()
+    tick(client)
+    assert calls and all(c[3] == "Bearer ghp_project" for c in calls)
+    api = source(client, pid, kind="api", name="Bot")
+    assert client.patch(f"/api/projects/{pid}/issue-sources/{api['id']}", json={"token": "x"}).status_code == 422
+
+
+def pulls_transport(calls: list, state: dict):
+    """A repository with issue 7 and pull request 8; ``state`` changes what GitHub answers (merged, checks)."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path, etag = request.url.path, request.headers.get("if-none-match")
+        calls.append((request.method, path, etag, request.content.decode() if request.method == "POST" else None))
+        merged = state.get("merged")
+        pr = {"number": 8, "title": "Add dark mode", "body": "Adds it", "state": "closed" if merged else "open", "user": {"login": "dev"}, "html_url": "https://github.com/o/r/pull/8",
+              "labels": [], "assignees": [], "draft": False, "pull_request": {"merged_at": "2026-12-03T10:00:00Z" if merged else None},
+              "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-03T10:00:00Z" if merged else "2026-12-02T11:00:00Z"}  # fmt: skip
+        if path == "/repos/o/r/issues":
+            return httpx.Response(200, json=[{"number": 7, "title": "Crash", "state": "open", "updated_at": "2026-12-02T10:00:00Z"}, pr], headers={"etag": f'"i{merged}"'})
+        if path == "/repos/o/r/issues/comments":
+            return httpx.Response(200, json=[{"id": 502, "issue_url": "https://api.github.com/repos/o/r/issues/8", "body": "Looks good", "user": {"login": "cat"},
+                                              "created_at": "2026-12-02T12:00:00Z", "updated_at": "2026-12-02T12:00:00Z"}], headers={"etag": '"c1"'})  # fmt: skip
+        if path == "/repos/o/r/pulls":
+            if etag == '"p1"':
+                return httpx.Response(304)
+            body = [] if merged else [{**pr, "head": {"ref": "dark-mode", "sha": "abc"}, "base": {"ref": "main"}}]
+            return httpx.Response(200, json=body, headers={"etag": '"p1"'})
+        if path == "/repos/o/r/pulls/8/reviews":
+            return httpx.Response(200, json=[{"id": 70, "state": "APPROVED", "body": "", "user": {"login": "lead"}, "submitted_at": "2026-12-02T13:00:00Z"}])
+        if path == "/repos/o/r/commits/abc/check-runs":
+            checks = state.get("checks", "in_progress")
+            if etag == f'"k{checks}"':
+                return httpx.Response(304)
+            run = {"status": "completed", "conclusion": "success"} if checks == "success" else {"status": "in_progress", "conclusion": None}
+            return httpx.Response(200, json={"total_count": 1, "check_runs": [run]}, headers={"etag": f'"k{checks}"'})
+        if request.method == "POST" and path == "/repos/o/r/issues/8/comments":
+            return httpx.Response(201, json={"id": 901, "html_url": "x"})
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    return httpx.MockTransport(handle)
+
+
+def test_pull_requests_are_read_when_wanted_told_to_the_manager_and_taken_over_by_a_person(client, project):
+    pid = project["id"]
+    client.patch(f"/api/projects/{pid}", json={"github_token": "ghp_test"})
+    manager = manager_of(client, pid)
+    calls: list = []
+    state: dict = {}
+    client.app_ref.state.issues.transport = pulls_transport(calls, state)
+    src = source(client, pid, kind="github", repo="o/r")
+    assert src["pulls"] is False
+    tick(client)
+    assert client.get(f"/api/projects/{pid}/issues?kind=pull&filter=all").json()["total"] == 0  # off by default
+    assert not any(p.startswith("/repos/o/r/pulls") for _, p, *_ in calls)
+
+    assert client.patch(f"/api/projects/{pid}/issue-sources/{src['id']}", json={"pulls": True}).json()["pulls"] is True
+    tick(client, 11)
+    page = client.get(f"/api/projects/{pid}/issues?kind=pull").json()
+    (pr,) = page["items"]
+    assert (pr["kind"], pr["number"], pr["pull"]) == ("pull", "8", {"head": "dark-mode", "base": "main", "draft": False, "merged": False, "checks": "pending"})
+    assert page["counts"]["open"] == 1 and [i["number"] for i in client.get(f"/api/projects/{pid}/issues").json()["items"]] == ["7"]
+    assert client.get(f"/api/projects/{pid}/issues/count").json()["total"] == 2
+    detail = client.get(f"/api/projects/{pid}/issues/{pr['id']}").json()
+    assert [c["body"] for c in detail["comments"]] == ["Looks good", "**Review: approved**"]
+    note = [t for t in inbox_of(client, manager["id"]) if "Pull requests:" in t][-1]
+    assert "Add dark mode" in note and "never write" in note
+
+    # The manager reads them but never writes to them nor makes tickets of them.
+    client.put(f"/api/projects/{pid}/issue-settings", json={"manager_manages": True})
+    assert "dark-mode into main" in manager_tool(client, pid, f'TOOL get_issue {{"ids": [{pr["id"]}]}}')
+    assert "read only" in manager_tool(client, pid, f'TOOL reply_issue {{"issue_id": {pr["id"]}, "text": "hi"}}')
+    assert "read only" in manager_tool(client, pid, f'TOOL issue_to_ticket {{"issue_id": {pr["id"]}}}')
+    assert "Add dark mode" in manager_tool(client, pid, 'TOOL list_issues {"kind": "pull"}')
+
+    # Checks passing and the merge reach him as changes in the next bundles.
+    state["checks"] = "success"
+    tick(client, 22)
+    assert f"Changed: {pr['id']} #8 checks passed." in inbox_of(client, manager["id"])[-1]
+    assert client.get(f"/api/projects/{pid}/issues/{pr['id']}").json()["pull"]["checks"] == "success"
+
+    # Taken over by a person: a linked ticket, the manager told; only the set template goes to GitHub.
+    put = client.put(f"/api/projects/{pid}/issue-settings", json={"pull_templates": {"accepted": "We take {title} over."}}).json()
+    assert put["pull_templates"] == {"accepted": "We take {title} over.", "in_progress": "", "done": ""}
+    task = client.post(f"/api/projects/{pid}/issues/{pr['id']}/take-over").json()
+    assert task["issue"]["id"] == pr["id"] and task["status"] == "todo"
+    assert "Branch `dark-mode` into `main`" in client.get(f"/api/tasks/{task['id']}").json()["description"]
+    assert f"wants pull request o/r #8 Add dark mode (branch `dark-mode` into `main`) taken over: ticket #{task['number']}" in inbox_of(client, manager["id"])[-1]
+    assert client.post(f"/api/projects/{pid}/issues/{(client.get(f'/api/projects/{pid}/issues').json()['items'][0]['id'])}/take-over").status_code == 422
+    calls.clear()
+    state["merged"] = True
+    client.patch(f"/api/tasks/{task['id']}", json={"status": "in_progress"})  # no in_progress template: nothing sent
+    tick(client, 34)
+    posted = [json.loads(c[3])["body"] for c in calls if c[0] == "POST"]
+    assert posted == ["We take Add dark mode over."]
+    assert client.get(f"/api/projects/{pid}/issues/{pr['id']}").json()["pull"]["merged"] is True
+    assert any("Pull request #8 was merged" in c["body"] for c in client.get(f"/api/tasks/{task['id']}").json()["comments"])
+
+
+def gone_transport(calls: list, state: dict):
+    def item(number: int, updated: str = "2026-12-02T10:00:00Z", st: str = "open") -> dict:
+        return {"number": number, "title": f"Issue {number}", "state": st, "user": {"login": "octo"}, "created_at": "2026-12-01T10:00:00Z", "updated_at": updated}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        calls.append((request.method, path))
+        if path == "/repos/o/r/issues":
+            if "since" in request.url.params:  # the regular read: what changed
+                return httpx.Response(200, json=[item(n, state["updated"].get(n, "2026-12-02T10:00:00Z")) for n in state["changed"]])
+            return httpx.Response(200, json=[item(n) for n in state["open"]])
+        if path == "/repos/o/r/issues/comments":
+            return httpx.Response(200, json=[])
+        if path == "/repos/o/r":
+            return httpx.Response(200, json={"id": 1, "full_name": "o/r", "has_issues": True}) if state["repo"] else httpx.Response(404, json={"message": "Not Found"})
+        if path.startswith("/repos/o/r/issues/"):
+            number = int(path.rsplit("/", 1)[-1])
+            if number in state["deleted"]:
+                return httpx.Response(410, json={"message": "This issue was deleted"})
+            if number in state["closed"]:
+                return httpx.Response(200, json=item(number, "2026-12-03T10:00:00Z", "closed"))
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    return httpx.MockTransport(handle)
+
+
+def test_issues_deleted_on_github_go_and_a_person_removes_one_that_stays_away_while_unchanged(client, project):
+    pid = project["id"]
+    client.patch(f"/api/projects/{pid}", json={"github_token": "ghp_test"})
+    source(client, pid, kind="github", repo="o/r")
+    calls: list = []
+    state = {"open": [7, 9, 10, 11], "changed": [], "updated": {}, "repo": True, "deleted": {7}, "closed": {11}}
+    client.app_ref.state.issues.transport = gone_transport(calls, state)
+    tick(client)
+    ids = {i["number"]: i["id"] for i in client.get(f"/api/projects/{pid}/issues?filter=all").json()["items"]}
+    assert set(ids) == {"7", "9", "10", "11"}
+    task = client.post(f"/api/projects/{pid}/issues/{ids['7']}/ticket", json={}).json()
+
+    # 7 deleted (410), 9 not there (404), 11 closed: but the repository can't be read with the token, so nothing goes.
+    state.update(open=[10], repo=False)
+    calls.clear()
+    tick(client, 61)
+    assert ("GET", "/repos/o/r") in calls and not any(p.startswith("/repos/o/r/issues/") and p[-1].isdigit() for _, p in calls)
+    assert len(client.get(f"/api/projects/{pid}/issues?filter=all").json()["items"]) == 4
+
+    # Readable: the deleted and missing ones go, the closed one is updated, the linked ticket stays without its link.
+    state["repo"] = True
+    tick(client, 122)
+    left = {i["number"]: i["state"] for i in client.get(f"/api/projects/{pid}/issues?filter=all").json()["items"]}
+    assert left == {"10": "open", "11": "closed"}
+    ticket = client.get(f"/api/tasks/{task['id']}").json()
+    assert ticket["issue"] is None and any("Issue #7 of o/r was deleted on GitHub" in c["body"] for c in ticket["comments"])
+    calls.clear()
+    tick(client, 150)
+    assert ("GET", "/repos/o/r") not in calls  # once an hour
+
+    # Removed by a person: it stays away while unchanged on GitHub, and comes back once it changes.
+    assert client.delete(f"/api/projects/{pid}/issues/{ids['10']}").status_code == 204
+    state["changed"] = [10]
+    tick(client, 153)
+    assert [i["number"] for i in client.get(f"/api/projects/{pid}/issues?filter=all").json()["items"]] == ["11"]
+    state["updated"][10] = "2099-01-01T00:00:00Z"
+    tick(client, 156)
+    assert {i["number"] for i in client.get(f"/api/projects/{pid}/issues?filter=all").json()["items"]} == {"10", "11"}

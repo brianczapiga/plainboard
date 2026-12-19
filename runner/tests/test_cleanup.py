@@ -235,6 +235,23 @@ def test_a_build_output_no_process_uses_goes_also_while_its_agent_works(ws, tmp_
     assert f"{deps}: in use" in result.skipped
 
 
+def test_nothing_in_use_is_deleted_not_even_with_force(ws, tmp_path, monkeypatch):
+    from plainboard_protocol import CandidatesSpec, DeleteSpec
+
+    folder = agent(ws, "working")
+    repo = clone(tmp_path, folder)
+    target, deps = repo / "target", repo / "node_modules"
+    monkeypatch.setattr(cleanup, "_opened", lambda: [str(deps / "left-pad" / "blob")])  # a process uses it
+    locked = [CleanupFolder(path=str(folder), busy=True, locked=True)]  # a turn or job runs there
+    found = {c.path: c for c in cleanup.candidates(CandidatesSpec(folders=locked, home=False), sizes=False)}
+    assert (found[str(target)].locked, found[str(target)].why) == (True, cleanup.WORKING)
+
+    result = cleanup.delete(DeleteSpec(paths=[str(target), str(deps)], folders=locked, force=True))
+    assert not result.items and target.exists() and f"{target}: in use ({cleanup.WORKING})" in result.skipped
+    result = cleanup.delete(DeleteSpec(paths=[str(target), str(deps)], folders=[CleanupFolder(path=str(folder), busy=True)], force=True))
+    assert [i.path for i in result.items] == [str(target)] and deps.exists() and f"{deps}: in use" in result.skipped  # the process's stays
+
+
 def test_candidates_say_which_agent_folders_name_them_and_what_they_hold(ws, tmp_path, monkeypatch):
     from plainboard_protocol import CandidatesSpec
 

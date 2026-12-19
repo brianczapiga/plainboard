@@ -30,6 +30,8 @@ export interface Project {
   /** Pause by itself before every subscription is used up; off: never. */
   limit_pause: boolean;
   parallel_agents: number | null;
+  /** Most agents the project may have, the manager and doc agents not counted; null: no limit. */
+  agent_limit?: number | null;
   /** The subscription the project's agents run on; null: the one with the most room. */
   account_id: number | null;
   /** The only subscriptions it may use, set by an admin; empty: any. */
@@ -265,6 +267,8 @@ export interface Task {
   working_since: string[];
   /** The running job its open assignments wait for while no turn works. */
   waiting_job: string | null;
+  /** The issue it was made from (#252). */
+  issue?: TaskIssue | null;
 }
 
 export interface Comment {
@@ -1753,4 +1757,179 @@ export interface DocAssistantStats {
   daily_cost: number;
   keep_days: number;
   topics: DocAssistantTopic[];
+}
+
+/** Where issues come from (#252): a GitHub repository or an own system that sends them with a key. */
+export interface IssueSource {
+  id: number;
+  kind: "github" | "api";
+  name: string;
+  /** owner/name of a GitHub source; "" for an API source. */
+  repo: string;
+  repository_id: number | null;
+  enabled: boolean;
+  last_sync_at: string | null;
+  /** Why the last fetch failed; "" while it works. */
+  last_error: string;
+  issue_count: number;
+  open_count: number;
+  new_count: number;
+  /** The last characters of the bot key or webhook secret. */
+  hint: string;
+  /** Where GitHub sends its webhook; "" for an API source. */
+  webhook_url: string;
+  /** A GitHub source's own token is set (it is never sent back). */
+  token_set: boolean;
+  /** The GitHub account of that token, read when it was saved. */
+  token_login: string;
+  /** A GitHub source that reads its pull requests too (#258). */
+  pulls: boolean;
+  /** The bot key (API) or webhook secret (GitHub): only in the answer that created it or made a new one. */
+  secret?: string;
+}
+
+/** The list filter: new = nobody has looked at it yet; linked = has a ticket. */
+export type IssueFilter = "all" | "new" | "open" | "linked" | "closed";
+
+/** A pull request's state (#258). */
+export interface IssuePull {
+  head: string;
+  base: string;
+  draft: boolean;
+  merged: boolean;
+  /** Its checks: "" while it has none. */
+  checks: "" | "success" | "failure" | "pending";
+}
+
+export interface Issue {
+  id: number;
+  source_id: number;
+  source_name: string;
+  source_kind: IssueSource["kind"];
+  /** The issue's number or id at its source. */
+  number: string | null;
+  title: string;
+  state: "open" | "closed";
+  new: boolean;
+  author: string;
+  url: string;
+  labels: string[];
+  assignee: string;
+  comment_count: number;
+  task_id: number | null;
+  task_number: number | null;
+  task_status: TaskStatus | null;
+  created_at: string;
+  updated_at: string;
+  /** "pull": a GitHub pull request, with its state in `pull`. */
+  kind: "issue" | "pull";
+  pull: IssuePull | null;
+}
+
+export interface IssuePage {
+  items: Issue[];
+  total: number;
+  counts: Record<Exclude<IssueFilter, "all">, number>;
+}
+
+export interface IssueComment {
+  id: number;
+  author: string;
+  body: string;
+  created_at: string;
+  url: string;
+  /** Sent by PlainBoard (a reply); `sent` false while it waits to be delivered. */
+  outgoing: boolean;
+  sent: boolean | null;
+  attachments: Attachment[];
+}
+
+export interface IssueDetail extends Issue {
+  body: string;
+  comments: IssueComment[];
+  attachments: Attachment[];
+}
+
+export type IssueEvent = "accepted" | "in_progress" | "done";
+
+export interface IssueSettings {
+  auto_reply: boolean;
+  templates: Record<IssueEvent, string>;
+  set_assignee: boolean;
+  manager_manages: boolean;
+  /** Messages on pull requests: one is sent only while it has a text. */
+  pull_templates: Record<IssueEvent, string>;
+}
+
+/** The issue a ticket was made from. */
+export interface TaskIssue {
+  id: number;
+  title: string;
+  number: string | null;
+  url: string;
+  source_name: string;
+  source_kind: IssueSource["kind"];
+}
+
+/** What a support agent (#253) may look at or do, each off until given. */
+export interface SupportPermissions {
+  code: boolean;
+  tickets: boolean;
+  search: boolean;
+  notes: boolean;
+  ask_manager: boolean;
+}
+
+/** An agent that answers questions from outside (e.g. a Discord bot) over its own key. Not a team member. */
+export interface SupportAgent {
+  id: number;
+  project_id: number;
+  name: string;
+  provider: string;
+  model: string | null;
+  effort: string | null;
+  instructions: string;
+  notes: string[];
+  enabled: boolean;
+  /** Answers only fitting questions; leaves others unanswered (status no_reply). */
+  only_relevant: boolean;
+  permissions: SupportPermissions;
+  /** Turns (answers) a minute and a day; messages read along count only against messages_per_day. */
+  rate_per_minute: number;
+  rate_per_day: number;
+  messages_per_day: number;
+  /** A conversation's session past this context, or after idle_minutes without a turn, starts fresh with a recap. */
+  context_tokens: number;
+  idle_minutes: number;
+  /** Messages of a conversation this close together make one turn. */
+  batch_seconds: number;
+  /** Its messages and requests are deleted after this. */
+  keep_days: number;
+  webhook_url: string;
+  webhook_secret: string;
+  /** The key's last 4 characters; null: no key. */
+  key_hint: string | null;
+  key_created_at: string | null;
+  last_used_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type SupportRequestStatus = "queued" | "working" | "asking_manager" | "answered" | "no_reply" | "failed" | "cancelled";
+
+/** One question to a support agent and its answer. */
+export interface SupportRequest {
+  id: string;
+  status: SupportRequestStatus;
+  activity: string;
+  question: string;
+  answer: string;
+  error: string;
+  conversation: string;
+  /** The message (its id on the platform) the answer refers to. */
+  reply_to: string;
+  created_at: string;
+  finished_at: string | null;
+  model?: string;
+  cost_usd?: number;
 }
