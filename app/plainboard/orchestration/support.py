@@ -145,6 +145,10 @@ class Support:
     async def current(self, s, request: SupportRequest) -> SupportRequest:
         """The request as it stands; one still open that no turn answers any more was cut off by a restart."""
         if request.status in support_service.ACTIVE and request.id not in self._tasks:
+            # The worker may have finished between the poll's read and its task lookup.
+            await s.refresh(request)
+            if request.status not in support_service.ACTIVE:
+                return request
             request.status, request.error, request.finished_at = support_service.FAILED, RESTARTED, utcnow()
             await s.commit()
         return request

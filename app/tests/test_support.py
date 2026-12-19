@@ -167,6 +167,28 @@ def db(client, fn):
     return client.portal.call(call)
 
 
+def test_poll_keeps_an_answer_completed_after_the_request_was_read(client, project):
+    from sqlalchemy import select
+
+    from plainboard.models import SupportRequest
+
+    runner = client.app_ref.state.runner
+    support = client.app_ref.state.runs.support
+    agent = make(client, project["id"])
+    runner.released = False
+    body = ask(client, agent["key"], "HOLD\nSAY later", wait=0).json()
+
+    async def poll(s):
+        request = await s.scalar(select(SupportRequest).where(SupportRequest.public_id == body["id"]))
+        task = support._tasks[request.id]
+        runner.released = True
+        await task  # the poll still holds the active row when the worker leaves
+        result = await support.wait(s, request, 30)
+        assert result.status == "answered" and result.answer == "later"
+
+    db(client, poll)
+
+
 def test_messages_read_along_cost_no_turn_and_close_ones_make_one(client, project):
     pid = project["id"]
     runner = client.app_ref.state.runner
