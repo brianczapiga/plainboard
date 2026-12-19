@@ -23,7 +23,7 @@ from ..services import preview
 from ..services import sessions as session_service
 from ..services import users as user_service
 from ..services.errors import ServiceError
-from . import guard
+from . import docs_public, guard
 from .relay import relay
 
 log = logging.getLogger(__name__)
@@ -219,9 +219,11 @@ async def enter(request: Request, port: int, t: str = "", next: str = "") -> Res
 
 @router.post(UNLOCK_PREFIX + "{port}/unlock")
 async def unlock(request: Request, port: int, password: str = Form(...), base: str = Form("")) -> Response:
+    if not preview.unlock_try(port, docs_public._client(request)):
+        return PlainTextResponse("Too many tries. Try again in a few minutes.", status_code=429, headers={"Retry-After": "600"})
     async with sessionmaker()() as session:
         row = await preview.active_share(session, port)
-    if row is None or row.access != "password" or not preview.password_ok(row, password):
+    if row is None or row.access != "password" or not await asyncio.to_thread(preview.password_ok, row, password):
         await asyncio.sleep(1)  # slows down guessing
         return HTMLResponse(preview.unlock_page(port, wrong=True, base=bool(base)), status_code=401)
     out = RedirectResponse(f"{preview.prefix(port, base=bool(base))}/", status_code=303)

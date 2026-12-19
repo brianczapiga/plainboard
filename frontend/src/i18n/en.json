@@ -2406,6 +2406,7 @@
       "warning": "Warning",
       "caution": "Caution"
     },
+    "privateTitle": "Private documentation",
     "privateHint": "This documentation is private. Sign in with your PlainBoard account.",
     "username": "Username",
     "password": "Password",

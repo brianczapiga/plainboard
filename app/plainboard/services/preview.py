@@ -38,6 +38,7 @@ from ..config import get_config
 from ..models import Job, JobStatus, PreviewShare, utcnow
 from ..schemas import PreviewOut
 from ..security import SESSION_COOKIE, sign, unsign
+from .docs_public import RateLimit
 from .errors import ServiceError
 from .util import truncate
 
@@ -401,7 +402,18 @@ def _salt(row: PreviewShare) -> str:
 
 
 def password_ok(row: PreviewShare, given: str) -> bool:
+    """Slow on purpose (PBKDF2): call it in a thread."""
     return bool(row.password_hash) and hmac.compare_digest(_hash(given, _salt(row)), row.password_hash)
+
+
+# Guessing a share's password: each try counts before it is checked, so parallel ones count too.
+UNLOCK_TRIES_PER_CLIENT = RateLimit(10, 600)
+UNLOCK_TRIES_PER_PORT = RateLimit(30, 600)
+
+
+def unlock_try(port: int, client: str) -> bool:
+    """False: this client, or all clients together for this port, tried too often of late."""
+    return UNLOCK_TRIES_PER_CLIENT.allow(client) and UNLOCK_TRIES_PER_PORT.allow(str(port))
 
 
 def unlock_cookie(port: int) -> str:

@@ -247,3 +247,35 @@ def test_pb08_uploads_and_project_files_are_bounded_while_they_are_read(client, 
     with pytest.raises(ServiceError):
         transfer._store(bomb, tmp_path / "in", "zeros")
     assert list((tmp_path / "in").iterdir()) == []
+
+
+def test_pb09_answers_carry_security_headers_and_the_api_is_not_mapped(client, project):
+    health = client.get("/api/health").headers
+    assert health["x-content-type-options"] == "nosniff" and health["referrer-policy"] == "strict-origin-when-cross-origin"
+    assert health["content-security-policy"] == "frame-ancestors 'self'"
+    task = client.post(f"/api/projects/{project['id']}/tasks", json={"title": "Files"}).json()
+    attached = client.post(f"/api/tasks/{task['id']}/attachments", files=[("files", ("a.txt", b"hi", "text/plain"))]).json()[0]
+    own = client.get(f"/api/attachments/{attached['id']}").headers.get_list("content-security-policy")
+    assert own == ["default-src 'none'; sandbox"]  # a route's own CSP wins
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert "openapi" not in client.get(path).text.lower()
+
+
+def test_pb10_guessing_a_previews_password_is_bounded_per_client_and_port_also_in_parallel(client, monkeypatch):
+    import asyncio
+
+    from plainboard.services import docs_public, preview
+
+    async def tries(port: int, count: int) -> list[int]:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app_ref), base_url="http://testserver") as browser:
+            answers = await asyncio.gather(*(browser.post(f"/api/public/preview/{port}/unlock", data={"password": "guess"}) for _ in range(count)))
+        return sorted(answer.status_code for answer in answers)
+
+    monkeypatch.setattr(preview, "UNLOCK_TRIES_PER_CLIENT", docs_public.RateLimit(3, 600))
+    monkeypatch.setattr(preview, "UNLOCK_TRIES_PER_PORT", docs_public.RateLimit(100, 600))
+    assert client.portal.call(tries, 5173, 5) == [401, 401, 401, 429, 429]
+    assert client.portal.call(tries, 5174, 1) == [429]  # the client's budget is for all ports
+    monkeypatch.setattr(preview, "UNLOCK_TRIES_PER_CLIENT", docs_public.RateLimit(100, 600))
+    monkeypatch.setattr(preview, "UNLOCK_TRIES_PER_PORT", docs_public.RateLimit(2, 600))
+    assert client.portal.call(tries, 5175, 4) == [401, 401, 429, 429]
+    assert client.portal.call(tries, 5176, 1) == [401]  # another port has its own
