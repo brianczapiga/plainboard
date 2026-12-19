@@ -573,3 +573,146 @@ def test_folders_of_the_home_go_to_the_project_whose_members_name_them_and_a_mix
     assert homes["scratch/old"] == (None, storage.UNKNOWN, set())
     assert homes["paperpaw-jobs"][0] == 2 and "paperpaw-jobs/x" not in homes  # all of it one project's: as a whole
     assert homes["dt-jobs"] == (2, "all folders in it are yours", {fw.id}) and "dt-jobs/b1" not in homes  # nothing else names it
+
+
+def _job(client, agent_id, pid, status="running"):
+    """A job an action waits for (not a server): its agent's folder is in use."""
+
+    async def add():
+        async with sessionmaker()() as s:
+            job = Job(project_id=pid, agent_id=agent_id, runner_id=f"j-{time.monotonic_ns()}", command="cargo build", action_run_id=1, status=status)
+            s.add(job)
+            await s.commit()
+            return job.id
+
+    return client.portal.call(add)
+
+
+def _end_job(client, job_id):
+    async def end():
+        async with sessionmaker()() as s:
+            (await s.get(Job, job_id)).status = "succeeded"
+            await s.commit()
+
+    client.portal.call(end)
+
+
+def test_nothing_a_turn_or_job_uses_is_deleted_not_even_forced_and_it_is_looked_at_again_right_before(client, project):
+    pid, slug = project["id"], project["slug"]
+    wait_for(lambda: idle(client, pid))
+    manager = agents_by_slug(client, pid)["manager"]
+    fake = client.app_ref.state.runner
+    target = f"/workspaces/{slug}/manager/repo/target"
+    fake.machine_usage = MachineUsage(volumes=[_volume(85)])
+    fake.candidates = [CleanupCandidate(path=target, what="build", bytes=30 * GB, safety="busy", unused=True, modified=time.time() - 5 * 3600)]
+
+    async def look():
+        async with sessionmaker()() as s:
+            return await storage.listing(s, fake)
+
+    found = client.portal.call(look)  # nothing runs yet: offered
+    assert client.app_ref.state.cleanup.cleanups.offer(found, pid) and storage.sweep_items(found, time.time(), 0)
+    job = _job(client, manager["id"], pid)  # a job starts after the look
+
+    async def delete():
+        async with sessionmaker()() as s:
+            project_row = await s.get(Project, pid)
+            agent = await s.get(Agent, manager["id"])
+            return await storage.delete(s, fake, project_row, agent, [target], True, by="Cleanup run", found=found, gate=client.app_ref.state.runs.gate)
+
+    result, _ = client.portal.call(delete)
+    assert not result.items and result.skipped == [f"{target}: in use (a turn or job runs there); never deleted while it does"]
+    assert not [d for d in getattr(fake, "deletes", []) if target in d.paths]  # the runner was not even asked
+
+    found = client.portal.call(look)
+    assert found.folders[0].locked and next(i for i in found.items if i.candidate.path == target).locked
+    assert not client.app_ref.state.cleanup.cleanups.offer(found, pid)  # the cleanup run is not offered it
+    assert not storage.sweep_items(found, time.time(), 100 * GB)  # nor does the sweep take it, unused as it looks
+    _end_job(client, job)
+    result, _ = client.portal.call(delete)
+    assert [i.path for i in result.items] == [target]
+
+
+def test_a_start_waits_while_its_folder_is_cleaned_and_near_full_the_cleanup_waits_for_the_gap_without_stopping_work(monkeypatch):
+    import asyncio
+
+    async def scenario():
+        working = {"on": True}
+        order = []
+
+        async def is_working(_agent):
+            return working["on"]
+
+        gate = cleanup.Gate(is_working)
+
+        async def work(drain):
+            order.append(("drained", drain.paths))
+
+        # A deletion in the folder: a start there waits for it.
+        async with gate.closed(["/w/p/a"]):
+            started = asyncio.create_task(_start(gate, order, turn=False))
+            await asyncio.sleep(0.01)
+            assert not order
+            order.append("deleted")
+        await started
+        assert order == ["deleted", "job"]
+
+        # Near full: the drain waits while work runs; a job started in a turn never waits for it.
+        order.clear()
+        gate.drains["/w/p/a"] = cleanup.Drain(1, ["/w/p/a/repo/target"], work)
+        await _start(gate, order, turn=False)
+        await gate.idle()
+        assert order == ["job"] and "/w/p/a" in gate.drains
+        working["on"] = False  # the gap: it goes before the next start
+        await _start(gate, order, turn=True)
+        assert order == ["job", ("drained", ["/w/p/a/repo/target"]), "turn"] and not gate.drains
+
+        # Work that never pauses: after PATIENCE a turn's start waits for the gap (at most HOLD), then it goes.
+        monkeypatch.setattr(cleanup, "PATIENCE", 0)
+        monkeypatch.setattr(cleanup, "POLL", 0.01)
+        order.clear()
+        working["on"] = True
+        gate.drains["/w/p/a"] = cleanup.Drain(1, ["/w/p/a/repo/target"], work)
+        turn = asyncio.create_task(_start(gate, order, turn=True))
+        await asyncio.sleep(0.05)
+        assert not order  # held while the job runs
+        working["on"] = False
+        await turn
+        assert order == [("drained", ["/w/p/a/repo/target"]), "turn"]
+
+        monkeypatch.setattr(cleanup, "HOLD", 0.05)  # never for ever: after HOLD the turn starts anyway, the drain waits on
+        order.clear()
+        working["on"] = True
+        gate.drains["/w/p/a"] = cleanup.Drain(1, ["/w/p/a/repo/target"], work)
+        await _start(gate, order, turn=True)
+        assert order == ["turn"] and "/w/p/a" in gate.drains
+
+    asyncio.run(scenario())
+
+
+async def _start(gate, order, turn):
+    async with gate.start("/w/p/a", 1, turn=turn):
+        order.append("turn" if turn else "job")
+
+
+def test_near_full_build_outputs_of_a_member_at_work_go_in_the_gap_after_its_job(client, project):
+    pid, slug = project["id"], project["slug"]
+    wait_for(lambda: idle(client, pid))
+    manager = agents_by_slug(client, pid)["manager"]
+    fake = client.app_ref.state.runner
+    gate = client.app_ref.state.runs.gate
+    target = f"/workspaces/{slug}/manager/repo/target"
+    fake.machine_usage = MachineUsage(volumes=[_volume(98)])
+    fake.candidates = [CleanupCandidate(path=target, what="build", bytes=30 * GB, safety="busy", unused=True, modified=time.time())]
+    job = _job(client, manager["id"], pid)
+    _tick(client)
+    assert f"/workspaces/{slug}/manager" not in {f.path for f in fake.cleanups[-1].folders}  # the emergency cleanup leaves it alone
+    assert not [d for d in getattr(fake, "deletes", []) if target in d.paths]  # nothing stops the job
+    assert gate.drains[f"/workspaces/{slug}/manager"].paths == [target]  # it waits for the gap
+
+    _end_job(client, job)
+    _tick(client, utcnow() + timedelta(minutes=5))  # the job ended: the gap
+    assert [(d.paths, d.force) for d in fake.deletes if target in d.paths] == [([target], True)] and not gate.drains
+    (note,) = [t for t in _inbox(client, manager["id"]) if "in the gap before its next turn or job" in t]
+    assert f"{target} 30.0 GB" in note and "No work stopped" in note
+    assert client.get("/api/usage").json()["cleanups"][0]["level"] == "gap"

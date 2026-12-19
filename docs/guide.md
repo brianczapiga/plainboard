@@ -725,7 +725,8 @@ You ──chat──▶ Manager ──delegate──▶ Agent A ─┐
   (`message_agent`).
 - **Notes** are shared knowledge; pinned notes are in every prompt. One note per topic (similar
   titles are rejected in favour of updating), list views show each note's age and size, pinned notes
-  have a fixed token budget, and the manager is reminded to consolidate as the collection grows.
+  are always shown in full (the manager is told once when they grow large), and the manager is
+  reminded to consolidate as the collection grows.
 - **Schedules** run one-off or by cron. A schedule can leave out a run when nothing happened in the
   project since the last one, so a status report costs no turn for "nothing new". **MCP servers**
   (stdio, http, sse) can be given to all or to selected agents.

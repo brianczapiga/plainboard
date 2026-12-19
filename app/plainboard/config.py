@@ -65,6 +65,7 @@ class Config(BaseSettings):
     # Threads that embed for semantic search, at lowered priority (services/search/embedding.py). 0: up to 8, two cores left free.
     search_threads: int = 0
     signal_interval_seconds: float = 30.0  # how often new signals are looked for, to tell managers (orchestration/signals.py)
+    issue_interval_seconds: float = 30.0  # how often issue sources are kept in step (orchestration/issues.py)
     standstill_interval_seconds: float = 120.0  # how often the boards are looked at for ready work next to free slots
     # A train waits this long for further branches after the first one is ready: members often
     # finish within minutes of each other, and whoever misses a train waits a whole check run.

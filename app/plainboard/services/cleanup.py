@@ -2,26 +2,37 @@
 
 Disk space is under the manager's control (services/storage.py): here is decided which agent folders
 are busy (their agent has a turn, an open assignment or a running job: listed, deleted only when the
-manager insists) and which belong to no agent any more. Only in an emergency the watcher has the runner
+manager insists; never while a turn or job runs there, ``Gate``) and which belong to no agent any more. Only in an emergency the watcher has the runner
 clean up by itself, and then only folders of idle agents (``CleanupSpec`` level soft). Memory: below
 ``cleanup_memory_free_percent`` available, servers nobody opened for ``SERVER_IDLE`` are stopped.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import logging
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from plainboard_protocol import CleanupFolder, CleanupResult, FolderUsage, MachineUsage, VolumeUsage
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import ACTIVE_RUN_STATUSES, Agent, Assignment, AssignmentStatus, Job, JobStatus, Project, Run
+from ..models import ACTIVE_RUN_STATUSES, Agent, Assignment, AssignmentStatus, Job, JobStatus, Project, Run, RunStatus
 from ..schemas import CleanedOut, CleanupOut
+
+log = logging.getLogger(__name__)
 
 SERVER_IDLE = timedelta(hours=12)
 ITEMS_KEPT = 12
+PATIENCE = 20 * 60  # seconds a folder waits for a gap by itself; then a turn's start there also waits for its jobs to end ...
+HOLD = 15 * 60  # ... at most this long, so that no steady work keeps the cleanup off for ever
+POLL = 5.0
 
 
 def percent(settings: dict[str, Any], key: str) -> float:
@@ -56,6 +67,111 @@ async def busy_agents(session: AsyncSession, jobs: bool = True) -> set[int]:
     return found
 
 
+async def working_agents(session: AsyncSession, servers: bool = True, turn_of: int | None = None) -> set[int]:
+    """Agents whose folder nothing may be deleted in, not even with force: a turn runs or a job (#246).
+    ``servers`` False: only jobs an assignment or action waits for (a server runs for ever, what it uses the runner sees).
+    ``turn_of``: the agent that deletes, in its turn: that turn does not count (its jobs do)."""
+    turns = select(Run.agent_id).where(Run.status == RunStatus.RUNNING)
+    if turn_of is not None:
+        turns = turns.where(Run.agent_id != turn_of)
+    found = set(await session.scalars(turns))
+    jobs = select(Job.agent_id).where(Job.status == JobStatus.RUNNING)
+    if not servers:
+        jobs = jobs.where(or_(Job.assignment_id.is_not(None), Job.action_run_id.is_not(None)))
+    return found | set(await session.scalars(jobs))
+
+
+async def agent_folders(session: AsyncSession, agent_ids: set[int], root: str) -> dict[str, int]:
+    """The folders of these agents (of projects without a folder of their own) → agent."""
+    if not agent_ids:
+        return {}
+    rows = await session.execute(
+        select(Agent.id, Agent.slug, Project.slug).join(Project, Project.id == Agent.project_id).where(Agent.id.in_(agent_ids), Project.workspace_path.is_(None))
+    )
+    return {f"{root.rstrip('/')}/{project}/{agent}": aid for aid, agent, project in rows.all()}
+
+
+def folder_of(path: str, root: str) -> str | None:
+    """The agent folder a path is in: two levels below the workspaces root."""
+    root = root.rstrip("/")
+    parts = path[len(root) + 1 :].split("/") if path.startswith(root + "/") else []
+    return f"{root}/{parts[0]}/{parts[1]}" if len(parts) >= 2 and parts[0] and parts[1] else None
+
+
+@dataclass
+class Drain:
+    """Near full, build outputs of an agent at work go in the gap before its next turn or job (#246)."""
+
+    agent_id: int
+    paths: list[str]
+    work: Callable[[Drain], Awaitable[None]]  # deletes them; the gate is closed meanwhile
+    runner_id: int | None = None
+    since: float = field(default_factory=time.monotonic)
+
+
+class Gate:
+    """Deleting in an agent's folder and starting a turn or job there exclude each other (#246). A start waits while
+    PlainBoard deletes there (seconds); a deletion looks at what runs only once no start can come in between.
+    ``working(agent)``: whether a turn or a job an assignment waits for runs for it now."""
+
+    def __init__(self, working: Callable[[int], Awaitable[bool]]):
+        self._working = working
+        self._locks: dict[str, asyncio.Lock] = {}
+        self.drains: dict[str, Drain] = {}
+
+    def _lock(self, folder: str) -> asyncio.Lock:
+        return self._locks.setdefault(folder, asyncio.Lock())
+
+    @contextlib.asynccontextmanager
+    async def closed(self, folders: Iterable[str]) -> AsyncIterator[None]:
+        """No turn or job starts in these folders meanwhile."""
+        locks = [self._lock(f) for f in sorted(set(folders))]
+        taken = []
+        try:
+            for lock in locks:
+                await lock.acquire()
+                taken.append(lock)
+            yield
+        finally:
+            for lock in reversed(taken):
+                lock.release()
+
+    @contextlib.asynccontextmanager
+    async def start(self, folder: str, agent_id: int, turn: bool) -> AsyncIterator[None]:
+        """Around the start of a turn or job in an agent's folder (until it counts as running). A drain waiting there goes
+        first when nothing else runs for the agent (the gap); once it waited ``PATIENCE``, a turn waits for that gap (at
+        most ``HOLD``). A job never waits for one: the turn that starts it is what runs."""
+        async with self._lock(folder):
+            drain = self.drains.get(folder)
+            if drain is not None:
+                if turn and time.monotonic() - drain.since >= PATIENCE:
+                    until = time.monotonic() + HOLD
+                    while time.monotonic() < until and await self._working(agent_id):
+                        await asyncio.sleep(POLL)
+                if not await self._working(agent_id):
+                    await self._drain(folder)
+            yield
+
+    async def idle(self) -> None:
+        """The drains whose agent has nothing running now go at once."""
+        for folder in list(self.drains):
+            async with self._lock(folder):
+                drain = self.drains.get(folder)
+                if drain is not None and not await self._working(drain.agent_id):
+                    await self._drain(folder)
+
+    def forget(self, runner_id: int | None) -> None:
+        for folder in [f for f, d in self.drains.items() if d.runner_id == runner_id]:
+            del self.drains[folder]
+
+    async def _drain(self, folder: str) -> None:
+        drain = self.drains.pop(folder)
+        try:
+            await drain.work(drain)
+        except Exception:
+            log.exception("Build outputs in %s not deleted in the gap", folder)
+
+
 async def last_turns(session: AsyncSession) -> dict[int, datetime]:
     rows = await session.execute(select(Run.agent_id, func.max(Run.finished_at)).group_by(Run.agent_id))
     return {agent_id: at for agent_id, at in rows.all() if at is not None}
@@ -69,6 +185,7 @@ def folders(
     measured: list[FolderUsage],
     root: str,
     clones: dict[int, list[str]] | None = None,
+    locked: set[int] | frozenset[int] = frozenset(),
 ) -> list[CleanupFolder]:
     """The agent folders the runner may look at, busy ones marked. Projects with a folder of their own
     (the user's) never; a folder below a project's that no agent has any more is an orphan (deleted, or renamed).
@@ -84,7 +201,7 @@ def folders(
     for path, agent in mine.items():
         since = turns.get(agent.id) or agent.created_at
         names = clones.get(agent.project_id, []) if clones is not None else None
-        out.append(CleanupFolder(path=path, idle_since=_unix(since) if since else 0, busy=agent.id in busy, clones=names))
+        out.append(CleanupFolder(path=path, idle_since=_unix(since) if since else 0, busy=agent.id in busy or agent.id in locked, clones=names, locked=agent.id in locked))
     for f in measured:
         if f.kind != "workspace" or f.path in mine:
             continue
