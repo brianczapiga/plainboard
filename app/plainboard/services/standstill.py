@@ -106,6 +106,6 @@ def text(found: Standstill) -> str:
         + more
         + ("\nThis project goes on with its Backlog when nothing in To do can start." if any(t.status == TaskStatus.BACKLOG for t in found.tickets) else "")
         + "\nStart what can start now, on several members where the work is independent. Leave a ticket only if it depends on running "
-        "work, would collide with it, or the user wants it later: then say which in one line. A ticket that waits for the user: set its "
-        "user_action to what the user has to do (update_task). It is then on the user's list and not brought up here again."
+        "work, would collide with it, or the user wants it later: then say which in one line. A ticket that waits for the user: ask with "
+        "request_decision, or set its user_action to what only the user can do (update_task). It is then on the user's list and not brought up here again."
     )

@@ -32,6 +32,7 @@ MANAGER = "manager"
 WORKER = "worker"
 DOC_AGENT = "doc_agent"  # the agent of a doc site (Agent.doc_site_id): a worker that also writes its site's pages
 VISITOR = "doc_visitor"  # a doc site's assistant for visitors (orchestration/docs_assistant.py): nothing else, and no agent has it
+SUPPORT = "support"  # a support agent's turn (orchestration/support.py): only with ``RunContext.support``, and no agent has it
 ALL = (MANAGER, WORKER)
 SEARCH = "search"  # a feature: tools of it go only to agents whose project has it (``RunManager`` names them)
 DOCS = "docs"  # the project has a doc site (services/docs.py)
@@ -143,9 +144,9 @@ _DEFER = frozenset("""
     list_mcp_servers create_mcp_server update_mcp_server delete_mcp_server member_notes edit_member_note
     get_project update_project set_parallel_agents share_preview add_repository update_repository remove_repository
     set_agent_repositories promotion_preview promote_branch list_signals get_signal update_signals close_signals
-    signal_to_ticket signal_keys signal_rules list_skills update_skill remove_skill list_cleanup delete_cleanup
+    signal_to_ticket signal_keys signal_rules list_issues get_issue issue_to_ticket dismiss_issues reply_issue assign_issue issue_templates list_skills update_skill remove_skill list_cleanup delete_cleanup
     list_models subscription_limits get_agent create_agent update_agent delete_agent stop_agent pause_team resume_team
-    sort_tickets color_label list_runs read_chat
+    sort_tickets color_label list_runs read_chat support_agents
 """.split())
 _MEMBER_DEFER = frozenset({"create_tasks", "list_assignments", "get_board_summary"})
 
@@ -213,6 +214,8 @@ async def execute(name: str, ctx: ToolContext, raw_args: dict[str, Any] | None) 
     if tool_ is None or tool_.handler is None:
         return ToolCallResult(text=f"Unknown tool: {name}", is_error=True)
     roles = frozenset((VISITOR,)) if getattr(ctx.run, "doc_chat", None) is not None else roles_of(ctx.agent)
+    if getattr(ctx.run, "support", None) is not None:
+        roles |= {SUPPORT}  # its token allows only the tools of its permissions (``RunContext.tools``)
     if not roles & tool_.roles:
         return ToolCallResult(text=f"Tool {name} is not available to you", is_error=True)
     try:
@@ -230,7 +233,7 @@ async def execute(name: str, ctx: ToolContext, raw_args: dict[str, Any] | None) 
 
 
 def _load_modules() -> None:
-    from . import actions, automation, board, customer_texts, dashboards, docs, docs_assistant, docs_theme, flow, ideas, integrations, jobs, knowledge, project, repos, search, signals, skills, storage, team, todos, scratchpad  # noqa: F401
+    from . import actions, automation, board, customer_texts, dashboards, docs, docs_assistant, docs_theme, flow, ideas, integrations, issues, jobs, knowledge, project, repos, search, signals, skills, storage, support, team, todos, scratchpad  # noqa: F401
 
 
 _load_modules()

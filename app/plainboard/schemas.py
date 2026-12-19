@@ -279,7 +279,7 @@ class CleanupOut(BaseModel):
     """A cleanup (services/cleanup.py): by the manager, in an emergency by itself, or servers stopped for memory."""
 
     at: UTCDateTime
-    level: str  # manager | emergency | trim | routine | after | builds | memory
+    level: str  # manager | emergency | trim | routine | after | builds | gap | memory
     freed: int = 0
     free_before: int = 0
     total: int = 0
@@ -570,6 +570,7 @@ class ProjectUpdate(BaseModel):
     semantic_search: bool | None = None
     limit_pause: bool | None = None
     parallel_agents: int | None = Field(default=None, ge=0, le=20)  # null: the number from the settings again
+    agent_limit: int | None = Field(default=None, ge=0, le=1000)  # team members it may have; null: no limit
     account_id: int | None = None  # null: the subscription with the most room again
     auto_archive_days: int | None = Field(default=None, ge=0, le=3650)
     review_days: int | None = Field(default=None, ge=0, le=365)
@@ -610,6 +611,7 @@ class ProjectOut(ORM):
     fast_checks: bool = True
     semantic_search: bool = True
     parallel_agents: int | None = None
+    agent_limit: int | None = None  # team members it may have (manager and doc agents do not count); None: no limit
     account_id: int | None = None
     account_ids: list[int] = []  # the only accounts it may use, set by an admin; empty: any
     runner_id: int | None = None  # its external runner; None: the built-in one
@@ -791,6 +793,17 @@ class UserActionDone(BaseModel):
     note: str = ""
 
 
+class TaskIssue(BaseModel):
+    """The issue a ticket was made of (#252)."""
+
+    id: int
+    title: str
+    url: str
+    number: str | None
+    source_name: str
+    source_kind: str
+
+
 class TaskOut(ORM):
     id: int
     project_id: int
@@ -821,6 +834,7 @@ class TaskOut(ORM):
     work_seconds: int = 0
     working_since: list[UTCDateTime] = Field(default_factory=list)
     waiting_job: str | None = None  # the job its open assignments wait for while no turn works
+    issue: TaskIssue | None = None  # the issue it was made of (#252)
 
 
 class StatsDay(BaseModel):
@@ -1064,6 +1078,136 @@ class SignalKeyOut(ORM):
     expires_at: UTCDateTime | None = None
     last_used_at: UTCDateTime | None = None
     key: str | None = None
+
+
+class IssueSourceIn(BaseModel):
+    kind: Literal["github", "api"]
+    name: str = Field(default="", max_length=200)
+    repo: str = Field(default="", max_length=200)  # github: owner/name
+    repository_id: int | None = None  # github: a repository of the project (its token, its GitHub name)
+    token: str | None = Field(default=None, max_length=500)  # github: its own token (issues read and write)
+    pulls: bool = False  # github: read its pull requests too (#258)
+
+
+class IssueSourcePatch(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    enabled: bool | None = None
+    token: str | None = Field(default=None, max_length=500)  # github: its own token; "" removes it
+    pulls: bool | None = None
+
+
+class IssueSourceOut(BaseModel):
+    id: int
+    kind: str
+    name: str
+    repo: str
+    repository_id: int | None
+    enabled: bool
+    last_sync_at: UTCDateTime | None
+    last_error: str
+    issue_count: int = 0
+    open_count: int = 0
+    new_count: int = 0
+    hint: str
+    webhook_url: str = ""
+    token_set: bool = False  # github: an own token (never shown)
+    token_login: str = ""  # its GitHub account, read when it was saved
+    pulls: bool = False  # github: its pull requests are read too
+    created_at: UTCDateTime
+    secret: str | None = None  # this once, when made or renewed
+
+
+class IssuePull(BaseModel):
+    """A pull request's state (#258): its branches, draft, merged, its checks (success|failure|pending|"")."""
+
+    head: str = ""
+    base: str = ""
+    draft: bool = False
+    merged: bool = False
+    checks: str = ""
+
+
+class IssueOut(BaseModel):
+    id: int
+    source_id: int
+    source_name: str
+    source_kind: str
+    number: str | None
+    title: str
+    state: str
+    new: bool
+    author: str
+    url: str
+    labels: list[str]
+    assignee: str
+    comment_count: int
+    task_id: int | None
+    task_number: int | None = None
+    task_status: str | None = None
+    created_at: UTCDateTime
+    updated_at: UTCDateTime
+    kind: str = "issue"  # issue | pull
+    pull: IssuePull | None = None
+
+
+class IssueCommentOut(BaseModel):
+    id: int
+    author: str
+    body: str
+    created_at: UTCDateTime
+    url: str
+    outgoing: bool
+    sent: bool | None = None
+    attachments: list[AttachmentOut] = Field(default_factory=list)
+
+
+class IssueDetail(IssueOut):
+    body: str
+    comments: list[IssueCommentOut]
+    attachments: list[AttachmentOut]
+
+
+class IssuePage(BaseModel):
+    items: list[IssueOut]
+    total: int
+    counts: dict[str, int]
+
+
+class IssueTicketIn(BaseModel):
+    title: str = Field(default="", max_length=300)
+    priority: Literal["low", "medium", "high", "urgent"] = "medium"
+    status: Literal["backlog", "todo"] = "backlog"
+    ticket_number: int | None = None  # link to this ticket instead of making one
+
+
+class IssueReplyIn(BaseModel):
+    body: str = Field(min_length=1, max_length=65000)
+
+
+class IssueIdsIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+
+
+class IssueTemplates(BaseModel):
+    accepted: str | None = Field(default=None, max_length=4000)
+    in_progress: str | None = Field(default=None, max_length=4000)
+    done: str | None = Field(default=None, max_length=4000)
+
+
+class IssueSettingsIn(BaseModel):
+    auto_reply: bool | None = None
+    templates: IssueTemplates | None = None
+    set_assignee: bool | None = None
+    manager_manages: bool | None = None
+    pull_templates: IssueTemplates | None = None  # pull requests: each sent only with a text (#258)
+
+
+class IssueSettingsOut(BaseModel):
+    auto_reply: bool
+    templates: dict[str, str]
+    set_assignee: bool
+    manager_manages: bool
+    pull_templates: dict[str, str]
 
 
 class RetentionCount(BaseModel):
@@ -2657,3 +2801,143 @@ class PublicDashboard(BaseModel):
     name: str
     spec: dict[str, Any]
     values: DashboardValues
+
+
+# --- support agents (#253, services/support.py) ---------------------------------------------
+
+
+class SupportPermissions(BaseModel):
+    """What a support agent may look at; all off by default. Only people of the project set them."""
+
+    code: bool = False  # the code, read only
+    tickets: bool = False
+    search: bool = False  # the project's search (history by meaning)
+    notes: bool = False  # project notes and doc pages
+    ask_manager: bool = False
+
+
+class SupportAgentConfig(BaseModel):
+    """What the manager may set too (tools/support.py)."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    model: str | None = Field(default=None, max_length=100)  # "": the provider's small model
+    effort: str | None = Field(default=None, max_length=20)  # "": the provider's default
+    instructions: str | None = Field(default=None, max_length=20000)
+    notes: list[Annotated[str, Field(max_length=1000)]] | None = Field(default=None, max_length=50)
+    enabled: bool | None = None
+    only_relevant: bool | None = None  # answers only fitting questions, ends others as no_reply
+    context_tokens: int | None = Field(default=None, ge=5000, le=1_000_000)  # a conversation's session beyond this starts fresh
+    idle_minutes: int | None = Field(default=None, ge=1, le=1440)  # ... as after this long without a turn
+    batch_seconds: int | None = Field(default=None, ge=0, le=300)  # messages this close together make one turn
+
+
+class SupportAgentUpdate(SupportAgentConfig):
+    """Everything, for people of the project."""
+
+    provider: str | None = Field(default=None, max_length=50)
+    permissions: SupportPermissions | None = None
+    rate_per_minute: int | None = Field(default=None, ge=1, le=600)
+    rate_per_day: int | None = Field(default=None, ge=1, le=100000)
+    messages_per_day: int | None = Field(default=None, ge=1, le=1_000_000)
+    keep_days: int | None = Field(default=None, ge=1, le=3650)
+    webhook_url: str | None = Field(default=None, max_length=500)
+
+
+class SupportAgentCreate(SupportAgentUpdate):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class SupportAgentOut(ORM):
+    id: int
+    project_id: int
+    name: str
+    provider: str
+    model: str | None = None
+    effort: str | None = None
+    instructions: str
+    notes: list[str]
+    enabled: bool
+    only_relevant: bool = False
+    permissions: SupportPermissions
+    rate_per_minute: int
+    rate_per_day: int
+    messages_per_day: int = 20000
+    context_tokens: int = 40000
+    idle_minutes: int = 10
+    batch_seconds: int = 5
+    keep_days: int = 30
+    webhook_url: str
+    webhook_secret: str
+    key_hint: str | None = None
+    key_created_at: UTCDateTime | None = None
+    last_used_at: UTCDateTime | None = None
+    created_at: UTCDateTime
+    updated_at: UTCDateTime
+    key: str | None = None  # only right after it was made
+
+    @model_validator(mode="before")
+    @classmethod
+    def _shown(cls, data: Any) -> Any:
+        if isinstance(data, BaseModel) or not hasattr(data, "key_hash"):
+            return data
+        values = {name: getattr(data, name) for name in cls.model_fields if hasattr(data, name)}
+        values["model"] = data.model or None
+        values["key_hint"] = data.key_hint if data.key_hash else None
+        values["permissions"] = data.permissions or {}
+        return values
+
+
+class SupportKeyOut(BaseModel):
+    key: str
+
+
+class SupportRequestIn(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    conversation: str = Field(default="", max_length=200)  # the platform's conversation: follow-ups go on in the same session
+    wait: int = Field(default=0, ge=0, le=60)  # seconds to wait for the answer
+
+
+class SupportMessageIn(BaseModel):
+    """A message of the conversation as the platform has it (#256)."""
+
+    id: str = Field(default="", max_length=100)  # the platform's id: the answer names it in reply_to; a known one is skipped
+    author: str = Field(default="", max_length=100)
+    at: UTCDateTime | None = None  # when it was written; default now
+    text: str = Field(min_length=1, max_length=4000)
+
+
+class SupportMessagesIn(BaseModel):
+    """Messages of one conversation (#256). With ``answer`` they are considered for an answer: messages close together
+    and those that come while a turn runs make one turn after it. Without, they are only read along (no turn)."""
+
+    conversation: str = Field(min_length=1, max_length=200)
+    messages: list[SupportMessageIn] = Field(min_length=1, max_length=100)
+    answer: bool = True
+    wait: int = Field(default=0, ge=0, le=60)
+
+
+class SupportRequestOut(BaseModel):
+    id: str
+    status: str  # queued | working | asking_manager | answered | no_reply | failed | cancelled
+    activity: str = ""
+    question: str
+    answer: str = ""
+    error: str = ""
+    conversation: str = ""
+    reply_to: str = ""  # the message (its id) the answer refers to: the bot replies to it
+    created_at: UTCDateTime
+    finished_at: UTCDateTime | None = None
+
+
+class SupportRequestRow(SupportRequestOut):
+    """For people of the project: what it cost and on which model."""
+
+    model: str = ""
+    cost_usd: float = 0.0
+
+
+class SupportMessagesOut(BaseModel):
+    stored: int  # new messages (known ids are skipped)
+    request: SupportRequestOut | None = None  # the turn that will consider them; none: only read along, or limited
+    limited: str = ""  # why no turn was started (its limits); the messages are kept for the next one
+    retry_after: int = 0

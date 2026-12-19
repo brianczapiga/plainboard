@@ -21,6 +21,7 @@ const OUTSIDE: ShellApi = {
   openChat: noop,
   openTask: noop,
   openIdea: noop,
+  openIssue: noop,
   openSettings: noop,
   openProjectSettings: noop,
   openBrowser: noop,
