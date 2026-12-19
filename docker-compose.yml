@@ -31,6 +31,7 @@ services:
       PLAINBOARD_SECURE_COOKIES: ${PLAINBOARD_SECURE_COOKIES:-}
       PLAINBOARD_HSTS: ${PLAINBOARD_HSTS:-true}
       PLAINBOARD_ALLOWED_ORIGINS: ${PLAINBOARD_ALLOWED_ORIGINS:-}
+      PLAINBOARD_TRUSTED_PROXIES: ${PLAINBOARD_TRUSTED_PROXIES:-}
       # auto: PostgreSQL in the "db" below. An installation that has its data in SQLite stays on it until
       # you move it with one click in Settings (docs/guide.md, "PostgreSQL"). Or sqlite, or a PostgreSQL
       # server of yours: postgresql://user:password@host:5432/name.

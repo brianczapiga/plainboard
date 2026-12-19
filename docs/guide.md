@@ -461,6 +461,14 @@ window open only for PlainBoard's own pages too. A request without either header
 `curl`, the public API with its key) is not affected. If another address of yours has to use the
 signed-in API, name it: `PLAINBOARD_ALLOWED_ORIGINS=https://other.example.com` (comma separated).
 
+**Sign-in and request sizes.** Wrong passwords slow down the address they come from: after five for
+a name, each further try waits twice as long (up to five minutes); from another address the person
+signs in as usual. An address gets 30 tries in five minutes. Before PlainBoard knows who sends a
+request, its body may have 1 MB; files and project files only after sign-in (agents' uploads with
+their run's token). The address of a request is the one of the other end, or the one a proxy names in
+`CF-Connecting-IP` or `X-Forwarded-For` when that proxy runs on the same host or in a private
+network. A proxy elsewhere: `PLAINBOARD_TRUSTED_PROXIES=203.0.113.10,198.51.100.0/24`.
+
 **Signing out** ends the session on the server: a copy of the login cookie is of no use afterwards.
 Changing your password signs out all other browsers.
 

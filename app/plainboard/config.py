@@ -48,6 +48,9 @@ class Config(BaseSettings):
     preview_sandbox: bool = False  # without preview_origin, opt-in: the CSP sandbox (no access to PlainBoard, but a private preview loads nothing)
     secure_cookies: str = ""  # true | false; empty: Secure when the request came over HTTPS (also X-Forwarded-Proto)
     hsts: bool = True  # Strict-Transport-Security, only on responses over HTTPS
+    # Proxies (addresses or networks, comma separated) whose CF-Connecting-IP / X-Forwarded-For name the client
+    # (api/clients.py): rate limits of the login and of doc sites. Empty: this host and private networks.
+    trusted_proxies: str = ""
     allowed_origins: str = ""  # further origins (comma separated) whose pages may use the signed-in API and sockets
     adaptive_compression: bool = True
     automatic_landing_completion: bool = True

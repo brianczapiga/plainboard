@@ -698,6 +698,14 @@ def lands_on_red(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def fresh_sign_in_brake(monkeypatch):
+    """Wrong passwords of earlier tests (all from the test client's address) don't slow later ones."""
+    from plainboard.services import users
+
+    monkeypatch.setattr(users, "_brake", users.SignInBrake())
+
+
+@pytest.fixture(autouse=True)
 def no_regular_cleanup(request, monkeypatch):
     """The daily cleanup would run at the first look at the disk: only the tests about it ("regular" in their name) have it."""
     if "regular" not in request.node.name:
