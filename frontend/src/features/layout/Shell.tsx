@@ -6,8 +6,10 @@ import {
   BarChart3,
   BookOpen,
   CalendarClock,
+  CircleDot,
   FolderKanban,
   GitMerge,
+  Headset,
   Inbox,
   LayoutDashboard,
   Lightbulb,
@@ -36,6 +38,7 @@ import {
   useAccounts,
   useAgents,
   useDashboards,
+  useIssueCount,
   useMe,
   useMeta,
   useProjects,
@@ -81,13 +84,17 @@ const DashboardsView = lazy(() => import("../dashboards/DashboardsView").then((m
 const StatsView = lazy(() => import("../stats/StatsView").then((m) => ({ default: m.StatsView })));
 const IdeasView = lazy(() => import("../ideas/IdeasView").then((m) => ({ default: m.IdeasView })));
 const DocsView = lazy(() => import("../docs/DocsView").then((m) => ({ default: m.DocsView })));
+const SupportView = lazy(() => import("../support/SupportView").then((m) => ({ default: m.SupportView })));
+const IssuesView = lazy(() => import("../issues/IssuesView").then((m) => ({ default: m.IssuesView })));
 const TeamView = lazy(() => import("../team/TeamView").then((m) => ({ default: m.TeamView })));
 
 export type View =
   | "board"
   | "ideas"
+  | "issues"
   | "chat"
   | "team"
+  | "support"
   | "notes"
   | "signals"
   | "docs"
@@ -103,9 +110,12 @@ const VIEWS: { id: View; icon: (cls: string) => ReactNode }[] = [
   { id: "board", icon: (c) => <FolderKanban className={c} /> },
   { id: "chat", icon: (c) => <MessageSquare className={c} /> },
   { id: "ideas", icon: (c) => <Lightbulb className={c} /> },
+  { id: "issues", icon: (c) => <CircleDot className={c} /> },
   { id: "flow", icon: (c) => <GitMerge className={c} /> },
   { id: "dashboards", icon: (c) => <LayoutDashboard className={c} /> },
   { id: "team", icon: (c) => <Users className={c} /> },
+  // Agents that answer questions from outside (#253): their own place, apart from the team.
+  { id: "support", icon: (c) => <Headset className={c} /> },
   { id: "notes", icon: (c) => <NotebookPen className={c} /> },
   { id: "signals", icon: (c) => <Inbox className={c} /> },
   { id: "docs", icon: (c) => <BookOpen className={c} /> },
@@ -117,11 +127,11 @@ const VIEWS: { id: View; icon: (cls: string) => ReactNode }[] = [
   { id: "project", icon: (c) => <SlidersHorizontal className={c} /> },
 ];
 /** The main navigation: daily work, in the sidebar and as the phone's tabs. */
-const MAIN: View[] = ["board", "chat", "ideas", "flow", "dashboards", "team"];
+const MAIN: View[] = ["board", "chat", "ideas", "issues", "flow", "dashboards", "team"];
 /** On phones the tabs have room for four views and the search: the team moves to the "…" menu. */
 const PHONE_MAIN: View[] = ["board", "chat", "ideas", "flow"];
-/** The rest: in the "…" menu at the project name and in the palette (Ctrl+K). */
-const RARE: View[] = ["notes", "signals", "docs", "schedules", "actions", "browser", "stats", "project"];
+/** The rest, support included: in the "…" menu at the project name and in the palette (Ctrl+K). */
+const RARE: View[] = ["support", "notes", "signals", "docs", "schedules", "actions", "browser", "stats", "project"];
 
 export function Shell() {
   const { t } = useTranslation();
@@ -366,12 +376,14 @@ function ProjectWorkspace({
   const [storedView, setView] = useStored<View>("plainboard.view", "board");
   const owner = project.role === "owner";
   const settings = owner || project.role === "member"; // a member's part: giving the project an own subscription
-  const views = VIEWS.filter((v) => v.id !== "project" || settings);
+  // Support agents are set up from a member up: a viewer is refused their settings and keys.
+  const views = VIEWS.filter((v) => (v.id !== "project" && v.id !== "support") || settings);
   const view = views.some((v) => v.id === storedView) ? storedView : "board";
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [lookOpen, setLookOpen] = useState(false);
   const [noteRequest, setNoteRequest] = useState<{ id?: number; n: number }>({ n: 0 });
   const [ideaRequest, setIdeaRequest] = useState<{ id: number; n: number }>();
+  const [issueRequest, setIssueRequest] = useState<{ id: number; n: number }>();
   const [docRequest, setDocRequest] = useState<{ pageId: number; n: number }>();
   const [panelOpen, setPanelOpen] = useStored<boolean>(
     "plainboard.chatOpen",
@@ -407,6 +419,9 @@ function ProjectWorkspace({
   // Signals waiting in the inbox: a small number at its menu entry, nothing while it is empty.
   const signalCounts = useSignalCounts(project.id);
   const signalCount = Object.values(signalCounts.data ?? {}).reduce((sum, n) => sum + (n ?? 0), 0);
+  // New issues nobody has looked at yet: a number at the menu entry.
+  const issueCount = useIssueCount(project.id).data;
+  const newIssues = issueCount?.new ?? 0;
   const api: ShellApi = useMemo(
     () => ({
       project,
@@ -430,6 +445,10 @@ function ProjectWorkspace({
       openIdea: (id) => {
         setIdeaRequest((last) => ({ id, n: (last?.n ?? 0) + 1 }));
         setView("ideas");
+      },
+      openIssue: (id) => {
+        setIssueRequest((last) => ({ id, n: (last?.n ?? 0) + 1 }));
+        setView("issues");
       },
       openSettings,
       openProjectSettings: (section) => {
@@ -473,12 +492,17 @@ function ProjectWorkspace({
     label: t(`nav.${id}`),
     icon: VIEWS.find((v) => v.id === id)!.icon,
     marked: marked(id),
-    count: id === "signals" ? signalCount : undefined,
+    count: id === "signals" ? signalCount : id === "issues" ? newIssues : undefined,
   });
   const reachable = views.map((v) => v.id);
-  // Dashboards join the main navigation once the project has one; until then they wait in the "…" menu.
+  // Dashboards join the main navigation once the project has one, issues once it has any; until then they wait in the "…" menu.
   const dashboards = useDashboards(project.id);
-  const main = MAIN.filter((id) => id !== "dashboards" || (dashboards.data?.length ?? 0) > 0);
+  const main = MAIN.filter(
+    (id) =>
+      reachable.includes(id) &&
+      (id !== "dashboards" || (dashboards.data?.length ?? 0) > 0) &&
+      (id !== "issues" || (issueCount?.total ?? 0) > 0),
+  );
   // The inbox has its icon at the foot of the desktop sidebar, next to the settings; on phones it stays in the "…".
   const rare = [...MAIN.filter((id) => !(isDesktop ? main : PHONE_MAIN).includes(id)), ...RARE].filter(
     (id) => reachable.includes(id) && !(isDesktop && id === "signals"),
@@ -682,7 +706,9 @@ function ProjectWorkspace({
                 }
               >
                 {view === "team" && <TeamView />}
+                {view === "support" && <SupportView />}
                 {view === "ideas" && <IdeasView focus={ideaRequest} />}
+                {view === "issues" && <IssuesView focus={issueRequest} />}
                 {view === "notes" && <NotesView key={noteRequest.n} initial={noteRequest.id} />}
                 {view === "signals" && <SignalsView />}
                 {view === "docs" && <DocsView focus={docRequest} />}

@@ -36,9 +36,12 @@ import type {
   Promotion,
   PromotionPreview,
   Idea,
+  IssueSource,
   IdeasData,
   IdeaVersion,
   Stats,
+  SupportAgent,
+  SupportRequest,
   Task,
   TaskDetail,
   TodoPage,
@@ -71,6 +74,7 @@ export const qk = {
   assignments: (pid: number) => ["assignments", pid] as const,
   notes: (pid: number) => ["notes", pid] as const,
   signals: (pid: number) => ["signals", pid] as const,
+  issues: (pid: number) => ["issues", pid] as const,
   schedules: (pid: number) => ["schedules", pid] as const,
   actions: (pid: number) => ["actions", pid] as const,
   dashboards: (pid: number) => ["dashboards", pid] as const,
@@ -88,6 +92,8 @@ export const qk = {
   ideasAll: (pid: number) => ["ideas", pid, "all"] as const,
   ideaQuestions: (pid: number) => ["ideaQuestions", pid] as const,
   ideaVersions: (id: number) => ["ideaVersions", id] as const,
+  supportAgents: (pid: number) => ["supportAgents", pid] as const,
+  supportRequests: (pid: number, id: number) => ["supportAgents", pid, id, "requests"] as const,
 };
 
 export interface AuthStatus {
@@ -139,6 +145,15 @@ export async function putSettings(qc: QueryClient, values: Record<string, unknow
 export const useProjects = () => useQuery({ queryKey: qk.projects, queryFn: () => api.get<Project[]>("/projects") });
 export const useAgents = (pid: number) =>
   useQuery({ queryKey: qk.agents(pid), queryFn: () => api.get<Agent[]>(`/projects/${pid}/agents`) });
+export const useSupportAgents = (pid: number) =>
+  useQuery({ queryKey: qk.supportAgents(pid), queryFn: () => api.get<SupportAgent[]>(`/projects/${pid}/support-agents`) });
+/** A support agent's last questions, newest first; looked at again while one is open. */
+export const useSupportRequests = (pid: number, id: number) =>
+  useQuery({
+    queryKey: qk.supportRequests(pid, id),
+    queryFn: () => api.get<SupportRequest[]>(`/projects/${pid}/support-agents/${id}/requests?limit=50`),
+    refetchInterval: (q) => (q.state.data?.some((r) => !r.finished_at) ? 5000 : false),
+  });
 /** Whether everything is paused. On the way to rest it is asked often: that is what tells when the server can be restarted. */
 export const usePause = () =>
   useQuery({
@@ -193,6 +208,14 @@ export const useAssignments = (pid: number) =>
   useQuery({ queryKey: qk.assignments(pid), queryFn: () => api.get<Assignment[]>(`/projects/${pid}/assignments?limit=100`) });
 export const useNotes = (pid: number) =>
   useQuery({ queryKey: qk.notes(pid), queryFn: () => api.get<Note[]>(`/projects/${pid}/notes`) });
+/** The project's issue sources (#252). */
+export const useIssueSources = (pid: number) =>
+  useQuery({ queryKey: [...qk.issues(pid), "sources"], queryFn: () => api.get<IssueSource[]>(`/projects/${pid}/issue-sources`) });
+
+/** New and open issues, for the menu's counter. */
+export const useIssueCount = (pid: number) =>
+  useQuery({ queryKey: [...qk.issues(pid), "count"], queryFn: () => api.get<{ new: number; open: number; total: number }>(`/projects/${pid}/issues/count`) });
+
 /** How many signals are in the inbox, per severity: for the menu's counter. */
 export const useSignalCounts = (pid: number) =>
   useQuery({ queryKey: [...qk.signals(pid), "count"], queryFn: () => api.get<SignalPage["counts"]>(`/projects/${pid}/signals/count`) });

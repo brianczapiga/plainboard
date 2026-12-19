@@ -3,8 +3,8 @@
 When the storage watcher (orchestration/cleanup.py) would tell a manager to clean up, this decides instead: one
 completion of the project's cleanup model (``Project.cleanup_*``; default: the small model of the manager's
 provider, never another one) gets the disk state and the project's candidates (only its own, as list_cleanup
-shows them) and answers which to delete (only safe and busy ones). The app deletes them by the same rules as delete_cleanup (only the
-project's data, never what is kept) and the manager hears in its updates what went, what stayed and why,
+shows them) and answers which to delete (only safe and busy ones, none a turn or job uses now). The app deletes them by the same rules as delete_cleanup (only the
+project's data, never what is kept, and after a last look nothing a turn or job uses now) and the manager hears in its updates what went, what stayed and why,
 without a turn. The manager never cleans up himself: a turn only when the disk is above the target, the run could
 not free enough and the rest is work only a person can push or drop (unsure or kept items from ``storage.UNSURE_FROM``):
 then the note says whom to ask about what, once per item. Nothing runs while one runs for the project, nor when nothing
@@ -95,9 +95,12 @@ class CleanupRuns:
         return found
 
     def offer(self, listing: storage.Listing, project_id: int) -> list[storage.Item]:
-        """The project's candidates a run may decide on: its own, not kept, big enough, not left alone before."""
+        """The project's candidates a run may decide on: its own, not kept, not in use (a turn or job runs there, #246), big
+        enough, not left alone before."""
         left = self._left.get(project_id, set())
-        found = [i for i in listing.visible(project_id) if i.candidate.safety in OFFERED and i.candidate.bytes >= storage.SMALL and i.candidate.path not in left]
+        found = [
+            i for i in listing.visible(project_id) if i.candidate.safety in OFFERED and not i.locked and i.candidate.bytes >= storage.SMALL and i.candidate.path not in left
+        ]
         return found[:MOST]
 
     def start(self, order: Order) -> None:
@@ -194,7 +197,7 @@ class CleanupRuns:
         freed, went, skipped = 0, [], []
         for paths, force in ((plain, False), (forced, True)):
             if paths:
-                result, refused = await storage.delete(s, runner, project, manager, paths, force, by=by, machine=order.machine, found=order.listing)
+                result, refused = await storage.delete(s, runner, project, manager, paths, force, by=by, machine=order.machine, found=order.listing, gate=self.runs.gate)
                 freed += result.freed
                 went += result.items
                 skipped += result.skipped + refused

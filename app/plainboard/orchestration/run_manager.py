@@ -64,6 +64,7 @@ from ..models import (
 from ..schemas import AssignmentOut, MessageOut, RunOut, TaskUpdate
 from ..services import agents as agent_service
 from ..services import board as board_service
+from ..services import cleanup as cleanup_service
 from ..services import decisions as decision_service
 from ..services import docs as docs_service
 from ..services import docs_proposals
@@ -139,6 +140,8 @@ class RunContext:
     tools: frozenset[str] | None = None  # the only tools it may call (a question, orchestration/questions.py); None: its role's
     outputs: ToolOutputs = field(default_factory=ToolOutputs)
     doc_chat: Any = None  # a visitor's question to a doc site's assistant (orchestration/docs_assistant.Chat): its tools only
+    support: Any = None  # a support agent's answer to a question from outside (orchestration/support.Turn): ``tools`` holds its permissions'
+    turn: tuple[str, int, str | None] | None = None  # the turn's text, its message and scratchpad: a fresh session is built from them again
 
 
 def _count_and_age(stats: tuple[int, datetime | None] | None) -> tuple[int, int]:
@@ -159,6 +162,13 @@ class Outcome:
     resumed: bool = False
     limited: bool = False  # the provider reported a used-up plan limit of the account during the turn
     broken: bool = False  # the connection to the runner broke during the turn
+    provider: str = ""  # the provider the turn ran on: its session means nothing to another one
+
+    @property
+    def session_lost(self) -> bool:
+        """A resumed turn failed at once because the provider no longer has its session."""
+        failed = self.error or (self.result.error if self.result and self.result.is_error else None)
+        return self.resumed and not self.cancelled and not self.tool_messages and not self.last_text and _session_lost(failed)
 
     @property
     def broke_early(self) -> bool:
@@ -210,6 +220,7 @@ class RunManager:
         self._sm = sessionmaker
         self.runner = runner  # the built-in runner: what is the installation's, not a project's
         self.runners = Runners(runner)  # each project's runner (orchestration/runners.py)
+        self.gate = cleanup_service.Gate(self._working)  # starts wait while PlainBoard deletes in their folder (#246)
         self.updates = RunnerUpdates(self)  # external runners update themselves when free
         self.runners.on_connect = lambda _runner_id: self._wake.set()
         self.context = ContextManager(self.runners)
@@ -221,6 +232,9 @@ class RunManager:
         from .docs_assistant import DocsAssistant
 
         self.docs_assistant = DocsAssistant(self)  # visitors' questions on doc sites: no queue, no built-in tools
+        from .support import Support
+
+        self.support = Support(self)  # questions from outside to support agents (#253): no queue, only their permissions' tools
         from .ideas import Ideas
 
         self.ideas = Ideas(self)  # sorting ideas and planning tickets from them: no queue, no tools
@@ -1775,7 +1789,8 @@ class RunManager:
         own_login = False
         self._preparing.add(run_id)
         try:
-            prepared = await self._prepare(run_id)
+            async with self.gate.start(await self._folder(agent_id), agent_id, turn=True):
+                prepared = await self._prepare(run_id)
             if prepared is None:
                 return
             spec, ctx = prepared
@@ -1797,6 +1812,11 @@ class RunManager:
                 if (switched := await self._switch_account(spec, ctx, outcome)) is None:
                     break
                 spec = switched
+                outcome = await self._stream(spec, ctx)
+            if outcome.session_lost and run_id not in self._cancel_requested:
+                # Taken up again in a fresh session, from the summary and the recent messages: nobody sends anything again.
+                log.warning("Run %s: the provider no longer has session %s, it runs in a fresh one", run_id, spec.resume_session_id)
+                spec = await self._fresh_session(spec, ctx)
                 outcome = await self._stream(spec, ctx)
             if (outcome.empty or outcome.broke_early) and run_id not in self._cancel_requested:
                 log.warning("Run %s ended without a single step (%s), it runs once more", run_id, outcome.error or "no result")
@@ -1853,6 +1873,15 @@ class RunManager:
                     await agent_service.publish_by_id(s, agent_id)
             except Exception:
                 log.exception("Could not publish agent state")
+
+    async def _working(self, agent_id: int) -> bool:
+        async with self._sm() as s:
+            return agent_id in await cleanup_service.working_agents(s, servers=False)
+
+    async def _folder(self, agent_id: int) -> str:
+        async with self._sm() as s:
+            row = (await s.execute(select(Project, Agent).join(Agent, Agent.project_id == Project.id).where(Agent.id == agent_id))).one_or_none()
+            return workspace_path(row[0], row[1]) if row else ""
 
     async def _prepare(self, run_id: int) -> tuple[RunSpec, RunContext] | None:
         async with self._sm() as s:
@@ -2013,6 +2042,7 @@ class RunManager:
                 account_key=account.key if account else None,
                 assignment_id=run.assignment_id,
                 task_id=run.task_id,
+                turn=(full_text, message.id, pad.scratchpad if pad else None),
             )
             self._tokens[ctx.token] = ctx
             spec = RunSpec(
@@ -2041,6 +2071,20 @@ class RunManager:
             )
             return spec, ctx
 
+    async def _fresh_session(self, spec: RunSpec, ctx: RunContext) -> RunSpec:
+        """The same turn for a new session of the provider, built like after a compression."""
+        text, message_id, scratchpad = ctx.turn or (spec.prompt, 0, None)
+        async with self._sm() as s:
+            project, agent = await s.get(Project, ctx.project_id), await s.get(Agent, ctx.agent_id)
+            conv = await agent_service.conversation_for(s, ctx.agent_id)
+            profile = (conv.session_sections or {}).get("_tools")
+            conv.provider_session_id, conv.context_tokens, conv.session_cost_usd = None, 0, 0.0
+            turn = await self.context.build_turn(s, project=project, agent=agent, conv=conv, text=text, message_id=message_id, scratchpad=scratchpad)
+            if profile is not None:  # the tools the turn was given stay those of the session
+                conv.session_sections = {**(conv.session_sections or {}), "_tools": profile}
+            await s.commit()
+        return spec.model_copy(update={"system_prompt": turn.system_prompt, "prompt": turn.prompt, "resume_session_id": None})
+
     async def _events(self, spec: RunSpec, outcome: Outcome, project_id: int) -> AsyncIterator[RunEvent]:
         """The runner's events of a turn. A stream that breaks ends the turn with that error (``outcome.broken``)."""
         try:
@@ -2054,7 +2098,7 @@ class RunManager:
             outcome.error, outcome.broken = (LOST if exc.lost else str(exc)), True
 
     async def _stream(self, spec: RunSpec, ctx: RunContext) -> Outcome:
-        outcome = Outcome(resumed=spec.resume_session_id is not None)
+        outcome = Outcome(resumed=spec.resume_session_id is not None, provider=spec.provider)
         details = outcome.usage_details = {"provider": spec.provider, "model": spec.model, "resumed": outcome.resumed}
         fresh_session = spec.resume_session_id is None
         async with self._sm() as s:
@@ -2064,8 +2108,10 @@ class RunManager:
                 if event.type == "text_delta":
                     bus.publish(ctx.project_id, "message.delta", {**base, "text": ctx.redact(event.text)})
                 elif event.type == "session":
-                    conv.provider_session_id = event.session_id
-                    await s.commit()
+                    # Not after the agent moved to another provider during the turn (it may do that itself).
+                    if await s.scalar(select(Agent.provider).where(Agent.id == ctx.agent_id)) == spec.provider:
+                        conv.provider_session_id = event.session_id
+                        await s.commit()
                 elif event.type == "assistant_text":
                     outcome.last_text = event.text
                     msg = await self._add_message(s, ctx, conv.id, role="assistant", kind="text", content=ctx.redact(event.text))
@@ -2159,6 +2205,8 @@ class RunManager:
             agent = await s.get(Agent, run.agent_id)
             conv = await s.scalar(select(Conversation).where(Conversation.agent_id == run.agent_id))
             res = outcome.result
+            # An agent moved to another provider during its turn starts there in a fresh session (agents.update).
+            same_provider = not outcome.provider or (agent is not None and agent.provider == outcome.provider)
             if outcome.cancelled or run_id in self._cancel_requested:
                 run.status = RunStatus.CANCELLED
                 run.error = "Cancelled"
@@ -2175,7 +2223,7 @@ class RunManager:
                 run.input_tokens, run.output_tokens = res.input_tokens, res.output_tokens
                 run.cache_read_tokens, run.cache_creation_tokens = res.cache_read_tokens, res.cache_creation_tokens
                 run.cost_usd, run.num_turns, run.context_tokens = res.cost_usd, res.num_turns, res.context_tokens
-                if res.session_cost_usd is not None and conv:
+                if res.session_cost_usd is not None and conv and same_provider:
                     before = conv.session_cost_usd if outcome.resumed else 0.0
                     run.cost_usd = res.session_cost_usd - before if res.session_cost_usd >= before else res.session_cost_usd
                     conv.session_cost_usd = res.session_cost_usd
@@ -2183,9 +2231,9 @@ class RunManager:
                 conv.total_input_tokens += run.input_tokens + run.cache_read_tokens + run.cache_creation_tokens
                 conv.total_output_tokens += run.output_tokens
                 conv.total_cost_usd += run.cost_usd
-                if res and res.session_id:
+                if res and res.session_id and same_provider:
                     conv.provider_session_id = res.session_id
-                if res and res.context_tokens:
+                if res and res.context_tokens and same_provider:
                     conv.context_tokens = res.context_tokens
                 if run.status == RunStatus.FAILED and _session_lost(run.error):
                     conv.provider_session_id = None
@@ -2523,12 +2571,13 @@ class RunManager:
             raise ServiceError("Could not start the job: the runner this project runs on is not connected")
         if not self.runners.accepts(project.id):
             raise ServiceError("Could not start the job: the runner this project runs on is updating itself (a few minutes): start it in a later turn")
-        try:
-            state = await self.runners.of(project.id).start_job(spec)
-        except RunnerError as exc:
-            raise ServiceError(f"Could not start the job: {exc}") from exc
-        # Only now, so that the watcher never looks for a job the runner has not accepted yet.
-        return await job_service.add(s, project.id, agent.id, spec.id, command, state.log_path, assignment_id, action_run_id)
+        async with self.gate.start(workspace_path(project, agent), agent.id, turn=False):
+            try:
+                state = await self.runners.of(project.id).start_job(spec)
+            except RunnerError as exc:
+                raise ServiceError(f"Could not start the job: {exc}") from exc
+            # Only now, so that the watcher never looks for a job the runner has not accepted yet.
+            return await job_service.add(s, project.id, agent.id, spec.id, command, state.log_path, assignment_id, action_run_id)
 
     async def stop_job(self, s: AsyncSession, job: Job, *, settle: bool = True, by: str = "") -> bool:
         """``by``: a person stopped it in the UI. Its agent reads that with its next turn, so it does not
@@ -2639,7 +2688,7 @@ class RunManager:
                     return resolved
                 name, args = resolved
             result = await registry.execute(name, tool_ctx, args)
-            if ctx.tools is None and not result.is_error and not result.images:
+            if (ctx.tools is None or ctx.support is not None) and not result.is_error and not result.images:
                 result.text = ctx.outputs.compact(name, result.text, ctx.redact)
             return result
 

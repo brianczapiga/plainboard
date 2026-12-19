@@ -403,7 +403,7 @@ def run(spec: CleanupSpec, now: float | None = None) -> CleanupResult:
             continue
         if not entry.orphan and now - entry.idle_since < min_idle:
             continue
-        if str(folder) in busy_folders():
+        if entry.locked or str(folder) in busy_folders():
             result.skipped.append(f"{folder}: in use")
             continue
         if entry.orphan:
@@ -447,6 +447,7 @@ _work: dict[str, threading.Thread] = {}  # what is measured or searched in the b
 def _survey(paths: list[Path]) -> dict[Path, tuple[int, float]]:
     """Bytes on disk and the newest change of each path and of each entry right in it, at the lowest priority (disk.py)."""
     return {Path(p): v for p, v in disk.sizes([str(p) for p in paths], children=True).items()}
+WORKING = "a turn or job runs there"
 _RANK = {"safe": 0, "busy": 1, "unsure": 2, "keep": 3}
 
 
@@ -800,20 +801,26 @@ def candidates(spec: CandidatesSpec, only: set[str] | None = None, sizes: bool =
         folder = _valid(entry)
         if folder is None or not wanted(folder):
             continue
-        busy = entry.busy or str(folder) in in_use
+        busy = entry.busy or entry.locked or str(folder) in in_use
         if entry.orphan:
             reason = unpushed(folder)
             if reason is None:
-                found.append(CleanupCandidate(path=str(folder), what="folder", safety="busy" if busy else "safe", why="in use" if busy else ""))
+                found.append(CleanupCandidate(path=str(folder), what="folder", safety="busy" if busy else "safe", why="in use" if busy else "", locked=busy))
                 continue
             found.append(CleanupCandidate(path=str(folder), what="folder", safety="keep", why=reason))
         elif entry.clones is not None:
             for extra in extra_folders(folder, entry.clones):
                 if wanted(extra):
-                    safety, why = _work_state(extra, entry.busy, cwds)
-                    found.append(CleanupCandidate(path=str(extra), what="workdir", safety=safety, why=why))  # type: ignore[arg-type]
+                    safety, why = _work_state(extra, entry.busy or entry.locked, cwds)
+                    locked = entry.locked or any(_within(c, str(extra)) for c in cwds)
+                    found.append(CleanupCandidate(path=str(extra), what="workdir", safety=safety, why=why, locked=locked))  # type: ignore[arg-type]
         for path in build_outputs(folder, "hard"):
-            found.append(CleanupCandidate(path=str(path), what="build", safety="busy" if busy else "safe", unused=_unused(path, cwds, opened)))
+            unused = _unused(path, cwds, opened)
+            found.append(
+                CleanupCandidate(
+                    path=str(path), what="build", safety="busy" if busy else "safe", why=WORKING if entry.locked else "", unused=unused, locked=entry.locked or not unused
+                )
+            )
 
     home = Path.home()
     tools = {str(home / rel): tool for rel, (tool, _) in TOOL_CACHES.items()}
@@ -834,7 +841,8 @@ def candidates(spec: CandidatesSpec, only: set[str] | None = None, sizes: bool =
             continue
         if exact(path):
             safety, why = _home_state(path, home, cwds)
-            found.append(CleanupCandidate(path=str(path), what="home", safety=safety, why=why, remotes=_remotes(path), agents=agents_in(path)))  # type: ignore[arg-type]
+            locked = any(_within(c, str(path)) for c in cwds)
+            found.append(CleanupCandidate(path=str(path), what="home", safety=safety, why=why, remotes=_remotes(path), agents=agents_in(path), locked=locked))  # type: ignore[arg-type]
         if _on_path(path, home) or _tagged(path):
             continue
         # Its parts on their own: the folders in it (whose each may be), and what in them is built again when needed.
@@ -842,15 +850,23 @@ def candidates(spec: CandidatesSpec, only: set[str] | None = None, sizes: bool =
         for unit in units:
             if unit != path and exact(unit):
                 safety, why = _home_state(unit, home, cwds)
-                found.append(CleanupCandidate(path=str(unit), what="home", safety=safety, why=why, remotes=_remotes(unit), parent=str(path), agents=agents_in(unit)))  # type: ignore[arg-type]
+                locked = any(_within(c, str(unit)) for c in cwds)
+                found.append(CleanupCandidate(path=str(unit), what="home", safety=safety, why=why, remotes=_remotes(unit), parent=str(path), agents=agents_in(unit), locked=locked))  # type: ignore[arg-type]
             if unit != path and _tagged(unit):
                 continue  # the unit itself is the build output
             busy = any(_within(c, str(unit)) for c in cwds)
             for out in build_outputs(unit, "hard"):
                 if exact(out):
+                    unused = _unused(out, cwds, opened)
                     found.append(
                         CleanupCandidate(
-                            path=str(out), what="build", safety="busy" if busy else "safe", why="a process works in it" if busy else "", parent=str(path), unused=_unused(out, cwds, opened)
+                            path=str(out),
+                            what="build",
+                            safety="busy" if busy else "safe",
+                            why="a process works in it" if busy else "",
+                            parent=str(path),
+                            unused=unused,
+                            locked=busy or not unused,
                         )
                     )
 
@@ -926,7 +942,8 @@ def trim(spec: TrimSpec) -> CleanupResult:
 
 def delete(spec: DeleteSpec) -> CleanupResult:
     """Delete chosen candidates: each is looked at again first. Busy and unsure ones only with ``force``,
-    never what holds unpushed work. ``unused``: only build outputs no process uses now, whatever their agent does."""
+    never what holds unpushed work, nor what is in use (``locked``: a turn or job runs in its folder, a process works in
+    it or uses it), not even with ``force``. ``unused``: only build outputs no process uses now."""
     paths = [os.path.normpath(os.path.expanduser(p)) for p in spec.paths]
     found = {c.path: c for c in candidates(CandidatesSpec(folders=spec.folders), only=set(paths), sizes=False)}
     result = CleanupResult()
@@ -936,6 +953,8 @@ def delete(spec: DeleteSpec) -> CleanupResult:
             result.skipped.append(f"{path}: gone already" if not os.path.lexists(path) else f"{path}: not a cleanup candidate (list_cleanup shows what can go)")
         elif c.safety == "keep":
             result.skipped.append(f"{path}: kept, {c.why}")
+        elif c.locked:
+            result.skipped.append(f"{path}: in use" + (f" ({c.why})" if c.why else ""))  # not even with force
         elif spec.unused and (c.what != "build" or not c.unused):
             result.skipped.append(f"{path}: in use" if c.what == "build" else f"{path}: no build output")
         elif spec.unused:

@@ -59,6 +59,12 @@ async def _set_repositories(session: AsyncSession, agent: Agent, ids: list[int])
     agent.repositories = list(repos)
 
 
+async def members(session: AsyncSession, project_id: int) -> int:
+    """The team members the project's agent limit counts: neither its manager nor the agents of its doc sites."""
+    q = select(func.count(Agent.id)).where(Agent.project_id == project_id, ~Agent.is_manager, Agent.doc_site_id.is_(None))
+    return await session.scalar(q) or 0
+
+
 async def create(
     session: AsyncSession, project_id: int, data: AgentCreate, *, is_manager: bool = False, catalog: list[ProviderInfo] | None = None,
     doc_site_id: int | None = None,
@@ -72,6 +78,14 @@ async def create(
         model = data.model or equivalent_model(catalog, model, provider) or model
         summary_model = data.summary_model or equivalent_model(catalog, summary_model, provider) or summary_model
     await account_service.check_pin(session, data.account_id, provider, project_id)
+    if not is_manager and doc_site_id is None:
+        limit = await session.scalar(select(Project.agent_limit).where(Project.id == project_id))
+        if limit is not None and await members(session, project_id) >= limit:
+            raise ServiceError(
+                f"Limit of {limit} agents reached: this project allows at most {limit} agents (manager and doc agents don't count). "
+                "Remove an agent or raise the limit in the project settings.",
+                409,
+            )
     count = await session.scalar(select(func.count(Agent.id)).where(Agent.project_id == project_id)) or 0
     agent = Agent(
         project_id=project_id,
