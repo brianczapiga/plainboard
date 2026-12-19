@@ -17,6 +17,7 @@ from ..services import sessions as session_service
 from ..services import users as user_service
 from ..services.errors import ServiceError
 from ..services.oidc_policy import masked
+from .clients import client_address
 from .deps import Session, Who
 from .guard import secure_cookies
 
@@ -94,7 +95,7 @@ async def login(body: LoginIn, session: Session, request: Request, response: Res
     native = config.oidc_mode == "native"
     if native and not config.oidc_local_admin_fallback_users:
         raise ServiceError("Password sign-in is disabled.", 403)
-    user = await user_service.authenticate(session, body.username, body.password)
+    user = await user_service.authenticate(session, body.username, body.password, client_address(request))
     if native and not session_service.can_use_local_admin_fallback(config, user):
         raise ServiceError("This account cannot use local admin sign-in.", 403)
     await _sign_in(session, request, response, user)

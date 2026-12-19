@@ -279,3 +279,80 @@ def test_pb10_guessing_a_previews_password_is_bounded_per_client_and_port_also_i
     monkeypatch.setattr(preview, "UNLOCK_TRIES_PER_PORT", docs_public.RateLimit(2, 600))
     assert client.portal.call(tries, 5175, 4) == [401, 401, 429, 429]
     assert client.portal.call(tries, 5176, 1) == [401]  # another port has its own
+
+
+def _from(client, address: str) -> None:
+    client._transport.client = (address, 50000)
+
+
+def test_pb11_bodies_of_anybody_stay_small_and_agent_routes_check_their_token_first(client, project):
+    task = client.post(f"/api/projects/{project['id']}/tasks", json={"title": "Big", "description": "x" * (2 * 1024 * 1024)})
+    assert task.status_code == 201  # signed in: more than 1 MB
+    client.cookies.clear()
+    big = b"{" + b" " * (2 * 1024 * 1024) + b"}"
+    login = client.post("/api/auth/login", content=big, headers={"content-type": "application/json"})
+    assert login.status_code == 413 and login.json()["detail"] == "Too large (max 1 MB)"
+    streamed = client.post("/api/auth/login", content=(big[i : i + 65536] for i in range(0, len(big), 65536)), headers={"content-type": "application/json"})
+    assert streamed.status_code == 413  # without Content-Length: stopped while it is read
+    upload = client.post(f"/api/tasks/{task.json()['id']}/attachments", files=[("files", ("a.bin", b"\0" * (2 * 1024 * 1024), "application/octet-stream"))])
+    assert upload.status_code == 401  # signed out: refused before the file is read
+    for path in ("/api/internal/runs/1/attachments", "/api/internal/runs/1/tools/add_comment"):
+        refused = client.post(path, content=big, headers={"authorization": "Bearer wrong", "content-type": "application/json"})
+        assert refused.status_code == 401 and refused.json()["detail"] == "Invalid or expired run token"
+
+
+def test_pb12_wrong_passwords_slow_down_one_address_never_the_person(client, monkeypatch):
+    import time
+
+    from plainboard.services import users
+
+    new_user(client, "bob")
+    client.cookies.clear()
+    _from(client, "127.0.0.1")  # a proxy of ours: the address it names counts
+    guess = {"username": "bob", "password": "wrong-password"}
+    attacker = {"x-forwarded-for": "198.51.100.1"}
+    codes = [client.post("/api/auth/login", json=guess, headers=attacker).status_code for _ in range(users.FREE_FAILURES + 1)]
+    assert codes == [401] * users.FREE_FAILURES + [429]
+    assert client.post("/api/auth/login", json={**guess, "password": "bob-password"}, headers=attacker).status_code == 429
+    elsewhere = client.post("/api/auth/login", json={**guess, "password": "bob-password"}, headers={"x-forwarded-for": "198.51.100.2"})
+    assert elsewhere.status_code == 200  # whoever guesses does not lock bob out
+
+    # Many invented names from one address: its tries run out, the brake on bob stays.
+    monkeypatch.setattr(users, "ADDRESS_TRIES", 8)
+    hashed = []
+    monkeypatch.setattr(users, "verify_password", lambda password, stored: hashed.append(stored) or False)
+    codes = [client.post("/api/auth/login", json={"username": f"x{i}", "password": "wrong-password"}, headers={"x-forwarded-for": "198.51.100.3"}).status_code for i in range(10)]
+    assert codes == [401] * 8 + [429] * 2
+    assert client.post("/api/auth/login", json=guess, headers=attacker).status_code == 429
+
+    # Names nobody has: only so many hashes in all, then it just waits as long.
+    hashed.clear()
+    monkeypatch.setattr(users, "UNKNOWN_HASHES", len(users._brake.unknown) + 1)
+    for i in range(3):
+        assert client.post("/api/auth/login", json={"username": f"y{i}", "password": "wrong-password"}, headers={"x-forwarded-for": f"198.51.100.{10 + i}"}).status_code == 401
+    assert len(hashed) == 1
+
+    # Full: the one used longest ago is forgotten, never all of them.
+    monkeypatch.setattr(users, "TRACKED", 3)
+    brake = users.SignInBrake()
+    for i in range(4):
+        brake.failed(f"n{i}", "a", time.monotonic())
+    assert list(brake.failures) == [("n1", "a"), ("n2", "a"), ("n3", "a")]
+
+
+def test_pb13_forwarded_addresses_count_only_from_a_trusted_proxy(monkeypatch):
+    from starlette.requests import HTTPConnection
+
+    from plainboard.api.clients import client_address
+
+    def conn(peer: str, **headers: str) -> HTTPConnection:
+        return HTTPConnection({"type": "http", "client": (peer, 1), "headers": [(k.replace("_", "-").encode(), v.encode()) for k, v in headers.items()]})
+
+    assert client_address(conn("203.0.113.5", cf_connecting_ip="198.51.100.7")) == "203.0.113.5"
+    assert client_address(conn("203.0.113.5", x_forwarded_for="198.51.100.8")) == "203.0.113.5"
+    assert client_address(conn("127.0.0.1", cf_connecting_ip="198.51.100.7")) == "198.51.100.7"
+    assert client_address(conn("172.18.0.3", x_forwarded_for="198.51.100.1, 198.51.100.8, 10.0.0.2")) == "198.51.100.8"
+    assert client_address(conn("::ffff:127.0.0.1", x_forwarded_for="garbage")) == "::ffff:127.0.0.1"
+    _config(monkeypatch, trusted_proxies="192.0.2.1")
+    assert client_address(conn("127.0.0.1", cf_connecting_ip="198.51.100.7")) == "127.0.0.1"
+    assert client_address(conn("192.0.2.1", cf_connecting_ip="198.51.100.7")) == "198.51.100.7"

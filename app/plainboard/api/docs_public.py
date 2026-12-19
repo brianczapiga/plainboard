@@ -43,6 +43,7 @@ from ..services import docs_custom, docs_domains, docs_theme
 from ..services import docs_public as public
 from ..services.errors import NotFound, ServiceError
 from .deps import Runs, Session
+from .clients import client_address
 from .guard import _hosts, _netloc, is_https
 
 log = logging.getLogger(__name__)
@@ -59,8 +60,7 @@ DOMAIN_PATHS = ("/api/auth/login", "/api/auth/logout")  # what a site's own doma
 
 
 def _client(request: Request) -> str:
-    forwarded = request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for", "").split(",")[0]
-    return forwarded.strip() or (request.client.host if request.client else "?")
+    return client_address(request)
 
 
 def _limit(limit: public.RateLimit, request: Request) -> None:

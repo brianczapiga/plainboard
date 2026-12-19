@@ -18,7 +18,6 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..config import get_config
 from ..services import preview
-from ..services.errors import ServiceError
 
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS", "TRACE")
 # Authenticated by a token in the request, never by the login cookie; and the previewed servers' own business.
@@ -27,6 +26,15 @@ NO_CSRF_CHECK = ("/api/internal/", "/api/public/", "/api/v1/signals", "/api/v1/i
 PREVIEW_HOST_PATHS = (preview.PREFIX + "/", preview.BASE_PREFIX + "/", "/api/public/preview/")
 OWN_SOCKETS = re.compile(r"^/api/(projects/\d+/(ws|browser)|runners/connect)$")
 IMPORT_PATH = "/api/projects/import"
+# Bodies: 1 MB for anybody (the login, the support API, webhooks, the doc assistant); more only after
+# the guard knew who sends it. Upload routes and the import may take their files, any other route of
+# someone signed in a body of max_upload_mb. An agent's routes need their run's token first.
+SMALL_BODY = 1024 * 1024
+UPLOADS = re.compile(r"^/api/(tasks/\d+/attachments|agents/\d+/attachments|projects/\d+/(ideas/input|ideas/\d+/attachments|docs/sites/\d+/files|skills|skills/\d+/files))$")
+RUN_PATHS = re.compile(r"^/api/internal/runs/(\d+)/")
+RUN_UPLOADS = re.compile(r"^/api/internal/runs/\d+/(attachments|doc-files|chat-files)$")
+# These check their key or access before they read the body.
+KEY_FIRST = ("/api/v1/signals", "/api/v1/issues", preview.PREFIX + "/", preview.BASE_PREFIX + "/")
 HSTS = (b"strict-transport-security", b"max-age=31536000")
 # On every response of PlainBoard's own; a route's own value of one wins (a stricter CSP of a file, say).
 # Not on previews: they carry another server's pages, its own headers, and PlainBoard's page may frame them.
@@ -102,9 +110,46 @@ def origin_ok(headers: Headers, *extra: str) -> bool:
     return host is not None and host in _hosts(headers) | _allowed() | {h for e in extra if (h := _netloc(e))}
 
 
-def _body_limit(path: str) -> int:
+def _mb(count: int) -> int:
+    return count * 1024 * 1024
+
+
+async def _signed_in(conn: HTTPConnection) -> bool:
+    from ..db import sessionmaker
+    from ..security import SESSION_COOKIE
+    from ..services import access
+
+    try:
+        async with sessionmaker()() as session:
+            return await access.principal(session, conn.cookies.get(SESSION_COOKIE), conn.headers.get("authorization")) is not None
+    except Exception:  # an OIDC provider that does not answer: not known to be signed in
+        return False
+
+
+async def _body_limit(scope: Scope, conn: HTTPConnection) -> int | JSONResponse:
+    """How large the request's body may be, or the answer that refuses it before it is read."""
     config = get_config()
-    return (config.max_import_mb if path == IMPORT_PATH else config.max_upload_mb * 10 + 1) * 1024 * 1024
+    path, files = scope["path"], _mb(config.max_upload_mb * 10 + 1)
+    if run := RUN_PATHS.match(path):
+        runs = getattr(scope["app"].state, "runs", None)
+        token = conn.headers.get("authorization", "").removeprefix("Bearer ").strip()
+        if not token or runs is None or runs.context_for_token(token, int(run[1])) is None:
+            return JSONResponse({"detail": "Invalid or expired run token"}, status_code=401)
+        return files if RUN_UPLOADS.match(path) else _mb(config.max_upload_mb)
+    if path.startswith(KEY_FIRST):
+        return files
+    upload = path == IMPORT_PATH or UPLOADS.match(path) is not None
+    length = conn.headers.get("content-length", "")
+    small = int(length) <= SMALL_BODY if length.isdigit() else scope["method"] in SAFE_METHODS or not upload
+    if small:  # also streamed bodies of other routes: they are counted against 1 MB
+        return SMALL_BODY
+    if not await _signed_in(conn):
+        return JSONResponse({"detail": "Not authenticated"}, status_code=401) if upload else SMALL_BODY
+    return _mb(config.max_import_mb) if path == IMPORT_PATH else files if upload else _mb(config.max_upload_mb)
+
+
+def _too_large(limit: int) -> JSONResponse:
+    return JSONResponse({"detail": f"Too large (max {limit // (1024 * 1024)} MB)"}, status_code=413)
 
 
 class Guard:
@@ -140,20 +185,30 @@ class Guard:
             await JSONResponse({"detail": "This request came from a page of another site."}, status_code=403)(scope, receive, send)
             return
 
-        limit = _body_limit(path)
+        limit = await _body_limit(scope, conn)
+        if isinstance(limit, JSONResponse):
+            await limit(scope, receive, send)
+            return
         length = conn.headers.get("content-length", "")
         if length.isdigit() and int(length) > limit:
-            await JSONResponse({"detail": f"Too large (max {limit // (1024 * 1024)} MB)"}, status_code=413)(scope, receive, send)
+            await _too_large(limit)(scope, receive, send)
             return
-        received = 0
+        received, refused, started = 0, False, False
 
         async def limited_receive() -> Message:
-            nonlocal received
+            # Without Content-Length: counted as it comes; over the limit the 413 is the answer and the
+            # route sees the client gone.
+            nonlocal received, refused
+            if refused:
+                return {"type": "http.disconnect"}
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
                 if received > limit:
-                    raise ServiceError(f"Too large (max {limit // (1024 * 1024)} MB)", 413)
+                    refused = True
+                    if not started:
+                        await _too_large(limit)(scope, receive, send_with_headers)
+                    return {"type": "http.disconnect"}
             return message
 
         added = (*((HSTS,) if get_config().hsts and is_https(conn) else ()), *(() if path.startswith(PREVIEW_PATHS) else SECURITY_HEADERS))
@@ -166,4 +221,11 @@ class Guard:
                 message = {**message, "headers": headers}
             await send(message)
 
-        await self.app(scope, limited_receive, send_with_headers)
+        async def app_send(message: Message) -> None:
+            nonlocal started
+            if refused:
+                return  # the 413 was the answer
+            started = started or message["type"] == "http.response.start"
+            await send_with_headers(message)
+
+        await self.app(scope, limited_receive, app_send)
