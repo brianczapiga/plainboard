@@ -116,7 +116,8 @@ API_MODULES = (auth, system, accounts, actions, dashboards, users, tokens, proje
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="PlainBoard", lifespan=lifespan)
+    # No /docs, /redoc or /openapi.json: nothing uses them, and without a login they map the whole API for anyone.
+    app = FastAPI(title="PlainBoard", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.preview_owners = preview_service.Owners()
 
     @app.middleware("http")

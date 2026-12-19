@@ -529,10 +529,15 @@ def preview_grant(token: str | None) -> PreviewGrant | None:
     return grant if grant is not None and grant.until >= time.monotonic() else None
 
 
-def sign_in_page(template: str | None, site: DocSite) -> str:
-    state = {"site": {"name": site.name, "slug": site.slug, "public": False}, "page": None, "sign_in": True}
-    head = f'<title>{html.escape(site.name)}</title><meta name="robots" content="noindex">'
-    return document(template, state, head, SIGN_IN.format(name=html.escape(site.name)), site.language, theme_head(site))
+SIGN_IN_TITLE = "Private documentation"
+
+
+def sign_in_page(template: str | None) -> str:
+    """The same for every slug a visitor may not read yet, whether it names a private site or none:
+    no name, language or look of a site."""
+    state = {"site": {"name": "", "slug": "", "public": False}, "page": None, "sign_in": True}
+    head = f'<title>{SIGN_IN_TITLE}</title><meta name="robots" content="noindex">'
+    return document(template, state, head, SIGN_IN.format(name=SIGN_IN_TITLE))
 
 
 # --- cache and limits -----------------------------------------------------------------------------------------

@@ -73,7 +73,7 @@ def test_it_answers_from_the_sites_served_pages_only(client, project):
     (run,) = runs_of(client, pid)
     assert run["trigger"] == "doc_assistant" and run["input_text"] == "" and run["agent_id"] == s["agent"]["id"]
     client.cookies.clear()
-    assert ask(client, "internal", "Anything?")[0] == 404  # a draft has no assistant
+    assert ask(client, "internal", "Anything?")[0] == 401  # a draft has no assistant: for a visitor alike a private site
     sign_in(client, "admin", ADMIN_PASSWORD)
     client.patch(f"/api/projects/{pid}/docs/sites/{s['id']}", json={"assistant_enabled": False})
     client.cookies.clear()

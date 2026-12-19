@@ -3,9 +3,11 @@ import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 /** A private site and nobody signed in: the sign-in of PlainBoard, here at the site (also at its own domain, whose
- * session cookie is that domain's). Only people with a role in the site's project read it afterwards. */
-export function SignIn({ name }: { name: string }) {
+ * session cookie is that domain's). Only people with a role in the site's project read it afterwards. Neutral: the
+ * server tells neither the site's name nor whether there is one. */
+export function SignIn() {
   const { t } = useTranslation();
+  const name = t("docsSite.privateTitle");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);

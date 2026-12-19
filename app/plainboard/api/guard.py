@@ -1,5 +1,6 @@
 """What every request passes before a route: which address it came to (PlainBoard or its preview
-origin), whether a page of another site sent it (CSRF), how large its body may be, and HSTS.
+origin), whether a page of another site sent it (CSRF), how large its body may be, and the
+security headers on the answer (HSTS, nosniff, Referrer-Policy, frame-ancestors).
 
 Origins are compared by host (and port): behind a reverse proxy the app does not see the scheme the
 browser used. The host is the request's Host, or the X-Forwarded-Host a proxy set; a page of another
@@ -35,6 +36,14 @@ RUN_UPLOADS = re.compile(r"^/api/internal/runs/\d+/(attachments|doc-files|chat-f
 # These check their key or access before they read the body.
 KEY_FIRST = ("/api/v1/signals", "/api/v1/issues", preview.PREFIX + "/", preview.BASE_PREFIX + "/")
 HSTS = (b"strict-transport-security", b"max-age=31536000")
+# On every response of PlainBoard's own; a route's own value of one wins (a stricter CSP of a file, say).
+# Not on previews: they carry another server's pages, its own headers, and PlainBoard's page may frame them.
+SECURITY_HEADERS = (
+    (b"x-content-type-options", b"nosniff"),
+    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+    (b"content-security-policy", b"frame-ancestors 'self'"),
+)
+PREVIEW_PATHS = (preview.PREFIX + "/", preview.BASE_PREFIX + "/")
 
 
 def _netloc(value: str | None, scheme: str = "") -> str | None:
@@ -202,13 +211,13 @@ class Guard:
                     return {"type": "http.disconnect"}
             return message
 
-        hsts = get_config().hsts and is_https(conn)
+        added = (*((HSTS,) if get_config().hsts and is_https(conn) else ()), *(() if path.startswith(PREVIEW_PATHS) else SECURITY_HEADERS))
 
         async def send_with_headers(message: Message) -> None:
-            if hsts and message["type"] == "http.response.start":
+            if added and message["type"] == "http.response.start":
                 headers = list(message.get("headers", []))
-                if not any(name.lower() == HSTS[0] for name, _ in headers):
-                    headers.append(HSTS)
+                present = {name.lower() for name, _ in headers}
+                headers += [header for header in added if header[0] not in present]
                 message = {**message, "headers": headers}
             await send(message)
 
