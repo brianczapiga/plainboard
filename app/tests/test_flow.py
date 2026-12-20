@@ -930,7 +930,9 @@ def test_the_repair_goes_to_an_author_who_is_free(client, project):
     finish_check(client, fake, every=True)
     # It would wait behind that work, and nothing of the train lands until it is repaired: Dev2 starts at once.
     (repair,) = repairs(client, pid)
-    assert repair["agent_id"] == dev2["id"] and repair["status"] == "done"
+    assert repair["agent_id"] == dev2["id"]
+    # Its run ends first; the assignment is closed right after it (RunManager._after_run).
+    wait_for(lambda: repairs(client, pid)[0]["status"] == "done")
 
 
 def test_trains_get_shorter_while_they_fail_and_longer_again_when_they_pass(client, project):
