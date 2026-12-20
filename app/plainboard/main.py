@@ -62,6 +62,7 @@ async def lifespan(app: FastAPI):
     standstill = app.state.standstill = StandstillWatcher(sessionmaker(), runs, config.standstill_interval_seconds)
     signal_watcher = app.state.signals = SignalWatcher(sessionmaker(), runs, config.signal_interval_seconds)
     issue_watcher = app.state.issues = IssueWatcher(sessionmaker(), runs, config.issue_interval_seconds)
+    runs.issue_transport = lambda: issue_watcher.transport
     limits_watcher = LimitsWatcher(runs, config.limits_interval_seconds)
     limit_pause = app.state.limit_pause = LimitPauseWatcher(sessionmaker(), runs, config.limit_pause_interval_seconds)
     updates = app.state.updates = UpdateWatcher(sessionmaker(), runner, config.update_interval_seconds)
