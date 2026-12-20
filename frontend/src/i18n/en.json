@@ -911,8 +911,13 @@
     "sources": "Issue sources",
     "search": "Search issues…",
     "state": "State",
-    "filter": { "all": "All", "new": "New", "open": "Open", "linked": "Linked", "closed": "Closed" },
+    "waiting": "Needs attention · {{age}}",
+    "acknowledge": "Acknowledge for everyone",
+    "acknowledged": "Acknowledged",
+    "restore": "Mark for attention",
+    "filter": { "attention": "Pending", "all": "All", "new": "New", "open": "Open", "linked": "Linked", "closed": "Closed" },
     "empty": {
+      "attention": "No issues need attention.",
       "all": "No issues yet.",
       "new": "Nothing new.",
       "open": "No open issues without a ticket.",
@@ -955,9 +960,10 @@
     "kindIssues": "Issues",
     "kindPulls": "Pull requests",
     "searchPulls": "Search pull requests…",
-    "pullHint": "Pull requests of the GitHub sources that detect them. The manager hears of them but never writes to them: take one over to have it finished.",
+    "pullHint": "Pull requests of the GitHub sources that detect them. The manager cannot write to them: take one over to have it finished.",
     "pullState": { "merged": "Merged", "draft": "Draft", "takenOver": "Taken over" },
     "emptyPulls": {
+      "attention": "No pull requests need attention.",
       "all": "No pull requests yet.",
       "new": "Nothing new.",
       "open": "No open pull requests without a ticket.",
@@ -1028,6 +1034,13 @@
     "botStep4Hint": "Keep the cursor and send it with the next call: you only get what is new. The bot posts replies and changes in its own system."
   },
   "issueAutomation": {
+    "notifications": "Manager notifications for issues and pull requests",
+    "notify": {
+      "off": "No automatic messages",
+      "inbox": "Include updates on the next turn",
+      "wake": "Wake for new items and send other updates on the next turn"
+    },
+    "notificationsHint": "Applies to new bundles. The team can always see pending items. This setting does not change permissions or cancel queued messages.",
     "label": "Issue automation",
     "description": "Optional and off by default: answers to the issue when something happens, PlainBoard as the issue's assignee, and the manager handling issues on its own.",
     "auto_reply": "Answer issues by template",
@@ -1057,7 +1070,7 @@
       "in_progress": "We are working on this pull request now.",
       "done": "This pull request has been finished. Thanks for contributing!"
     },
-    "manager_managesHint": "It may make tickets of issues, reply and edit the templates. Off: it only tells you about new issues and comments."
+    "manager_managesHint": "Allow replies, assignment, closing issues and editing templates. The manager can link issues to tickets independently."
   },
   "signals": {
     "title": "Inbox",

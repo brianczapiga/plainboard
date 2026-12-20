@@ -420,9 +420,9 @@ function ProjectWorkspace({
   // Signals waiting in the inbox: a small number at its menu entry, nothing while it is empty.
   const signalCounts = useSignalCounts(project.id);
   const signalCount = Object.values(signalCounts.data ?? {}).reduce((sum, n) => sum + (n ?? 0), 0);
-  // New issues nobody has looked at yet: a number at the menu entry.
+  // Opening an issue leaves it in the shared triage queue.
   const issueCount = useIssueCount(project.id).data;
-  const newIssues = issueCount?.new ?? 0;
+  const pendingIssues = issueCount?.attention ?? 0;
   const api: ShellApi = useMemo(
     () => ({
       project,
@@ -493,7 +493,7 @@ function ProjectWorkspace({
     label: t(`nav.${id}`),
     icon: VIEWS.find((v) => v.id === id)!.icon,
     marked: marked(id),
-    count: id === "signals" ? signalCount : id === "issues" ? newIssues : undefined,
+    count: id === "signals" ? signalCount : id === "issues" ? pendingIssues : undefined,
   });
   const reachable = views.map((v) => v.id);
   // Dashboards join the main navigation once the project has one, issues once it has any; until then they wait in the "…" menu.
