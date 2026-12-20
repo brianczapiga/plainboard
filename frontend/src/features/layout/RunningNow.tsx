@@ -162,13 +162,17 @@ function RowLine({ row: { agent, ticket, time, disconnected, busy }, onOpen }: {
   const { t } = useTranslation();
   const idle = !busy;
   const statusText = disconnected ? t("shell.runnerDisconnected") : t(`agentStatus.${agent.status}`);
-  const cls = "grid w-full grid-cols-[9px_minmax(0,1fr)_auto_auto] items-center gap-x-2 border-b border-line py-[7px] text-left hover:bg-sunk";
+  // "not connected" is long for the sidebar: name and status share the room instead of the name giving way.
+  const cls = clsx(
+    "grid w-full items-center gap-x-2 border-b border-line py-[7px] text-left hover:bg-sunk",
+    disconnected ? "grid-cols-[9px_minmax(0,auto)_auto_minmax(0,auto)]" : "grid-cols-[9px_minmax(0,1fr)_auto_auto]",
+  );
   const cells = (
     <>
       <AgentDot status={disconnected ? "idle" : agent.status} />
       <span className={clsx("truncate", idle && "text-fg-3")}>{agent.name}</span>
       <span className="text-fg-2">{ticket}</span>
-      <span className={clsx("min-w-7 text-right", idle ? "text-fg-3" : "text-fg-2")}>{idle ? statusText.toLowerCase() : time}</span>
+      <span className={clsx("min-w-7 text-right", disconnected && "truncate", idle ? "text-fg-3" : "text-fg-2")}>{idle ? statusText.toLowerCase() : time}</span>
     </>
   );
   return onOpen ? (
