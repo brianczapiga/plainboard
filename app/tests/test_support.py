@@ -150,6 +150,30 @@ def test_a_request_can_be_cancelled_and_polled(client, project):
     assert later["status"] == "cancelled" and later["answer"] == "" and later["finished_at"]
 
 
+def test_a_request_read_just_before_its_turn_ended_keeps_its_answer(client, project):
+    import asyncio
+
+    from plainboard.db import sessionmaker
+    from plainboard.models import SupportRequest
+    from sqlalchemy import select
+
+    runner, support = client.app_ref.state.runner, client.app_ref.state.runs.support
+    agent = make(client, project["id"])
+    runner.released = False
+    body = ask(client, agent["key"], "HOLD\nSAY late", wait=0).json()
+
+    async def read_then_end():
+        async with sessionmaker()() as s:
+            request = await s.scalar(select(SupportRequest).where(SupportRequest.public_id == body["id"]))
+            runner.released = True  # the turn ends after the request was read: no restart cut it off
+            while request.id in support._tasks:
+                await asyncio.sleep(0.01)
+            request = await support.current(s, request)
+            return request.status, request.answer
+
+    assert client.portal.call(read_then_end) == ("answered", "late")
+
+
 MSG = "/api/v1/support/messages"
 
 
