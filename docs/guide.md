@@ -638,11 +638,16 @@ manager, then its answer, waiting up to 50 seconds per call), `read_chat`, `list
 
 The token also works for the REST API (`Authorization: Bearer pbp_...`), except for making tokens and
 changing your account. The MCP server never accepts the browser login, so no other website can use
-it. Each token may send 120 requests a minute; every tool call is recorded (who, which tool, which
+it. Every tool call is recorded (who, which tool, which
 project, when; table `mcp_calls`, kept 90 days). Revoke a token and it stops at once; a person who is
 switched off has no working token. An admin can switch MCP and all personal tokens off in the same
 section. Clients that only sign in with OAuth (e.g. Claude's custom connectors in the browser) are not
 supported yet: use a client that can send a header, or `mcp-remote` as above.
+
+By default, each app process allows 120 requests to `/mcp` in a rolling 60 seconds per personal
+token. Sessions sharing a token share that allowance. Set
+`PLAINBOARD_MCP_RATE_LIMIT` to a positive integer to change it or to `0` to disable it, then restart
+the app with the new environment.
 
 ### Only the board, without agents
 
@@ -651,6 +656,28 @@ If your own AI client does all the work and PlainBoard is only the shared board,
 and models, the sidebar shows no warning about the runner and lists the team as *Not connected*, and the
 MCP server leaves out `chat`, `start_ticket` and `wait_for_reply`: your client tracks its work on the
 board and moves tickets itself. A ticket moved to *In progress* does not go to the manager.
+
+### Manage projects over MCP
+
+Set `PLAINBOARD_MCP_PROJECT_MANAGEMENT=true` to expose `create_project`, `update_project`, and `delete_project`. A client can create
+an empty board by supplying a name and optional description. Check for an existing project
+and confirm the proposed name and purpose with the user before creating one. The caller needs a write-enabled
+MCP connection and permission to create projects. The usual project limits apply. The tool
+returns the project ID and slug for later ticket calls. A repository is optional when setting
+up the board. An owner or admin with write access can use `update_project` to change the name
+or description. With the same permissions, `delete_project` takes the numeric ID from
+`list_projects` and permanently deletes that project and its board data. Agent workspaces
+are preserved.
+
+### Link external commits to a ticket
+
+An MCP client with ticket write access can call `attach_commit` with the project, ticket
+number, a repository identifier such as `git.example.com/team/repo`, and the full commit
+SHA. An optional HTTP(S) commit URL makes the reference clickable. The ticket displays
+the references, and `get_ticket` includes them. PlainBoard stores the reference without
+connecting to the repository. Use `detach_commit` with the same identifier and SHA to
+remove a link. Adds and removals are recorded on the ticket, and repeating either call
+leaves the same result.
 
 ## How work flows
 

@@ -37,6 +37,8 @@ services:
       # auto: PostgreSQL in the "db" below. An installation that has its data in SQLite stays on it until
       # you move it with one click in Settings (docs/guide.md, "PostgreSQL"). Or sqlite, or a PostgreSQL
       # server of yours: postgresql://user:password@host:5432/name.
+      PLAINBOARD_MCP_PROJECT_MANAGEMENT: ${PLAINBOARD_MCP_PROJECT_MANAGEMENT:-false}
+      PLAINBOARD_MCP_RATE_LIMIT: ${PLAINBOARD_MCP_RATE_LIMIT:-120}
       PLAINBOARD_DATABASE: ${PLAINBOARD_DATABASE:-auto}
       PLAINBOARD_RUNNER_URL: http://runner:8090
       PLAINBOARD_INTERNAL_URL: http://app:8080
