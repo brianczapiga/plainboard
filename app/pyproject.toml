@@ -24,7 +24,7 @@ dependencies = [
     "tzdata>=2024.1",
     # Semantic search (services/search, PostgreSQL with pgvector only): the local embedding model on the CPU.
     "onnxruntime>=1.18",
-    "tokenizers>=0.19,<1",
+    "tokenizers>=0.19,<2",
     "numpy>=1.26",
     "Pillow>=10",  # previews of attached pictures (services/thumbnails.py)
     "markdown-it-py>=3",  # doc sites (services/docs_render.py): pages rendered to HTML on the server, for search engines
