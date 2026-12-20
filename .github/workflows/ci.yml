@@ -67,7 +67,7 @@ jobs:
       # The image's slow layers (system packages, Chromium, the Codex CLI) change rarely and are taken
       # from what the last publish built (publish.yml writes this cache); only the code is built here.
       # No step log is cut short: a failing test's output comes from the build (see below).
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         with:
           driver-opts: env.BUILDKIT_STEP_LOG_MAX_SIZE=-1
       # The tests run inside the build, in a stage on top of the image, as its user with its home (as
@@ -80,7 +80,7 @@ jobs:
           test "$(grep -c ' AS runner$' "$file")" = 1
           printf '%s\n' '' 'FROM runner AS test' 'ENV HOME=/home/agent' 'WORKDIR /src/runner' 'RUN python -m pytest -q -n auto' >> "$file"
       - name: Build runner image and run its tests
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ${{ runner.temp }}/runner-ci.Dockerfile
