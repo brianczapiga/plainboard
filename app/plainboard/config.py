@@ -19,6 +19,7 @@ class Config(BaseSettings):
     database: str = ""
     uploads_dir: Path = Path("/uploads")
     static_dir: Path = Path("/app/static")
+    runnerless: bool = False
     runner_url: str = "http://runner:8090"
     # How the runner reaches this app (tool calls from agents).
     internal_url: str = "http://app:8080"
@@ -26,6 +27,8 @@ class Config(BaseSettings):
     oidc_mode: Literal["local", "linked", "native"] = "local"
     oidc_auto_redirect: bool = False
     oidc_issuer: str = ""
+    mcp_rate_limit: int = Field(default=120, ge=0)
+    mcp_project_management: bool = False
     mcp_oauth_resource: str = ""
     mcp_oauth_simplified: bool = False
     # How long an approved MCP connection may last, on its own OIDC session (not the browser's).
@@ -53,6 +56,9 @@ class Config(BaseSettings):
     preview_sandbox: bool = False  # without preview_origin, opt-in: the CSP sandbox (no access to PlainBoard, but a private preview loads nothing)
     secure_cookies: str = ""  # true | false; empty: Secure when the request came over HTTPS (also X-Forwarded-Proto)
     hsts: bool = True  # Strict-Transport-Security, only on responses over HTTPS
+    # Proxies (addresses or networks, comma separated) whose CF-Connecting-IP / X-Forwarded-For name the client
+    # (api/clients.py): rate limits of the login and of doc sites. Empty: this host and private networks.
+    trusted_proxies: str = ""
     allowed_origins: str = ""  # further origins (comma separated) whose pages may use the signed-in API and sockets
     adaptive_compression: bool = True
     automatic_landing_completion: bool = True

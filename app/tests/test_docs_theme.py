@@ -61,12 +61,12 @@ def test_the_preview_sees_a_draft_theme_and_an_unpublished_site_only_with_its_gr
     assert order["draft"] and order["task_number"] == 7
 
     client.cookies.clear()
-    assert client.get("/docs/handbook/").status_code == 404
+    assert client.get("/docs/handbook/").status_code == 401
     client.cookies.set(order["cookie"], order["token"])
     shown = client.get("/docs/handbook/")
     assert shown.status_code == 200 and "--accent:#123456" in shown.text and shown.headers["cache-control"] == "no-store"
     client.cookies.set(order["cookie"], "forged")
-    assert client.get("/docs/handbook/").status_code == 404
+    assert client.get("/docs/handbook/").status_code == 401
 
 
 def test_only_public_addresses_are_fetched(monkeypatch):

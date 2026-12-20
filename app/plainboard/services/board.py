@@ -10,7 +10,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import BinaryIO
 
-from sqlalchemy import event, func, inspect, or_, select, update
+from sqlalchemy import delete, event, func, inspect, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,6 +37,7 @@ from ..models import (
     Run,
     RunStatus,
     Task,
+    TaskCommitRef,
     TaskStatus,
     TaskTransition,
     Todo,
@@ -43,7 +46,7 @@ from ..models import (
     User,
     utcnow,
 )
-from ..schemas import AssignmentOut, AttachmentOut, CommentOut, DecisionOut, PublicBoard, PublicTask, TaskCreate, TaskDetail, TaskIssue, TaskOut, TaskUpdate
+from ..schemas import AssignmentOut, AttachmentOut, CommentOut, CommitRefCreate, CommitRefKey, CommitRefOut, DecisionOut, PublicBoard, PublicTask, TaskCreate, TaskDetail, TaskIssue, TaskOut, TaskUpdate
 from . import customer_texts, flow_log, ticket_state
 from . import mentions as mention_service
 from .errors import NotFound, ServiceError
@@ -535,6 +538,14 @@ async def open_assignments(session: AsyncSession, task_id: int) -> list[Assignme
     return list((await session.scalars(q)).all())
 
 
+async def worked_on(session: AsyncSession, task_ids: list[int]) -> set[int]:
+    """Tickets an assignment is working on right now (a running turn, not a queued one)."""
+    if not task_ids:
+        return set()
+    q = select(Run.task_id).where(Run.task_id.in_(task_ids), Run.assignment_id.is_not(None), Run.status == RunStatus.RUNNING)
+    return set(await session.scalars(q))
+
+
 async def list_tasks(
     session: AsyncSession,
     project_id: int,
@@ -680,9 +691,38 @@ async def task_outs(session: AsyncSession, tasks: list[Task]) -> list[TaskOut]:
     return out
 
 
+async def commit_refs(session: AsyncSession, task_id: int) -> list[CommitRefOut]:
+    rows = await session.scalars(select(TaskCommitRef).where(TaskCommitRef.task_id == task_id).order_by(TaskCommitRef.id))
+    return [CommitRefOut.model_validate(row) for row in rows]
+
+
+async def attach_commit(session: AsyncSession, task: Task, ref: CommitRefCreate, author: str) -> bool:
+    sha = ref.sha.lower()
+    insert = postgres_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    result = await session.scalar(insert(TaskCommitRef).values(
+        task_id=task.id, repository=ref.repository, sha=sha, url=str(ref.url) if ref.url else None,
+    ).on_conflict_do_nothing(index_elements=["task_id", "repository", "sha"]).returning(TaskCommitRef.id))
+    if result is None:
+        return False
+    await add_comment(session, task, f"Attached commit `{sha}` from `{ref.repository}`.", author_kind="system", author_name=author)
+    return True
+
+
+async def detach_commit(session: AsyncSession, task: Task, ref: CommitRefKey, author: str) -> bool:
+    sha = ref.sha.lower()
+    result = await session.scalar(delete(TaskCommitRef).where(
+        TaskCommitRef.task_id == task.id, TaskCommitRef.repository == ref.repository, TaskCommitRef.sha == sha,
+    ).returning(TaskCommitRef.id))
+    if result is None:
+        return False
+    await add_comment(session, task, f"Removed commit `{sha}` from `{ref.repository}`.", author_kind="system", author_name=author)
+    return True
+
+
 async def task_detail(session: AsyncSession, task: Task) -> TaskDetail:
     (base,) = await task_outs(session, [task])
     detail = TaskDetail.model_validate({**dict(base), "comments": [], "attachments": [], "assignments": [], "decisions": []})
+    detail.commit_refs = await commit_refs(session, task.id)
     detail.decisions = [DecisionOut.model_validate(d) for d in await list_decisions(session, task.id)]
     if state := await ticket_state.get(session, task.id):
         detail.state, detail.state_updated_at = state.text, state.updated_at

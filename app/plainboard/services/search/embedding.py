@@ -224,8 +224,13 @@ class LocalOnnxEmbedder(Embedder):
         import tokenizers
 
         tokenizer = tokenizers.Tokenizer.from_file(str(self.folder / "tokenizer.json"))
-        tokenizer.no_truncation()  # never cut silently: too long is split into windows (_windows)
-        tokenizer.no_padding()  # padded per batch, to its longest
+        # Split long inputs ourselves and pad per batch. In tokenizers 1.x settings must precede compilation.
+        if hasattr(tokenizer, "compile"):
+            tokenizer.truncation = tokenizer.padding = None
+            tokenizer = tokenizer.compile()
+        else:
+            tokenizer.no_truncation()
+            tokenizer.no_padding()
         options = onnxruntime.SessionOptions()
         options.graph_optimization_level = onnxruntime.GraphOptimizationLevel.ORT_ENABLE_ALL
         options.intra_op_num_threads = threads()
@@ -236,45 +241,47 @@ class LocalOnnxEmbedder(Embedder):
         self._pad = tokenizer.token_to_id("<pad>") or 0
         self._tokenizer, self._session = tokenizer, session
 
-    def _windows(self, text: str, encoding: Any, prefix: str) -> list[str]:
-        """A text (with its prefix, as encoded) longer than the model reads, as overlapping pieces that each
-        fit, cut at token boundaries, each with the prefix."""
-        spans = [o for o in encoding.offsets if o[1] > o[0] and o[0] >= len(prefix)]
-        size = self.card.max_tokens - 16  # room for the special tokens and the prefix
+    def _windows(self, ids: list[int], prefix: str) -> list[list[int]]:
+        """Split token IDs directly. Tokenizers 1.x no longer returns character offsets."""
+        # All bundled models wrap a single sequence in one start and one end token.
+        # A trailing space can tokenize differently in isolation from the word that follows it.
+        first_token = len(self._tokenizer.encode(prefix.rstrip()).ids) - 1 if prefix else 1
+        start, body, end = ids[:first_token], ids[first_token:-1], ids[-1:]
+        size = self.card.max_tokens - 16  # keep the existing window size and overlap
         step = size - min(WINDOW_OVERLAP, size // 4)
         out = []
-        for first in range(0, len(spans), step):
-            last = min(first + size, len(spans)) - 1
-            out.append(prefix + text[spans[first][0] : spans[last][1]])
-            if last == len(spans) - 1:
+        for first in range(0, len(body), step):
+            out.append(start + body[first : first + size] + end)
+            if first + size >= len(body):
                 break
         return out
 
     def _embed(self, texts: list[str], prefix: str) -> list[list[float]]:
         import numpy as np
 
-        texts = [prefix + t for t in texts]
-        encoded = list(self._tokenizer.encode_batch(texts))
-        owner = list(range(len(texts)))
-        for i, (text, enc) in enumerate(zip(texts, encoded[: len(texts)], strict=True)):
-            if len(enc.ids) > self.card.max_tokens:
+        encoded = []
+        owner = []
+        for i, enc in enumerate(self._tokenizer.encode_batch([prefix + t for t in texts])):
+            token_ids = enc.ids
+            if len(token_ids) > self.card.max_tokens:
                 self.split += 1
-                pieces = self._windows(text, enc, prefix)
-                encoded[i] = self._tokenizer.encode(pieces[0])
-                more = self._tokenizer.encode_batch(pieces[1:])
-                encoded += more
-                owner += [i] * len(more)
+                windows = self._windows(token_ids, prefix)
+                encoded.extend(windows)
+                owner.extend([i] * len(windows))
+            else:
+                encoded.append(token_ids)
+                owner.append(i)
         pooled = np.zeros((len(encoded), 0), dtype=np.float32)
         inputs = {i.name for i in self._session.get_inputs()}
-        order = sorted(range(len(encoded)), key=lambda k: len(encoded[k].ids))
+        order = sorted(range(len(encoded)), key=lambda k: len(encoded[k]))
         for start in range(0, len(order), BATCH):
             batch = order[start : start + BATCH]
-            width = max(len(encoded[k].ids) for k in batch)
+            width = max(len(encoded[k]) for k in batch)
             ids = np.full((len(batch), width), self._pad, dtype=np.int64)
             mask = np.zeros((len(batch), width), dtype=np.int64)
             for row, k in enumerate(batch):
-                n = len(encoded[k].ids)
-                ids[row, :n] = encoded[k].ids
+                n = len(encoded[k])
+                ids[row, :n] = encoded[k]
                 mask[row, :n] = 1
             feed = {"input_ids": ids, "attention_mask": mask}
             if "token_type_ids" in inputs:

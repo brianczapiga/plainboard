@@ -67,10 +67,11 @@ export function IssuesView({ focus }: { focus?: { id: number; n: number } }) {
   const pulls = kind === "pull";
   const hasPulls = pulls || !!sources.data?.some((s) => s.pulls);
 
+  // Showing one marks it as seen, so under "New" none is opened by itself: it would drop out of the list at once.
   useEffect(() => {
     if (!page.data || detail) return;
-    if (selected === null || !page.data.items.some((i) => i.id === selected)) setSelected(page.data.items[0]?.id ?? null);
-  }, [page.data, selected, detail]);
+    if (selected === null || !page.data.items.some((i) => i.id === selected)) setSelected(filter === "new" ? null : (page.data.items[0]?.id ?? null));
+  }, [page.data, selected, detail, filter]);
 
   const open = (id: number) => {
     setSelected(id);
@@ -365,6 +366,16 @@ function IssuePane({ id, onRemoved }: { id: number; onRemoved: () => void }) {
               <dd className="flex min-w-0 items-center gap-1">
                 <Checks checks={i.pull.checks} />
                 {t(`issues.checksState.${i.pull.checks}`)}
+              </dd>
+            </>
+          )}
+          {i.github_status && (
+            <>
+              <dt>{t("issues.githubStatus")}</dt>
+              <dd className="min-w-0 break-words">
+                {i.github_status.status}
+                {!i.github_status.sent && !i.github_status.error && ` · ${t("issues.githubStatusWaiting")}`}
+                {i.github_status.error && <span className="block text-you-fg">{i.github_status.error}</span>}
               </dd>
             </>
           )}

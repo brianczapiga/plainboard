@@ -292,9 +292,14 @@ services:
       PLAINBOARD_SECURE_COOKIES: ${PLAINBOARD_SECURE_COOKIES:-}
       PLAINBOARD_HSTS: ${PLAINBOARD_HSTS:-true}
       PLAINBOARD_ALLOWED_ORIGINS: ${PLAINBOARD_ALLOWED_ORIGINS:-}
+      PLAINBOARD_TRUSTED_PROXIES: ${PLAINBOARD_TRUSTED_PROXIES:-}
+      # Only the board, without agents: for your own AI client through MCP (docs/guide.md, "MCP server").
+      PLAINBOARD_RUNNERLESS: ${PLAINBOARD_RUNNERLESS:-false}
       # auto: PostgreSQL in the "db" below. An installation that has its data in SQLite stays on it until
       # you move it with one click in Settings (docs/guide.md, "PostgreSQL"). Or sqlite, or a PostgreSQL
       # server of yours: postgresql://user:password@host:5432/name.
+      PLAINBOARD_MCP_PROJECT_MANAGEMENT: ${PLAINBOARD_MCP_PROJECT_MANAGEMENT:-false}
+      PLAINBOARD_MCP_RATE_LIMIT: ${PLAINBOARD_MCP_RATE_LIMIT:-120}
       PLAINBOARD_DATABASE: ${PLAINBOARD_DATABASE:-auto}
       PLAINBOARD_RUNNER_URL: http://runner:8090
       PLAINBOARD_INTERNAL_URL: http://app:8080
@@ -395,6 +400,7 @@ The runner updates itself to PlainBoard's version. Should PlainBoard ask for it:
 | Change the look | The palette button: three designs, each light and dark |
 | Run it on a server | `.env`: a setup password (`PLAINBOARD_PASSWORD`), behind a reverse proxy with TLS: [guide](docs/guide.md#behind-a-reverse-proxy) |
 | Use another port than 8080 | `.env`: `PLAINBOARD_PORT=9000` |
+| Use only the board, with your own AI client through MCP | `.env`: `PLAINBOARD_RUNNERLESS=true`: [guide](docs/guide.md#only-the-board-without-agents) |
 | Let agents work in a folder on your machine | `.env`: `PLAINBOARD_WORKSPACES_DIR`, then **Project settings → Advanced → Shared folder** |
 
 `.env` is optional: a file next to your `docker-compose.yml`. [`.env.example`](.env.example) explains each line. The [guide](docs/guide.md) walks

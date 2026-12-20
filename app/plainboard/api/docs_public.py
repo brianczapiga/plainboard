@@ -4,8 +4,8 @@ in their project.
 - ``/docs/<slug>/[<version>/][<lang>/]<page path>``: the page as HTML (without a version: the site's default one, #126): the frontend's ``docs.html`` (a Vite entry of its own) with
   the page's title, description, canonical address and hreflang alternates in its head, the page and its navigation
   rendered in ``#docs-root`` (what search engines read) and ``window.__PB_DOCS__`` = {site, page} for the script;
-  without a frontend build a plain page. A private site without a signed-in reader: 401 with a sign-in form
-  (``sign_in``: true in the state). ``/docs/<slug>/sitemap.xml`` and ``robots.txt``.
+  without a frontend build a plain page. A private site without a signed-in reader: 401 with a neutral sign-in form
+  (``sign_in``: true in the state), the same for a slug of no site, so neither shows whether a site is there. ``/docs/<slug>/sitemap.xml`` and ``robots.txt``.
 - JSON under ``/api/public/docs/<slug>``: the site with its top level (``?lang=``), ``/nav?parent=&offset=&limit=``
   (children, page by page), ``/page?path=&lang=``, ``/search?q=&lang=``, ``/files/<id>``. ETag on every view. Each
   takes ``?release=<version slug>`` (none: the default version); the site's view names the version shown
@@ -36,12 +36,14 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from ..config import get_config
 from ..models import DocSite
 from ..security import SESSION_COOKIE
+from ..services import access
 from ..services import board as board_service
 from ..services import docs as docs_service
 from ..services import docs_custom, docs_domains, docs_theme
 from ..services import docs_public as public
 from ..services.errors import NotFound, ServiceError
 from .deps import Runs, Session
+from .clients import client_address
 from .guard import _hosts, _netloc, is_https
 
 log = logging.getLogger(__name__)
@@ -58,8 +60,7 @@ DOMAIN_PATHS = ("/api/auth/login", "/api/auth/logout")  # what a site's own doma
 
 
 def _client(request: Request) -> str:
-    forwarded = request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for", "").split(",")[0]
-    return forwarded.strip() or (request.client.host if request.client else "?")
+    return client_address(request)
 
 
 def _limit(limit: public.RateLimit, request: Request) -> None:
@@ -86,8 +87,14 @@ async def _site(session, request: Request, slug: str) -> DocSite:  # noqa: ANN00
         found = await session.scalar(select(DocSite).where(DocSite.slug == slug))
         if found is not None and found.id == grant.site_id:
             return found
-    site = await public.served(session, slug)
-    await public.may_read(session, site, request.cookies.get(SESSION_COOKIE), request.headers.get("authorization"))
+    cookie, authorization = request.cookies.get(SESSION_COOKIE), request.headers.get("authorization")
+    try:
+        site = await public.served(session, slug)
+    except NotFound:
+        if await access.principal(session, cookie, authorization) is None:  # as for a private site: whether one is there stays unsaid
+            raise ServiceError("Sign in to read this documentation.", 401) from None
+        raise
+    await public.may_read(session, site, cookie, authorization)
     return site
 
 
@@ -254,8 +261,7 @@ async def html_page(slug: str, path: str, request: Request, session: Session) ->
         found = await _site(session, request, slug)
     except ServiceError as exc:
         if exc.status_code == 401:
-            site_ = await public.served(session, slug)
-            return HTMLResponse(public.sign_in_page(template, site_), status_code=401, headers={"Cache-Control": "no-store"})
+            return HTMLResponse(public.sign_in_page(template), status_code=401, headers={"Cache-Control": "no-store"})
         return PlainTextResponse(str(exc), status_code=exc.status_code)
     base = _base(request, found)
     site_url = _origin(request) + base

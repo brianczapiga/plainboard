@@ -1,5 +1,5 @@
 """The manager's issue tools (#252, services/issues.py): issues of outside systems, read and turned into linked
-tickets. Replying, assigning and changing reply templates only where the project allows it (manager_manages)."""
+tickets. Replying, assigning, closing and changing reply templates only where the project allows it (manager_manages)."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ async def list_issues(ctx: ToolContext, args: ListIssuesArgs) -> str:
         extra = "".join((
             ", merged" if pull.get("merged") else ", draft" if pull.get("draft") else "",
             f", checks {pull['checks']}" if pull.get("checks") else "",
-            f", ticket #{tasks[i.task_id].number}" if i.task_id in tasks else "", f", {i.comment_count} comments" if i.comment_count else "", ", new" if not i.seen else "",
+            f", ticket #{tasks[i.task_id].number}" if i.task_id in tasks else "", f", {i.comment_count} comments" if i.comment_count else "", ", new" if issue_service.is_new(i) else "",
         ))  # fmt: skip
         lines.append(f"- {i.id} {sources[i.source_id].name} #{i.number or i.external_id} {truncate(i.title, 100)} ({i.author or '?'}, {i.state}{extra})")
     end = args.offset + len(found)
@@ -131,6 +131,24 @@ async def assign_issue(ctx: ToolContext, args: AssignIssueArgs) -> str:
     await issue_service.assign(ctx.session, issue, "PlainBoard")
     await ctx.session.commit()
     return f"Assignee queued for issue {issue.id}."
+
+
+class CloseIssueArgs(BaseModel):
+    issue_id: int
+    comment: str = Field(default="", max_length=20000, description="Closing comment posted first (Markdown)")
+    reason: Literal["completed", "not_planned"] = "completed"
+
+
+@tool(
+    "close_issue", "Close a GitHub issue in its source, after get_issue showed it is really resolved. Only if the project allows it.",
+    CloseIssueArgs, roles=(MANAGER,),
+)  # fmt: skip
+async def close_issue(ctx: ToolContext, args: CloseIssueArgs) -> str:
+    _allowed(ctx)
+    issue = await issue_service.get(ctx.session, ctx.project.id, args.issue_id)
+    _not_pull(issue)
+    await issue_service.close(ctx.session, issue, reason=args.reason, text=args.comment, author=ctx.agent.name, transport=ctx.runs.issue_transport())
+    return f"Issue {issue.id} closed ({args.reason}){' with the comment' if args.comment.strip() else ''}."
 
 
 class IssueTemplatesArgs(BaseModel):

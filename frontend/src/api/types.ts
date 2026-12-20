@@ -276,6 +276,7 @@ export interface Comment {
   task_id: number;
   author_kind: "user" | "agent" | "system";
   author_agent_id: number | null;
+  author_name?: string | null;
   body: string;
   created_at: string;
 }
@@ -372,6 +373,7 @@ export interface Decision {
 }
 
 export interface TaskDetail extends Task {
+  commit_refs?: { repository: string; sha: string; url: string | null }[];
   /** Where the ticket stands, kept by PlainBoard from the reports; "" while it has only a few. */
   state: string;
   state_updated_at: string | null;
@@ -669,6 +671,7 @@ export interface Meta {
   /** All providers that are an endpoint, set up or not. */
   endpoints: ProviderInfo[];
   runner_ok: boolean;
+  runnerless: boolean;
   mcp_oauth_resource?: string;
   statuses: TaskStatus[];
   pinned_note_budget_chars: number;
@@ -1847,6 +1850,8 @@ export interface IssueDetail extends Issue {
   body: string;
   comments: IssueComment[];
   attachments: Attachment[];
+  /** GitHub's issue status PlainBoard last set from the linked ticket; `error`: GitHub refused it. */
+  github_status: { status: string; sent: boolean; error: string } | null;
 }
 
 export type IssueEvent = "accepted" | "in_progress" | "done";

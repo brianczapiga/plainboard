@@ -60,10 +60,11 @@ the first one, so closing early loses nothing.
 4. **Secrets**: keys and tokens for this project only.
 5. **People**: who works on it with you, if anyone.
 
-A new project starts with two tickets in *To Do*: the manager finds out with you what the project
-is about, and then proposes a team (which model plans, builds and reviews), how many agents work at
-once and how finished work lands, and sets it up once you agree. Write to the manager in the chat
-next to the board to begin; it knows of both tickets. After that, tell it what you want: it writes
+A new project starts with three tickets in *To Do*: the manager finds out with you what the project
+is about, then proposes a team (which model plans and builds, and a reviewer only where it helps),
+how many agents work at once and how finished work lands, and sets it up once you agree. Last, it
+agrees code conventions and a modular structure with you and writes them where every agent reads
+them. Write to the manager in the chat next to the board to begin; it knows of all three tickets. After that, tell it what you want: it writes
 the tickets, creates the agents it needs, hands out the work and reports back.
 
 ## Everyday use
@@ -461,6 +462,14 @@ window open only for PlainBoard's own pages too. A request without either header
 `curl`, the public API with its key) is not affected. If another address of yours has to use the
 signed-in API, name it: `PLAINBOARD_ALLOWED_ORIGINS=https://other.example.com` (comma separated).
 
+**Sign-in and request sizes.** Wrong passwords slow down the address they come from: after five for
+a name, each further try waits twice as long (up to five minutes); from another address the person
+signs in as usual. An address gets 30 tries in five minutes. Before PlainBoard knows who sends a
+request, its body may have 1 MB; files and project files only after sign-in (agents' uploads with
+their run's token). The address of a request is the one of the other end, or the one a proxy names in
+`CF-Connecting-IP` or `X-Forwarded-For` when that proxy runs on the same host or in a private
+network. A proxy elsewhere: `PLAINBOARD_TRUSTED_PROXIES=203.0.113.10,198.51.100.0/24`.
+
 **Signing out** ends the session on the server: a copy of the login cookie is of no use afterwards.
 Changing your password signs out all other browsers.
 
@@ -630,7 +639,7 @@ manager, then its answer, waiting up to 50 seconds per call), `read_chat`, `list
 
 The token also works for the REST API (`Authorization: Bearer pbp_...`), except for making tokens and
 changing your account. The MCP server never accepts the browser login, so no other website can use
-it. Each token may send 120 requests a minute; every tool call is recorded (who, which tool, which
+it. Every tool call is recorded (who, which tool, which
 project, when; table `mcp_calls`, kept 90 days). Revoke a token and it stops at once; a person who is
 switched off has no working token. An admin can switch MCP and all personal tokens off in the same
 section.
@@ -691,6 +700,41 @@ Add this entry to `claude_desktop_config.json`:
 
 Claude Desktop's account-level remote connector uses Anthropic's network. Use the local
 adapter when PlainBoard is reachable only from your own network.
+
+By default, each app process allows 120 requests to `/mcp` in a rolling 60 seconds per personal
+token. Sessions sharing a token share that allowance. Set
+`PLAINBOARD_MCP_RATE_LIMIT` to a positive integer to change it or to `0` to disable it, then restart
+the app with the new environment.
+
+### Only the board, without agents
+
+If your own AI client does all the work and PlainBoard is only the shared board, set
+`PLAINBOARD_RUNNERLESS=true` in `.env` and run `docker compose up -d`. The setup then skips subscriptions
+and models, the sidebar shows no warning about the runner and lists the team as *Not connected*, and the
+MCP server leaves out `chat`, `start_ticket` and `wait_for_reply`: your client tracks its work on the
+board and moves tickets itself. A ticket moved to *In progress* does not go to the manager.
+
+### Manage projects over MCP
+
+Set `PLAINBOARD_MCP_PROJECT_MANAGEMENT=true` to expose `create_project`, `update_project`, and `delete_project`. A client can create
+an empty board by supplying a name and optional description. Check for an existing project
+and confirm the proposed name and purpose with the user before creating one. The caller needs a write-enabled
+MCP connection and permission to create projects. The usual project limits apply. The tool
+returns the project ID and slug for later ticket calls. A repository is optional when setting
+up the board. An owner or admin with write access can use `update_project` to change the name
+or description. With the same permissions, `delete_project` takes the numeric ID from
+`list_projects` and permanently deletes that project and its board data. Agent workspaces
+are preserved.
+
+### Link external commits to a ticket
+
+An MCP client with ticket write access can call `attach_commit` with the project, ticket
+number, a repository identifier such as `git.example.com/team/repo`, and the full commit
+SHA. An optional HTTP(S) commit URL makes the reference clickable. The ticket displays
+the references, and `get_ticket` includes them. PlainBoard stores the reference without
+connecting to the repository. Use `detach_commit` with the same identifier and SHA to
+remove a link. Adds and removals are recorded on the ticket, and repeating either call
+leaves the same result.
 
 ## How work flows
 

@@ -451,6 +451,7 @@ class Issue(Timestamps, Base):
     external_id: Mapped[str] = mapped_column(String(200))  # github: its number; api: the sender's id
     kind: Mapped[str] = mapped_column(String(10), default="issue")  # issue | pull (a GitHub pull request, #258)
     # pull: head, base, sha, draft, merged, checks (success|failure|pending|""), checks_etag, news (changes not told yet)
+    # (an issue's pull holds only news: ["ticket done"], its finished ticket not told yet, #266)
     pull: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     number: Mapped[str | None] = mapped_column(String(50))  # shown as #number
     title: Mapped[str] = mapped_column(String(300))
@@ -496,7 +497,7 @@ class IssueEvent(Base):
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     source_id: Mapped[int] = mapped_column(ForeignKey("issue_sources.id", ondelete="CASCADE"), index=True)
     issue_id: Mapped[int] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"), index=True)
-    kind: Mapped[str] = mapped_column(String(20))  # comment | ticket | assigned | state
+    kind: Mapped[str] = mapped_column(String(20))  # comment | ticket | assigned | state | status (GitHub's issue status, #269)
     data: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     done_at: Mapped[datetime | None] = mapped_column(DateTime)
@@ -928,6 +929,17 @@ class TaskTransition(Base):
     from_status: Mapped[str | None] = mapped_column(String(20))  # None: the ticket was created
     status: Mapped[str] = mapped_column(String(20))
     at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class TaskCommitRef(Base):
+    __tablename__ = "task_commit_refs"
+    __table_args__ = (UniqueConstraint("task_id", "repository", "sha"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"))
+    repository: Mapped[str] = mapped_column(String(255))
+    sha: Mapped[str] = mapped_column(String(64))
+    url: Mapped[str | None] = mapped_column(String(2083))
 
 
 class Comment(Base):

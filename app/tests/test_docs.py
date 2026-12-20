@@ -126,8 +126,8 @@ def test_a_public_site_is_served_without_login_as_html_json_and_search(client, p
     (secret,) = client.post(f"/api/projects/{pid}/docs/sites/{other['id']}/files", files=[("files", ("s.png", b"\x89PNG\r\n\x1a\nyy", "image/png"))]).json()
     client.cookies.clear()  # nobody signed in
 
-    assert client.get("/docs/handbook/").status_code == 404  # a draft is not there
-    assert client.get("/api/public/docs/handbook").status_code == 404
+    assert client.get("/docs/handbook/").status_code == 401  # a draft is not there: for a visitor alike a private site
+    assert client.get("/api/public/docs/handbook").status_code == 401
     sign_in(client, "admin", ADMIN_PASSWORD)
     client.patch(f"/api/projects/{pid}/docs/sites/{s['id']}", json={"published": True, "public": True})
     client.patch(f"/api/projects/{pid}/docs/sites/{other['id']}", json={"published": True, "public": True})
@@ -457,6 +457,8 @@ def test_a_private_site_is_only_for_people_of_its_project_also_at_its_domain(cli
     assert client.get("/api/public/docs/handbook").status_code == 401
     shown = client.get("/docs/handbook/internals")
     assert shown.status_code == 401 and "Secret architecture" not in shown.text and "/api/auth/login" in shown.text
+    assert "Handbook" not in shown.text  # neither its name nor whether it is there: a slug of no site answers alike
+    assert client.get("/docs/no-such-site/").text == shown.text and client.get("/api/public/docs/no-such-site").status_code == 401
     assert client.get("/api/public/docs/handbook/search", params={"q": "secret"}).status_code == 401
     as_friend(client, "stranger")
     assert client.get("/api/public/docs/handbook").status_code == 404

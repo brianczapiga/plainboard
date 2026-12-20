@@ -47,6 +47,9 @@ CHUNK_CHARS = 200_000
 # (system prompt, tool definitions, memory) cannot be compressed.
 MIN_GROWTH_TOKENS = 4000
 EARLY_FROM = 80_000
+CONDENSE_PASSES = 2
+# A memory this far past its budget (one from before it had one) is shortened before the next fresh session.
+OVERSIZED_SUMMARY = 2 * prompts.SUMMARY_MAX_CHARS
 
 
 def should_compress(context_tokens: int, base_tokens: int, limit: int) -> bool:
@@ -237,6 +240,12 @@ class ContextManager:
             if len(uncovered) > keep:
                 await self.compress(session, agent, conv, before_id=message_id)
                 uncovered = await self._uncovered(session, conv, before_id=message_id, text_only=True)
+            elif len(conv.summary or "") > OVERSIZED_SUMMARY:
+                try:
+                    await self.compress(session, agent, conv, before_id=message_id)
+                except Exception as exc:  # the turn still goes on with the long memory
+                    log.warning("Shortening the memory of agent %s failed: %s", agent.id, str(exc)[:200])
+                uncovered = await self._uncovered(session, conv, before_id=message_id, text_only=True)
         recent = [(m.role, prompts.with_attachments(m.content, (m.meta or {}).get("attachments"))) for m in uncovered[-keep:]] if keep else []
         # New session (first turn or after compression): fresh briefing with the current state.
         current = sections()
@@ -301,7 +310,7 @@ class ContextManager:
         keep = agent.keep_recent_messages
         cutoff = texts[-keep].id if keep and len(texts) > keep else None
         to_summarize = [m for m in messages if cutoff is None or m.id < cutoff]
-        if not to_summarize:
+        if not to_summarize and (early_run or len(conv.summary or "") <= OVERSIZED_SUMMARY):
             return None
         # Never pull a new turn into an early summary or consume the requested verbatim tail.
         if early_run and (messages[-1].run_id != early_run.id or len(texts) <= keep):
@@ -314,7 +323,7 @@ class ContextManager:
         credentials = settings_service.credentials(values, account=account_service.fields(account))
         out = Summary(
             text=conv.summary or "",
-            until_id=to_summarize[-1].id,
+            until_id=to_summarize[-1].id if to_summarize else conv.summary_until_message_id,
             base_until=conv.summary_until_message_id,
             base_summary=conv.summary,
             tokens_before=conv.context_tokens,
@@ -322,24 +331,29 @@ class ContextManager:
         )
         provider, project_id, effort = agent.provider, agent.project_id, agent.summary_effort or values["default_summary_effort"] or None
         await session.commit()  # no transaction stays open while the summary model works
-        summary = conv.summary
-        for chunk in chunks:
+
+        async def complete(system_prompt: str, prompt: str) -> str:
             result = await self.runners.of(project_id).complete(
-                CompletionSpec(
-                    provider=provider,
-                    model=out.model,
-                    system_prompt=prompts.SUMMARY_SYSTEM,
-                    prompt=prompts.summary_prompt(summary, chunk),
-                    credentials=credentials,
-                    effort=effort,
-                )
+                CompletionSpec(provider=provider, model=out.model, system_prompt=system_prompt, prompt=prompt, credentials=credentials, effort=effort)
             )
-            summary = result.text.strip()
             out.calls += 1
             out.cost += result.cost_usd
             out.tokens_in += result.input_tokens
             out.tokens_out += result.output_tokens
-        out.text = summary or ""
+            return result.text.strip()
+
+        summary = conv.summary or ""
+        for chunk in chunks:
+            summary = prompts.keep_standing_instructions(summary, await complete(prompts.SUMMARY_SYSTEM, prompts.summary_prompt(summary, chunk)))
+        # Past its budget the memory is shortened by itself, keeping the user's standing instructions.
+        for _ in range(CONDENSE_PASSES):
+            if len(summary) <= prompts.SUMMARY_MAX_CHARS:
+                break
+            shorter = prompts.keep_standing_instructions(summary, await complete(prompts.CONDENSE_SYSTEM, prompts.condense_prompt(summary)))
+            if len(shorter) >= len(summary) or not shorter.strip():
+                break
+            summary = shorter
+        out.text = summary
         return out
 
     async def take_summary(self, session: AsyncSession, agent: Agent, conv: Conversation) -> bool:

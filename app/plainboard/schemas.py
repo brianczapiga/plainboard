@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from plainboard_protocol import LimitWindow
-from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, model_validator
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, PlainSerializer, model_validator
 
 from .models import ProjectRole
 
@@ -553,7 +553,7 @@ class ProjectCreate(BaseModel):
     account_id: int | None = None
     runner_id: int | None = None  # where it starts (None: the built-in runner); not sent: the owner's first allowed one
     repositories: list[RepositoryCreate] = Field(default_factory=list)
-    first_steps: bool = False  # start with the two tickets that set a new project up (services/projects.FIRST_STEPS)
+    first_steps: bool = False  # start with the three tickets that set a new project up (services/projects.FIRST_STEPS)
 
 
 class ProjectUpdate(BaseModel):
@@ -1161,10 +1161,17 @@ class IssueCommentOut(BaseModel):
     attachments: list[AttachmentOut] = Field(default_factory=list)
 
 
+class IssueGithubStatus(BaseModel):
+    status: str  # GitHub's issue status PlainBoard last set (#269): Backlog, Todo, In progress, In review
+    sent: bool
+    error: str = ""  # GitHub's refusal (no rights, no issue statuses in the repository)
+
+
 class IssueDetail(IssueOut):
     body: str
     comments: list[IssueCommentOut]
     attachments: list[AttachmentOut]
+    github_status: IssueGithubStatus | None = None
 
 
 class IssuePage(BaseModel):
@@ -1268,7 +1275,33 @@ class DecisionOut(ORM):
     created_at: UTCDateTime
 
 
+CommitRepository = Annotated[str, Field(max_length=255, pattern=r"^[A-Za-z0-9][A-Za-z0-9._~:/-]*$")]
+CommitSha = Annotated[str, Field(pattern=r"^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$")]
+
+
+class CommitRefKey(BaseModel):
+    repository: CommitRepository
+    sha: CommitSha
+
+
+class CommitRefCreate(CommitRefKey):
+    url: AnyHttpUrl | None = None
+
+    @model_validator(mode="after")
+    def no_credentials_in_url(self) -> "CommitRefCreate":
+        if self.url is not None and (self.url.username is not None or self.url.password is not None):
+            raise ValueError("Use a commit URL without credentials")
+        return self
+
+
+class CommitRefOut(ORM):
+    repository: str
+    sha: str
+    url: str | None
+
+
 class TaskDetail(TaskOut):
+    commit_refs: list[CommitRefOut] = Field(default_factory=list)
     # Where the ticket stands, kept by PlainBoard from the reports ("" while it has only a few).
     state: str = ""
     state_updated_at: UTCDateTime | None = None

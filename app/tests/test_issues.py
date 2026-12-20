@@ -7,7 +7,7 @@ from datetime import timedelta
 
 import httpx
 from conftest import idle, wait_for
-from test_flow import chat, manager_of, runner
+from test_flow import chat, flow_events, manager_of, runner
 from test_signals import bearer, inbox_of, manager_tool
 
 API = "/api/v1/issues"
@@ -128,6 +128,20 @@ def gh_transport(calls: list, *, fail: bool = False):
         return httpx.Response(404, json={"message": "Not Found"})
 
     return httpx.MockTransport(handle)
+
+
+def test_one_closed_before_anyone_saw_it_is_not_new_in_the_counter_nor_the_list(client, project):
+    """The menu's counter and the "New" list agree: a pull request merged before the user looked showed as 1 (#265)."""
+    pid = project["id"]
+    key = source(client, pid, kind="api", name="Bot")["secret"]
+    for n in ("1", "2"):
+        assert client.post(API, json={"external_id": n, "title": f"Issue {n}"}, headers=bearer(key)).status_code == 201
+    assert client.post(API, json={"external_id": "2", "title": "Issue 2", "state": "closed"}, headers=bearer(key)).status_code == 200
+    page = client.get(f"/api/projects/{pid}/issues?filter=all").json()
+    assert {i["title"]: i["new"] for i in page["items"]} == {"Issue 1": True, "Issue 2": False} and page["counts"]["new"] == 1
+    assert [i["title"] for i in client.get(f"/api/projects/{pid}/issues?filter=new").json()["items"]] == ["Issue 1"]
+    assert client.get(f"/api/projects/{pid}/issues/count").json()["new"] == 1
+    assert client.get(f"/api/projects/{pid}/issue-sources").json()[0]["new_count"] == 1
 
 
 def test_github_is_read_with_etags_and_written_only_through_the_outbox(client, project):
@@ -425,7 +439,7 @@ def test_issues_deleted_on_github_go_and_a_person_removes_one_that_stays_away_wh
     state.update(open=[10], repo=False)
     calls.clear()
     tick(client, 61)
-    assert ("GET", "/repos/o/r") in calls and not any(p.startswith("/repos/o/r/issues/") and p[-1].isdigit() for _, p in calls)
+    assert ("GET", "/repos/o/r") in calls and not any(m == "GET" and p.startswith("/repos/o/r/issues/") and p[-1].isdigit() for m, p in calls)
     assert len(client.get(f"/api/projects/{pid}/issues?filter=all").json()["items"]) == 4
 
     # Readable: the deleted and missing ones go, the closed one is updated, the linked ticket stays without its link.
@@ -447,3 +461,141 @@ def test_issues_deleted_on_github_go_and_a_person_removes_one_that_stays_away_wh
     state["updated"][10] = "2099-01-01T00:00:00Z"
     tick(client, 156)
     assert {i["number"] for i in client.get(f"/api/projects/{pid}/issues?filter=all").json()["items"]} == {"10", "11"}
+
+
+def test_a_finished_tickets_open_issue_is_told_to_the_manager_who_closes_it_where_allowed(client, project):
+    """#266: an open issue whose linked ticket is done comes in the manager's note (not a pull request's, not a
+    closed issue's) and wakes him; close_issue closes it on GitHub only where the project lets him write."""
+    pid = project["id"]
+    client.patch(f"/api/projects/{pid}", json={"github_token": "ghp_test"})
+    manager = manager_of(client, pid)
+    fake = runner(client)
+    calls: list = []
+    state: dict = {}
+    inner = pulls_transport(calls, state)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path in ("/repos/o/r/issues/7", "/repos/o/r/issues/7/comments") and request.method in ("PATCH", "POST"):
+            calls.append((request.method, request.url.path, None, request.content.decode()))
+            if state.get("forbidden"):
+                return httpx.Response(403, json={"message": "Resource not accessible by integration"})
+            return httpx.Response(200 if request.method == "PATCH" else 201, json={"id": 950, "html_url": "https://github.com/o/r/issues/7#c950", "state": "closed"})
+        return inner.handler(request)
+
+    client.app_ref.state.issues.transport = httpx.MockTransport(handle)
+    source(client, pid, kind="github", repo="o/r", name="Main repo", pulls=True)
+    key = source(client, pid, kind="api", name="Helpdesk")["secret"]
+    cookies = dict(client.cookies)
+    client.cookies.clear()
+    assert client.post(API, json={"external_id": "h-1", "title": "Old question", "state": "closed"}, headers=bearer(key)).status_code == 201
+    assert client.post(API, json={"external_id": "h-2", "title": "Open question"}, headers=bearer(key)).status_code == 201
+    client.cookies.update(cookies)
+    tick(client)
+    wait_for(lambda: idle(client, pid))
+    every = {i["title"]: i for kind in ("issue", "pull") for i in client.get(f"/api/projects/{pid}/issues?filter=all&kind={kind}").json()["items"]}
+    crash, pr, old, helpdesk = every["Crash"], every["Add dark mode"], every["Old question"], every["Open question"]
+    tasks = [client.post(f"/api/projects/{pid}/issues/{i['id']}/ticket", json={}).json() for i in (crash, old, helpdesk)]
+    tasks.append(client.post(f"/api/projects/{pid}/issues/{pr['id']}/take-over").json())
+    for task in tasks:
+        assert client.patch(f"/api/tasks/{task['id']}", json={"status": "done"}).json()["status"] == "done"
+    wait_for(lambda: idle(client, pid))
+
+    turns = len(fake.specs)
+    assert tick(client, 31) == 1
+    note = [t for t in inbox_of(client, manager["id"]) if "ticket is done" in t][-1]
+    assert f"- {crash['id']} Main repo #7 Crash (ticket #{tasks[0]['number']})" in note and "close_issue" in note
+    assert f"{helpdesk['id']} Helpdesk" in note and "Old question" not in note and "Add dark mode" not in note
+    wait_for(lambda: idle(client, pid) and len(fake.specs) > turns)  # it wakes him
+    assert "ticket is done" in fake.specs[turns].prompt
+    assert tick(client, 45) == 0  # told once
+
+    # Only where the project lets him write; never a pull request nor an api source; GitHub's refusal comes back.
+    close = 'TOOL close_issue {"issue_id": %d%s}'
+    assert "manager_manages is off" in manager_tool(client, pid, close % (crash["id"], ""))
+    client.put(f"/api/projects/{pid}/issue-settings", json={"manager_manages": True})
+    assert "read only" in manager_tool(client, pid, close % (pr["id"], ""))
+    assert "cannot close it there" in manager_tool(client, pid, close % (helpdesk["id"], ""))
+    state["forbidden"] = True
+    refused = manager_tool(client, pid, close % (crash["id"], ""))
+    assert "GitHub did not close" in refused and "403" in refused and "Resource not accessible" in refused
+    assert client.get(f"/api/projects/{pid}/issues/{crash['id']}").json()["state"] == "open"
+    state["forbidden"] = False
+    calls.clear()
+    done = manager_tool(client, pid, close % (crash["id"], ', "comment": "Fixed in the last release.", "reason": "not_planned"'))
+    assert "closed (not_planned) with the comment" in done
+    assert [(m, p, json.loads(b)) for m, p, _, b in calls] == [
+        ("POST", "/repos/o/r/issues/7/comments", {"body": "Fixed in the last release."}),
+        ("PATCH", "/repos/o/r/issues/7", {"state": "closed", "state_reason": "not_planned"}),
+    ]
+    detail = client.get(f"/api/projects/{pid}/issues/{crash['id']}").json()
+    assert detail["state"] == "closed" and detail["comments"][-1]["body"] == "Fixed in the last release." and detail["comments"][-1]["sent"] is True
+    assert "already closed" in manager_tool(client, pid, close % (crash["id"], ""))
+
+
+def test_a_linked_tickets_status_becomes_the_github_issues_status_the_last_one_only(client, project):
+    """#269: an open GitHub issue gets its linked ticket's status as GitHub's issue status, once it settled (quick changes
+    send only the last); done sends nothing (the manager closes it). GitHub's refusals hold up nothing and show."""
+    pid = project["id"]
+    client.patch(f"/api/projects/{pid}", json={"github_token": "ghp_test"})
+    calls: list = []
+    state: dict = {}
+    inner = pulls_transport(calls, state)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "PATCH" and request.url.path == "/repos/o/r/issues/7":
+            wanted = json.loads(request.content)["status"]
+            calls.append(("PATCH", wanted, request.headers.get("x-github-api-version")))
+            if state.get("status") == "forbidden":
+                return httpx.Response(403, json={"message": "Resource not accessible by integration"})
+            status = None if state.get("status") == "off" else {"id": 3, "name": wanted, "category": "started"}
+            return httpx.Response(200, json={"number": 7, "state": "open", "status": status})
+        if request.method == "POST" and request.url.path == "/repos/o/r/issues/7/comments":
+            return httpx.Response(201, json={"id": 902, "html_url": "x"})
+        return inner.handler(request)
+
+    client.app_ref.state.issues.transport = httpx.MockTransport(handle)
+    source(client, pid, kind="github", repo="o/r")
+    tick(client)
+    (crash,) = client.get(f"/api/projects/{pid}/issues").json()["items"]
+    task = client.post(f"/api/projects/{pid}/issues/{crash['id']}/ticket", json={}).json()
+    detail = lambda: client.get(f"/api/projects/{pid}/issues/{crash['id']}").json()  # noqa: E731
+    assert detail()["github_status"] == {"status": "Backlog", "sent": False, "error": ""}
+
+    def status(to: str) -> None:
+        assert client.patch(f"/api/tasks/{task['id']}", json={"status": to}).json()["status"] == to
+        wait_for(lambda: idle(client, pid))
+        tick(client)  # the watcher follows it
+
+    def sent(minutes: float) -> list:
+        calls.clear()
+        tick(client, minutes)
+        return [c for c in calls if c[0] == "PATCH"]
+
+    status("todo")
+    status("in_progress")
+    assert sent(0) == []  # not settled yet
+    assert sent(2) == [("PATCH", "In progress", "2026-03-10")]  # Backlog and Todo never went
+    assert detail()["github_status"] == {"status": "In progress", "sent": True, "error": ""}
+    status("review")
+    status("in_progress")
+    assert sent(4) == []  # GitHub has it already
+
+    # No issue statuses in the repository (GitHub ignores it) and no rights: shown, in the flow log, a reply still goes.
+    state["status"] = "off"
+    status("review")
+    assert sent(6) == [("PATCH", "In review", "2026-03-10")]
+    assert "issue statuses are not on" in detail()["github_status"]["error"]
+    state["status"] = "forbidden"
+    status("todo")
+    client.post(f"/api/projects/{pid}/issues/{crash['id']}/reply", json={"body": "Thanks"})
+    assert sent(8) == [("PATCH", "Todo", "2026-03-10")]
+    shown = detail()
+    assert "403" in shown["github_status"]["error"] and shown["github_status"]["sent"] is False and shown["comments"][-1]["sent"] is True
+    failed = [e for e in flow_events(client, pid) if e["kind"] == "issue.status_failed"]
+    assert [(e["data"]["status"], "403" in e["data"]["error"]) for e in failed] == [("In review", False), ("Todo", True)]
+
+    # Done sends nothing and drops what still waits.
+    state["status"] = ""
+    status("in_progress")
+    status("done")
+    assert sent(10) == [] and detail()["github_status"]["status"] == "In review"  # the last one GitHub answered

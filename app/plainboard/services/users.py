@@ -12,8 +12,11 @@ person must know, so nobody else can claim a fresh installation.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+import math
 import re
 import time
+from collections import OrderedDict, deque
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,10 +29,74 @@ from .errors import NotFound, ServiceError
 
 USERNAME = re.compile(r"^[a-z0-9][a-z0-9._-]{1,58}$")
 MIN_PASSWORD = 8
-# Wrong passwords for one name: after this many within the window, further tries wait.
-MAX_FAILURES, FAILURE_WINDOW_SECONDS = 8, 300
-_failures: dict[str, list[float]] = {}
 _NOBODY = hash_password("nobody signs in with this")
+# Wrong passwords for a name from one address: a few are free, then each try waits twice as long as
+# the one before. Only that address waits: whoever guesses from elsewhere never locks the person out.
+FREE_FAILURES, MAX_WAIT_SECONDS, FAILURE_MEMORY_SECONDS = 5, 300, 3600
+# Passwords checked per address (an IPv6 address by its /64), and hashes for names nobody has in all:
+# guessing and the cost of the hash (scrypt, 16 MB) stay bounded however many names are tried.
+ADDRESS_TRIES, UNKNOWN_HASHES, TRIES_WINDOW_SECONDS = 30, 300, 300
+TRACKED = 10_000  # names and addresses kept; beyond that the one used longest ago is forgotten
+
+
+class SignInBrake:
+    def __init__(self) -> None:
+        self.failures: OrderedDict[tuple[str, str], tuple[int, float]] = OrderedDict()  # (name, address): count, last
+        self.tries: OrderedDict[str, deque[float]] = OrderedDict()
+        self.unknown: deque[float] = deque()
+        self.hash_seconds = 0.05  # how long a check took last: an unknown name over the limit waits as long
+
+    @staticmethod
+    def network(address: str) -> str:
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            return address
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False)) if ip.version == 6 else str(ip)
+
+    def wait(self, username: str, address: str, now: float) -> int:
+        """Seconds until this address may try this name again."""
+        count, last = self.failures.get((username, address), (0, 0.0))
+        if not count or now - last > FAILURE_MEMORY_SECONDS or count < FREE_FAILURES:
+            return 0
+        return max(0, math.ceil(last + min(2 ** (count - FREE_FAILURES), MAX_WAIT_SECONDS) - now))
+
+    def try_from(self, address: str, now: float) -> bool:
+        """Counts a try of this address; False: it has had its tries of the window."""
+        tries = self.tries.pop(address, None) or deque()
+        while tries and now - tries[0] > TRIES_WINDOW_SECONDS:
+            tries.popleft()
+        self._keep(self.tries, address, tries)
+        if len(tries) >= ADDRESS_TRIES:
+            return False
+        tries.append(now)
+        return True
+
+    def succeeded(self, username: str, address: str) -> None:
+        self.failures.pop((username, address), None)
+        if tries := self.tries.get(address):
+            tries.pop()
+
+    def failed(self, username: str, address: str, now: float) -> None:
+        count, last = self.failures.pop((username, address), (0, 0.0))
+        self._keep(self.failures, (username, address), (1 if now - last > FAILURE_MEMORY_SECONDS else count + 1, now))
+
+    def may_hash_unknown(self, now: float) -> bool:
+        while self.unknown and now - self.unknown[0] > TRIES_WINDOW_SECONDS:
+            self.unknown.popleft()
+        if len(self.unknown) >= UNKNOWN_HASHES:
+            return False
+        self.unknown.append(now)
+        return True
+
+    @staticmethod
+    def _keep(table: OrderedDict, key, value) -> None:
+        table[key] = value  # newest last
+        while len(table) > TRACKED:
+            table.popitem(last=False)
+
+
+_brake = SignInBrake()
 
 
 def clean_username(value: str) -> str:
@@ -98,22 +165,30 @@ async def setup(session: AsyncSession, username: str, name: str, password: str, 
     return user
 
 
-async def authenticate(session: AsyncSession, username: str, password: str) -> User:
-    """The user for a name and password. The answer is the same for a wrong name and a wrong password."""
+async def authenticate(session: AsyncSession, username: str, password: str, address: str = "?") -> User:
+    """The user for a name and password, tried from ``address`` (api/clients.py). The answer is the same
+    for a wrong name and a wrong password."""
     username = username.strip().lower()
+    address = _brake.network(address)
     now = time.monotonic()
-    recent = [t for t in _failures.get(username, []) if now - t < FAILURE_WINDOW_SECONDS]
-    if len(recent) >= MAX_FAILURES:
-        raise ServiceError("Too many wrong passwords. Wait a few minutes.", 429)
+    if wait := _brake.wait(username, address, now):
+        raise ServiceError(f"Too many wrong passwords. Try again in {wait} seconds.", 429, {"Retry-After": str(wait)})
+    if not _brake.try_from(address, now):
+        raise ServiceError("Too many sign-in attempts. Try again in a few minutes.", 429, {"Retry-After": str(TRIES_WINDOW_SECONDS)})
     user = await session.scalar(select(User).where(User.username == username))
-    # A hash is checked also when the name is unknown: the answer takes as long either way.
-    ok = await asyncio.to_thread(verify_password, password, user.password_hash if user else _NOBODY)
+    # A hash is checked also when the name is unknown: the answer takes as long either way. Beyond the
+    # limit for unknown names it only waits as long as a check takes.
+    started = time.monotonic()
+    if user is not None or _brake.may_hash_unknown(now):
+        ok = await asyncio.to_thread(verify_password, password, user.password_hash if user else _NOBODY)
+        _brake.hash_seconds = time.monotonic() - started
+    else:
+        ok = False
+        await asyncio.sleep(_brake.hash_seconds)
     if user is None or not ok or not user.enabled:
-        if len(_failures) > 5000:  # names nobody has: forget them rather than grow
-            _failures.clear()
-        _failures[username] = [*recent, now]
+        _brake.failed(username, address, time.monotonic())
         raise ServiceError("Wrong user name or password.", 401)
-    _failures.pop(username, None)
+    _brake.succeeded(username, address)
     return user
 
 

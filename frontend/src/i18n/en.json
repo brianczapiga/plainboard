@@ -560,6 +560,7 @@
     "customerMissing": "Missing in: {{languages}}",
     "customerMissingTab": "Not written in this language yet",
     "customerDefaultHint": "Default language: without a title here, customers don't see this ticket in any language.",
+    "commitReferences": "Commit references",
     "handToManager": "Hand to manager",
     "withManager": "Manager is on it",
     "handToManagerHint": "The manager splits the ticket into clear assignments for the right agents.",
@@ -921,6 +922,8 @@
     "back": "Issues",
     "openedBy": "Opened",
     "assignee": "Assignee",
+    "githubStatus": "Status on GitHub",
+    "githubStatusWaiting": "being set",
     "linkedTo": "Linked to ticket #{{number}}",
     "toTicket": "Make a ticket",
     "toTicketHint": "Makes a ticket in the backlog with the issue's text and keeps the two linked.",
@@ -1438,6 +1441,7 @@
   },
   "shell": {
     "runningNow": "Running now",
+    "runnerDisconnected": "Not connected",
     "nobodyWorking": "Nobody is working",
     "idleMore_one": "+{{count}} idle",
     "idleMore_other": "+{{count}} idle",
@@ -2436,6 +2440,7 @@
       "warning": "Warning",
       "caution": "Caution"
     },
+    "privateTitle": "Private documentation",
     "privateHint": "This documentation is private. Sign in with your PlainBoard account.",
     "username": "Username",
     "password": "Password",
