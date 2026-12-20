@@ -208,7 +208,7 @@ async def _outs(session, project_id: int, items: list[Issue]) -> list[IssueOut]:
     for i in items:
         source, task = sources[i.source_id], tasks.get(i.task_id or 0)
         out.append(IssueOut(
-            id=i.id, source_id=i.source_id, source_name=source.name, source_kind=source.kind, number=i.number, title=i.title, state=i.state, new=not i.seen,
+            id=i.id, source_id=i.source_id, source_name=source.name, source_kind=source.kind, number=i.number, title=i.title, state=i.state, new=issue_service.is_new(i),
             author=i.author, url=i.url, labels=i.labels or [], assignee=i.assignee, comment_count=i.comment_count, task_id=i.task_id,
             task_number=task.number if task else None, task_status=task.status if task else None,
             created_at=i.external_created_at or i.created_at, updated_at=i.external_updated_at or i.updated_at, kind=i.kind,

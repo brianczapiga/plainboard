@@ -130,6 +130,20 @@ def gh_transport(calls: list, *, fail: bool = False):
     return httpx.MockTransport(handle)
 
 
+def test_one_closed_before_anyone_saw_it_is_not_new_in_the_counter_nor_the_list(client, project):
+    """The menu's counter and the "New" list agree: a pull request merged before the user looked showed as 1 (#265)."""
+    pid = project["id"]
+    key = source(client, pid, kind="api", name="Bot")["secret"]
+    for n in ("1", "2"):
+        assert client.post(API, json={"external_id": n, "title": f"Issue {n}"}, headers=bearer(key)).status_code == 201
+    assert client.post(API, json={"external_id": "2", "title": "Issue 2", "state": "closed"}, headers=bearer(key)).status_code == 200
+    page = client.get(f"/api/projects/{pid}/issues?filter=all").json()
+    assert {i["title"]: i["new"] for i in page["items"]} == {"Issue 1": True, "Issue 2": False} and page["counts"]["new"] == 1
+    assert [i["title"] for i in client.get(f"/api/projects/{pid}/issues?filter=new").json()["items"]] == ["Issue 1"]
+    assert client.get(f"/api/projects/{pid}/issues/count").json()["new"] == 1
+    assert client.get(f"/api/projects/{pid}/issue-sources").json()[0]["new_count"] == 1
+
+
 def test_github_is_read_with_etags_and_written_only_through_the_outbox(client, project):
     pid = project["id"]
     client.patch(f"/api/projects/{pid}", json={"github_token": "ghp_test"})
