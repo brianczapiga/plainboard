@@ -1,5 +1,5 @@
 """GitHub's REST API for issue sources (#252, services/issues.py): issues and comments of a repository read with
-ETags (a 304 costs no rate limit), a comment written, an assignee set. Only HTTP, no database; every failure is a
+ETags (a 304 costs no rate limit), a comment written, an assignee set, an issue closed. Only HTTP, no database; every failure is a
 ``GitHubError`` that the caller records on the source and retries later, never one that stops other work."""
 
 from __future__ import annotations
@@ -144,6 +144,9 @@ class GitHub:
 
     async def assign(self, repo: str, number: str, login: str) -> None:
         await self._send("POST", f"/repos/{repo}/issues/{number}/assignees", json={"assignees": [login]})
+
+    async def close(self, repo: str, number: str, reason: str = "completed") -> dict[str, Any]:
+        return dict((await self._send("PATCH", f"/repos/{repo}/issues/{number}", json={"state": "closed", "state_reason": reason})).json())
 
 
 

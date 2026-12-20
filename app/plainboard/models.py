@@ -451,6 +451,7 @@ class Issue(Timestamps, Base):
     external_id: Mapped[str] = mapped_column(String(200))  # github: its number; api: the sender's id
     kind: Mapped[str] = mapped_column(String(10), default="issue")  # issue | pull (a GitHub pull request, #258)
     # pull: head, base, sha, draft, merged, checks (success|failure|pending|""), checks_etag, news (changes not told yet)
+    # (an issue's pull holds only news: ["ticket done"], its finished ticket not told yet, #266)
     pull: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     number: Mapped[str | None] = mapped_column(String(50))  # shown as #number
     title: Mapped[str] = mapped_column(String(300))

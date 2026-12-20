@@ -461,3 +461,72 @@ def test_issues_deleted_on_github_go_and_a_person_removes_one_that_stays_away_wh
     state["updated"][10] = "2099-01-01T00:00:00Z"
     tick(client, 156)
     assert {i["number"] for i in client.get(f"/api/projects/{pid}/issues?filter=all").json()["items"]} == {"10", "11"}
+
+
+def test_a_finished_tickets_open_issue_is_told_to_the_manager_who_closes_it_where_allowed(client, project):
+    """#266: an open issue whose linked ticket is done comes in the manager's note (not a pull request's, not a
+    closed issue's) and wakes him; close_issue closes it on GitHub only where the project lets him write."""
+    pid = project["id"]
+    client.patch(f"/api/projects/{pid}", json={"github_token": "ghp_test"})
+    manager = manager_of(client, pid)
+    fake = runner(client)
+    calls: list = []
+    state: dict = {}
+    inner = pulls_transport(calls, state)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path in ("/repos/o/r/issues/7", "/repos/o/r/issues/7/comments") and request.method in ("PATCH", "POST"):
+            calls.append((request.method, request.url.path, None, request.content.decode()))
+            if state.get("forbidden"):
+                return httpx.Response(403, json={"message": "Resource not accessible by integration"})
+            return httpx.Response(200 if request.method == "PATCH" else 201, json={"id": 950, "html_url": "https://github.com/o/r/issues/7#c950", "state": "closed"})
+        return inner.handler(request)
+
+    client.app_ref.state.issues.transport = httpx.MockTransport(handle)
+    source(client, pid, kind="github", repo="o/r", name="Main repo", pulls=True)
+    key = source(client, pid, kind="api", name="Helpdesk")["secret"]
+    cookies = dict(client.cookies)
+    client.cookies.clear()
+    assert client.post(API, json={"external_id": "h-1", "title": "Old question", "state": "closed"}, headers=bearer(key)).status_code == 201
+    assert client.post(API, json={"external_id": "h-2", "title": "Open question"}, headers=bearer(key)).status_code == 201
+    client.cookies.update(cookies)
+    tick(client)
+    wait_for(lambda: idle(client, pid))
+    every = {i["title"]: i for kind in ("issue", "pull") for i in client.get(f"/api/projects/{pid}/issues?filter=all&kind={kind}").json()["items"]}
+    crash, pr, old, helpdesk = every["Crash"], every["Add dark mode"], every["Old question"], every["Open question"]
+    tasks = [client.post(f"/api/projects/{pid}/issues/{i['id']}/ticket", json={}).json() for i in (crash, old, helpdesk)]
+    tasks.append(client.post(f"/api/projects/{pid}/issues/{pr['id']}/take-over").json())
+    for task in tasks:
+        assert client.patch(f"/api/tasks/{task['id']}", json={"status": "done"}).json()["status"] == "done"
+    wait_for(lambda: idle(client, pid))
+
+    turns = len(fake.specs)
+    assert tick(client, 31) == 1
+    note = [t for t in inbox_of(client, manager["id"]) if "ticket is done" in t][-1]
+    assert f"- {crash['id']} Main repo #7 Crash (ticket #{tasks[0]['number']})" in note and "close_issue" in note
+    assert f"{helpdesk['id']} Helpdesk" in note and "Old question" not in note and "Add dark mode" not in note
+    wait_for(lambda: idle(client, pid) and len(fake.specs) > turns)  # it wakes him
+    assert "ticket is done" in fake.specs[turns].prompt
+    assert tick(client, 45) == 0  # told once
+
+    # Only where the project lets him write; never a pull request nor an api source; GitHub's refusal comes back.
+    close = 'TOOL close_issue {"issue_id": %d%s}'
+    assert "manager_manages is off" in manager_tool(client, pid, close % (crash["id"], ""))
+    client.put(f"/api/projects/{pid}/issue-settings", json={"manager_manages": True})
+    assert "read only" in manager_tool(client, pid, close % (pr["id"], ""))
+    assert "cannot close it there" in manager_tool(client, pid, close % (helpdesk["id"], ""))
+    state["forbidden"] = True
+    refused = manager_tool(client, pid, close % (crash["id"], ""))
+    assert "GitHub did not close" in refused and "403" in refused and "Resource not accessible" in refused
+    assert client.get(f"/api/projects/{pid}/issues/{crash['id']}").json()["state"] == "open"
+    state["forbidden"] = False
+    calls.clear()
+    done = manager_tool(client, pid, close % (crash["id"], ', "comment": "Fixed in the last release.", "reason": "not_planned"'))
+    assert "closed (not_planned) with the comment" in done
+    assert [(m, p, json.loads(b)) for m, p, _, b in calls] == [
+        ("POST", "/repos/o/r/issues/7/comments", {"body": "Fixed in the last release."}),
+        ("PATCH", "/repos/o/r/issues/7", {"state": "closed", "state_reason": "not_planned"}),
+    ]
+    detail = client.get(f"/api/projects/{pid}/issues/{crash['id']}").json()
+    assert detail["state"] == "closed" and detail["comments"][-1]["body"] == "Fixed in the last release." and detail["comments"][-1]["sent"] is True
+    assert "already closed" in manager_tool(client, pid, close % (crash["id"], ""))
