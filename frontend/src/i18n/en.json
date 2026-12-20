@@ -897,6 +897,8 @@
     "back": "Issues",
     "openedBy": "Opened",
     "assignee": "Assignee",
+    "githubStatus": "Status on GitHub",
+    "githubStatusWaiting": "being set",
     "linkedTo": "Linked to ticket #{{number}}",
     "toTicket": "Make a ticket",
     "toTicketHint": "Makes a ticket in the backlog with the issue's text and keeps the two linked.",

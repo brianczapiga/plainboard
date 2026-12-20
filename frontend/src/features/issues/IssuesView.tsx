@@ -369,6 +369,16 @@ function IssuePane({ id, onRemoved }: { id: number; onRemoved: () => void }) {
               </dd>
             </>
           )}
+          {i.github_status && (
+            <>
+              <dt>{t("issues.githubStatus")}</dt>
+              <dd className="min-w-0 break-words">
+                {i.github_status.status}
+                {!i.github_status.sent && !i.github_status.error && ` · ${t("issues.githubStatusWaiting")}`}
+                {i.github_status.error && <span className="block text-you-fg">{i.github_status.error}</span>}
+              </dd>
+            </>
+          )}
           {i.assignee && (
             <>
               <dt>{t("issues.assignee")}</dt>

@@ -10,7 +10,8 @@ repository the source names, else the project's or the installation's GitHub tok
 
 Nothing becomes a ticket by itself. The manager hears of new issues and comments in one note per bundle (every
 ``NOTE_EVERY``); a person or the manager turns an issue into a ticket (or links it to one). From then on its new
-comments and files go to the ticket too, and the ticket's status goes back to the source.
+comments and files go to the ticket too, and the ticket's status goes back to the source: an open GitHub issue gets it
+as its issue status (#269, GitHub's statuses are a preview there); done closes nothing, the manager does (``close``).
 
 What PlainBoard writes outside on its own is off by default and set per project (``Project.issue_settings``): replies
 from templates when an issue is taken up, worked on and done; PlainBoard as the issue's assignee once an agent works
@@ -45,6 +46,7 @@ from ..models import Assignment, Attachment, Issue, IssueComment, IssueEvent, Is
 from ..schemas import TaskCreate
 from ..security import decrypt, encrypt
 from . import board as board_service
+from . import flow_log
 from .docs_public import RateLimit
 from .errors import NotFound, ServiceError
 from .github_issues import GitHub, GitHubError, parse_time
@@ -86,6 +88,8 @@ MAX_CHECK_READS = 30  # open pull requests whose checks are read per poll (with 
 GONE_EVERY = timedelta(hours=1)  # a GitHub source looks this often for issues deleted there (#260)
 MAX_GONE_READS = 30  # known open issues missing from GitHub's open list, read one by one per look (the rest next time)
 MAX_REMOVED = 1000  # issues a person removed, remembered per source
+GITHUB_STATUS = {"backlog": "Backlog", "todo": "Todo", "in_progress": "In progress", "review": "In review"}  # a ticket's status as GitHub's (#269)
+STATUS_SETTLE = timedelta(minutes=1)  # a ticket's status goes to GitHub once it kept it this long: quick changes send only the last
 
 LIMITS = RateLimit(RATE)
 
@@ -687,6 +691,7 @@ async def to_ticket(
     issue.delivered_at = issue.delivered_at or now
     await session.commit()
     await _event(session, issue, source, "ticket", {"ticket": {"number": task.number, "status": task.status}})
+    await _github_status(session, issue, source, task.status)
     project = await session.get(Project, project_id)
     if text := template_text(settings(project), issue, "accepted", task):
         await reply(session, issue, text, author="PlainBoard")
@@ -741,8 +746,8 @@ async def unlink(session: AsyncSession, project_id: int, issue_id: int) -> None:
 
 
 async def _event(session: AsyncSession, issue: Issue, source: IssueSource, kind: str, data: dict[str, Any]) -> IssueEvent | None:
-    """An event for the source: GitHub only gets comments and assignees (the rest has no place there)."""
-    if source.kind == "github" and kind not in ("comment", "assigned"):
+    """An event for the source: GitHub only gets comments, assignees and issue statuses (the rest has no place there)."""
+    if source.kind == "github" and kind not in ("comment", "assigned", "status"):
         return None
     event = IssueEvent(project_id=issue.project_id, source_id=source.id, issue_id=issue.id, kind=kind, data=data)
     session.add(event)
@@ -771,6 +776,32 @@ async def assign(session: AsyncSession, issue: Issue, assignee: str = "") -> Non
     assert source is not None
     issue.assigned_at = utcnow()
     await _event(session, issue, source, "assigned", {"assignee": assignee or "PlainBoard"})
+
+
+async def _github_status(session: AsyncSession, issue: Issue, source: IssueSource, task_status: str) -> None:
+    """The linked ticket's status for an open GitHub issue (#269): only the latest waits to be sent, and nothing if
+    GitHub has it from PlainBoard already. Done sends nothing: the manager closes the issue (``close``, then GitHub's
+    status is "Done")."""
+    if source.kind != "github" or issue.kind != "issue" or issue.state != "open":
+        return
+    await session.execute(delete(IssueEvent).where(IssueEvent.issue_id == issue.id, IssueEvent.kind == "status", IssueEvent.done_at.is_(None)))
+    wanted = GITHUB_STATUS.get(str(task_status))
+    last = await status_of(session, issue)
+    if wanted and not (last and last["sent"] and last["status"] == wanted):
+        await _event(session, issue, source, "status", {"status": wanted})
+
+
+async def status_of(session: AsyncSession, issue: Issue) -> dict[str, Any] | None:
+    """What PlainBoard last set as the GitHub issue's status: sent yet, and GitHub's refusal if any (the issue's view shows it)."""
+    event = await session.scalar(select(IssueEvent).where(IssueEvent.issue_id == issue.id, IssueEvent.kind == "status").order_by(IssueEvent.id.desc()).limit(1))
+    if event is None:
+        return None
+    return {"status": str(event.data.get("status") or ""), "sent": event.done_at is not None and not event.error, "error": event.error}
+
+
+async def _status_failed(session: AsyncSession, event: IssueEvent, issue: Issue, error: str) -> None:
+    """GitHub refused a status: in the flow log (the issue's view shows it from the event)."""
+    await flow_log.record(session, issue.project_id, "issue.status_failed", commit=False, task_id=issue.task_id, issue_id=issue.id, status=event.data.get("status"), error=error[:300])
 
 
 CLOSE_REASONS = ("completed", "not_planned")
@@ -1034,10 +1065,13 @@ async def failed(session: AsyncSession, source_id: int, error: GitHubError | Exc
     publish(source.project_id)
 
 
-async def pending_pushes(session: AsyncSession) -> list[tuple[IssueEvent, Issue, IssueSource]]:
+async def pending_pushes(session: AsyncSession, now: datetime | None = None) -> list[tuple[IssueEvent, Issue, IssueSource]]:
+    """What waits for GitHub; a status only once it settled (``STATUS_SETTLE``)."""
+    settled = (now or utcnow()) - STATUS_SETTLE
     rows = await session.execute(
         select(IssueEvent, Issue, IssueSource).join(Issue, Issue.id == IssueEvent.issue_id).join(IssueSource, IssueSource.id == IssueEvent.source_id)
-        .where(IssueSource.kind == "github", IssueSource.enabled.is_(True), IssueEvent.done_at.is_(None), IssueEvent.tries < MAX_TRIES).order_by(IssueEvent.id).limit(50)
+        .where(IssueSource.kind == "github", IssueSource.enabled.is_(True), IssueEvent.done_at.is_(None), IssueEvent.tries < MAX_TRIES,
+               or_(IssueEvent.kind != "status", IssueEvent.created_at <= settled)).order_by(IssueEvent.id).limit(50)
     )  # fmt: skip
     return [(e, i, s) for e, i, s in rows.all()]
 
@@ -1055,6 +1089,16 @@ async def push(session: AsyncSession, event: IssueEvent, issue: Issue, source: I
         if source.login:
             await gh.assign(source.repo, number, source.login)
             issue.assignee = ", ".join(x for x in {*filter(None, issue.assignee.split(", ")), source.login})
+    elif event.kind == "status" and issue.task_id is not None and issue.state == "open":  # unlinked or closed since: nothing to set
+        wanted = str(event.data.get("status") or "")
+        got = await gh.set_status(source.repo, number, wanted)
+        if got != wanted:  # GitHub ignores a status where the repository has none: told, not tried again
+            error = f"GitHub kept the status {got!r}" if got else "GitHub set no status: issue statuses are not on for this repository (a GitHub preview)"
+            event.done_at, event.error = now, error
+            await _status_failed(session, event, issue, error)
+            await session.commit()
+            publish(issue.project_id)
+            return
     event.done_at, event.error = now, ""
     await session.commit()
     publish(issue.project_id)
@@ -1067,6 +1111,9 @@ async def push_failed(session: AsyncSession, event_id: int, error: Exception) ->
         return
     event.tries += 1
     event.error = str(error)[:300] or type(error).__name__
+    if event.kind == "status" and event.tries == 1 and (issue := await session.get(Issue, event.issue_id)) is not None:
+        await _status_failed(session, event, issue, event.error)
+        publish(issue.project_id)
     await session.commit()
 
 
@@ -1089,6 +1136,7 @@ async def follow_tickets(session: AsyncSession) -> int:
         before, issue.task_status = issue.task_status, task.status
         source = await session.get(IssueSource, issue.source_id)
         await _event(session, issue, source, "ticket", {"ticket": {"number": task.number, "status": task.status}})
+        await _github_status(session, issue, source, task.status)
         template = {TaskStatus.IN_PROGRESS: "in_progress", TaskStatus.DONE: "done"}.get(task.status)
         if template and before != task.status and (text := template_text(conf, issue, template, task)):
             await reply(session, issue, text, author="PlainBoard")
