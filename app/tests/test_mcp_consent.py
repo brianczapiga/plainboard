@@ -429,7 +429,7 @@ def test_the_session_is_only_extended_when_the_code_is_used(client, configure):
         from sqlalchemy import select
 
         from plainboard.models import UserSession
-        return await session.scalar(select(UserSession.expires_at))
+        return await session.scalar(select(UserSession.expires_at).where(UserSession.mcp.is_(True)))
 
     assert db(ends) <= utcnow() + timedelta(seconds=REQUEST_SECONDS)
 
