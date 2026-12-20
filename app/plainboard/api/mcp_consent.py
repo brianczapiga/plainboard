@@ -113,6 +113,8 @@ async def authorize(request: Request, session: Session):
 @router.get(mcp_oauth.START_PATH)
 async def start(request: Request, session: Session):
     request_id = request.query_params.get("request", "")
+    if not get_config().mcp_oauth_resource:
+        return _oauth_error("not_found", 404)
     if not await _enabled(session):
         return _failed("mcp_expired")
     grant = await mcp_oauth.pending(session, request_id, get_config())
@@ -143,6 +145,8 @@ class ConsentDone(BaseModel):
 async def _consenting(request: Request, session: Session, request_id: str):
     """The pending authorization this browser signed in for, its user and client; None: expired."""
     config = get_config()
+    if not config.mcp_oauth_resource:
+        raise ServiceError("Not found", 404)
     cookie = read_session_cookie(request.cookies.get(mcp_oauth.CONSENT_COOKIE))
     if not cookie or not await _enabled(session):
         return None

@@ -123,11 +123,20 @@ def _mb(count: int) -> int:
 async def _signed_in(conn: HTTPConnection) -> bool:
     from ..db import sessionmaker
     from ..security import SESSION_COOKIE
-    from ..services import access
+    from ..services import access, mcp_oauth
 
+    if conn.scope.get(access.MCP_PRINCIPAL_SCOPE) is not None:  # an MCP OAuth connection's call, in this process
+        return True
+    authorization = conn.headers.get("authorization")
     try:
         async with sessionmaker()() as session:
-            return await access.principal(session, conn.cookies.get(SESSION_COOKIE), conn.headers.get("authorization")) is not None
+            if await access.principal(session, conn.cookies.get(SESSION_COOKIE), authorization) is not None:
+                return True
+            # /mcp also takes an MCP OAuth access token (api/mcp_server.Endpoint).
+            config, (scheme, _, token) = get_config(), (authorization or "").partition(" ")
+            if conn.scope["path"] != "/mcp" or not config.mcp_oauth_resource or scheme.lower() != "bearer":
+                return False
+            return await mcp_oauth.authenticate(session, config, token.strip()) is not None
     except Exception:  # an OIDC provider that does not answer: not known to be signed in
         return False
 

@@ -139,6 +139,26 @@ def test_simplified_consent_skips_permission_picker(client, project, configure):
     assert call(client, tokens["access_token"], "create_ticket", project="demo-project", title="Allowed")[0]
 
 
+def test_oauth_connection_uploads_more_than_the_anonymous_body_limit(client, project, configure):
+    configure(simplified=True)
+    client.cookies.clear()
+    client_id = register(client)
+    location = start(client, client_id)
+    token = approve(client, location, client_id, "full")["access_token"]
+    assert call(client, token, "create_ticket", project="demo-project", title="Logs")[0]
+    ok, text = call(client, token, "upload_attachment", project="demo-project", number=1, filename="big.log", text="x" * (2 * 1024 * 1024))
+    assert ok, text
+
+
+def test_without_resource_mcp_oauth_is_not_there(client):
+    for path in ("/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server/mcp/oauth",
+                 "/mcp/oauth/authorize", "/mcp/oauth/sign-in?request=" + "a" * 43, "/api/auth/mcp/consent?request=x"):
+        assert client.get(ORIGIN + path, follow_redirects=False).status_code == 404, path
+    for path in ("/mcp/oauth/register", "/mcp/oauth/token", "/mcp/oauth/revoke"):
+        assert client.post(ORIGIN + path, data={"a": "b"}).status_code == 404, path
+    assert client.post(CONSENT, json={"request": "x", "decision": "deny"}).status_code == 404
+
+
 def test_consent_requires_the_browser_session_and_can_be_denied(client, configure):
     configure()
     client.cookies.clear()
