@@ -3,18 +3,18 @@ import { Download } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { Markdown } from "./Markdown";
+import { isMarkdownFile, isTextFile, looksBinary, MAX_TEXT_BYTES } from "../lib/textFiles";
+import { CodeBlock, Markdown } from "./Markdown";
 import { ErrorText, Modal, Spinner } from "./ui";
 
 interface FileRef {
   id: number;
   filename: string;
   content_type: string;
+  size?: number;
 }
 
-const isMarkdown = (file: FileRef) => /\.(md|markdown)$/i.test(file.filename) || file.content_type.startsWith("text/markdown");
-
-/** Link to an attachment. Markdown files open in the built-in viewer, everything else in the browser. */
+/** Link to an attachment. Text files (Markdown rendered, the rest as plain text) open in the built-in viewer, everything else in the browser. */
 export function AttachmentLink({
   file,
   download,
@@ -29,7 +29,7 @@ export function AttachmentLink({
   children: ReactNode;
 }) {
   const [viewing, setViewing] = useState(false);
-  if (!isMarkdown(file)) {
+  if (!isTextFile(file)) {
     return download ? (
       <a href={`/api/attachments/${file.id}?inline=false`} title={title} className={className}>
         {children}
@@ -45,21 +45,28 @@ export function AttachmentLink({
       <button type="button" onClick={() => setViewing(true)} title={title} className={`text-left ${className ?? ""}`}>
         {children}
       </button>
-      {viewing && <MarkdownViewer file={file} onClose={() => setViewing(false)} />}
+      {viewing && <TextViewer file={file} onClose={() => setViewing(false)} />}
     </>
   );
 }
 
-function MarkdownViewer({ file, onClose }: { file: FileRef; onClose: () => void }) {
+function TextViewer({ file, onClose }: { file: FileRef; onClose: () => void }) {
   const { t } = useTranslation();
   const content = useQuery({
     queryKey: ["attachment-text", file.id],
-    queryFn: async () => {
+    queryFn: async (): Promise<{ text: string } | { refused: "fileTooLarge" | "fileNotText" }> => {
       const resp = await fetch(`/api/attachments/${file.id}`);
       if (!resp.ok) throw new Error(resp.statusText);
-      return resp.text();
+      // Chat files sent before their size was kept: the response tells it.
+      if (Number(resp.headers.get("content-length")) > MAX_TEXT_BYTES) {
+        void resp.body?.cancel();
+        return { refused: "fileTooLarge" };
+      }
+      const text = await resp.text();
+      return looksBinary(text) ? { refused: "fileNotText" } : { text };
     },
   });
+  const data = content.data;
 
   useEffect(() => {
     // Capture + stopPropagation: Escape closes only this view, not a modal listening on window.
@@ -94,7 +101,17 @@ function MarkdownViewer({ file, onClose }: { file: FileRef; onClose: () => void 
     >
       {content.isLoading && <Spinner />}
       {content.error && <ErrorText error={content.error} />}
-      {content.data !== undefined && <Markdown>{content.data}</Markdown>}
+      {data && "refused" in data && <p className="text-fg-2">{t(`common.${data.refused}`)}</p>}
+      {data && "text" in data &&
+        (isMarkdownFile(file) ? (
+          <Markdown>{data.text}</Markdown>
+        ) : (
+          <div className="prose-chat">
+            <CodeBlock text={data.text} alwaysCopy>
+              <code className="block whitespace-pre-wrap [overflow-wrap:anywhere]">{data.text}</code>
+            </CodeBlock>
+          </div>
+        ))}
     </Modal>,
     document.body,
   );

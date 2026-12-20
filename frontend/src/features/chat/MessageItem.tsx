@@ -141,8 +141,8 @@ function UserMessage({ message, details, manager }: { message: Message; details:
   );
 
   if (trigger === "chat") {
-    type Shown = { author: string | null; text: string; at: string; files: { id: number; filename: string; content_type: string }[] };
-    const files: { id: number; filename: string; content_type: string }[] = message.meta.attachments ?? [];
+    type Shown = { author: string | null; text: string; at: string; files: { id: number; filename: string; content_type: string; size?: number }[] };
+    const files: { id: number; filename: string; content_type: string; size?: number }[] = message.meta.attachments ?? [];
     // Messages that waited for the same turn: each with its writer, time and files. Older ones say it in the text.
     const parts: Shown[] = message.meta.parts
       ? message.meta.parts.map((p: { author: string | null; text: string; attachment_ids: number[]; at: string }) => ({
@@ -266,7 +266,7 @@ function Note({
   );
 }
 
-function MessageFiles({ files }: { files: { id: number; filename: string; content_type: string }[] }) {
+function MessageFiles({ files }: { files: { id: number; filename: string; content_type: string; size?: number }[] }) {
   const [viewing, setViewing] = useState<number | null>(null);
   const images = files.filter(isMediaFile);
   const others = files.filter((f) => !isMediaFile(f));

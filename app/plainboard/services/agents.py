@@ -244,7 +244,7 @@ async def send_files(session: AsyncSession, agent: Agent, files: list[Attachment
     """Show files in the agent's chat as a message of their own (images inline). Not part of the
     agent's context: it knows what it sent from its tool call."""
     conv = await conversation_for(session, agent.id)
-    meta = {"attachments": [{"id": f.id, "filename": f.filename, "content_type": f.content_type} for f in files]}
+    meta = {"attachments": [{"id": f.id, "filename": f.filename, "content_type": f.content_type, "size": f.size} for f in files]}
     message = Message(conversation_id=conv.id, role="assistant", kind="files", content="", meta=meta, run_id=run_id)
     session.add(message)
     await session.commit()

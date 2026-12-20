@@ -12,6 +12,8 @@
     "delete": "Delete",
     "download": "Download",
     "edit": "Edit",
+    "fileNotText": "This file is not plain text. Download it to open it.",
+    "fileTooLarge": "This file is too large to show here. Download it to open it.",
     "loading": "Loading…",
     "remove": "Remove",
     "save": "Save"
