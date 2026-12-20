@@ -27,7 +27,7 @@ from starlette.datastructures import UploadFile
 
 from ..models import Issue, IssueComment, IssueSource, Task
 from ..schemas import (
-    AttachmentOut, IssueCommentOut, IssueDetail, IssueIdsIn, IssueOut, IssuePage, IssueReplyIn, IssueSettingsIn, IssueSettingsOut, IssueSourceIn, IssueSourceOut,
+    AttachmentOut, IssueAttentionIn, IssueCommentOut, IssueDetail, IssueIdsIn, IssueOut, IssuePage, IssueReplyIn, IssueSettingsIn, IssueSettingsOut, IssueSourceIn, IssueSourceOut,
     IssueGithubStatus, IssuePull, IssueSourcePatch, IssueTicketIn, TaskOut,
 )  # fmt: skip
 from ..services import board as board_service
@@ -208,6 +208,7 @@ async def _outs(session, project_id: int, items: list[Issue]) -> list[IssueOut]:
     for i in items:
         source, task = sources[i.source_id], tasks.get(i.task_id or 0)
         out.append(IssueOut(
+            attention_since=i.attention_since if i.state == "open" and not i.task_id else None,
             id=i.id, source_id=i.source_id, source_name=source.name, source_kind=source.kind, number=i.number, title=i.title, state=i.state, new=issue_service.is_new(i),
             author=i.author, url=i.url, labels=i.labels or [], assignee=i.assignee, comment_count=i.comment_count, task_id=i.task_id,
             task_number=task.number if task else None, task_status=task.status if task else None,
@@ -219,7 +220,7 @@ async def _outs(session, project_id: int, items: list[Issue]) -> list[IssueOut]:
 
 @router.get("/projects/{project_id}/issues", response_model=IssuePage)
 async def list_issues(
-    project_id: int, session: Session, filter: str = Query(default="open", pattern="^(new|open|linked|closed|all)$"), source_id: int | None = None,
+    project_id: int, session: Session, filter: str = Query(default="open", pattern="^(attention|new|open|linked|closed|all)$"), source_id: int | None = None,
     q: str = Query(default="", max_length=200), offset: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=200),
     kind: str = Query(default="issue", pattern="^(issue|pull)$"),
 ) -> IssuePage:  # fmt: skip
@@ -229,8 +230,13 @@ async def list_issues(
 
 @router.get("/projects/{project_id}/issues/count")
 async def count_issues(project_id: int, session: Session) -> dict[str, int]:
-    c = await issue_service.counts(session, project_id, "")  # issues and pull requests
-    return {"new": c["new"], "open": c["open"], "total": c["open"] + c["closed"]}
+    return await issue_service.menu_counts(session, project_id)
+
+
+@router.put("/projects/{project_id}/issues/{issue_id}/attention", status_code=204)
+async def attention(project_id: int, issue_id: int, body: IssueAttentionIn, session: Session) -> Response:
+    await issue_service.set_attention(session, project_id, issue_id, body.pending)
+    return Response(status_code=204)
 
 
 @router.post("/projects/{project_id}/issues/seen", status_code=204)

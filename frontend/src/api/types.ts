@@ -1802,7 +1802,7 @@ export interface IssueSource {
 }
 
 /** The list filter: new = nobody has looked at it yet; linked = has a ticket. */
-export type IssueFilter = "all" | "new" | "open" | "linked" | "closed";
+export type IssueFilter = "attention" | "all" | "new" | "open" | "linked" | "closed";
 
 /** A pull request's state (#258). */
 export interface IssuePull {
@@ -1815,6 +1815,7 @@ export interface IssuePull {
 }
 
 export interface Issue {
+  attention_since: string | null;
   id: number;
   source_id: number;
   source_name: string;
@@ -1871,6 +1872,7 @@ export interface IssueSettings {
   auto_reply: boolean;
   templates: Record<IssueEvent, string>;
   set_assignee: boolean;
+  manager_notifications: "off" | "inbox" | "wake";
   manager_manages: boolean;
   /** Messages on pull requests: one is sent only while it has a text. */
   pull_templates: Record<IssueEvent, string>;

@@ -21,7 +21,7 @@ import {
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../api/client";
-import { qk, useIssueSources } from "../../api/queries";
+import { qk, useIssueCount, useIssueSources } from "../../api/queries";
 import type { Attachment, Issue, IssueDetail, IssueFilter, IssuePage, IssuePull, Task } from "../../api/types";
 import { AttachmentLink } from "../../components/AttachmentLink";
 import { Markdown } from "../../components/Markdown";
@@ -31,7 +31,7 @@ import { formatBytes, formatDateTime, timeAgo } from "../../lib/format";
 import { useShell } from "../layout/shell-context";
 
 const PAGE = 50;
-const FILTERS: IssueFilter[] = ["new", "open", "linked", "closed", "all"];
+const FILTERS: IssueFilter[] = ["attention", "new", "open", "linked", "closed", "all"];
 
 /** The issues of every connected source (#252): GitHub repositories and own systems that send them by API.
  *  Nothing becomes a ticket by itself; here the user (or the manager) makes one, and the two stay linked.
@@ -40,6 +40,9 @@ export function IssuesView({ focus }: { focus?: { id: number; n: number } }) {
   const { t } = useTranslation();
   const { project, isOwner, openProjectSettings } = useShell();
   const sources = useIssueSources(project.id);
+  const menu = useIssueCount(project.id).data;
+  const pendingPulls = menu?.pull_attention ?? 0;
+  const pendingIssues = (menu?.attention ?? 0) - pendingPulls;
   const [kind, setKind] = useState<Issue["kind"]>("issue");
   const [filter, setFilter] = useState<IssueFilter>(focus ? "all" : "open");
   const [sourceId, setSourceId] = useState("");
@@ -113,8 +116,8 @@ export function IssuesView({ focus }: { focus?: { id: number; n: number } }) {
                 setLimit(PAGE);
               }}
               options={[
-                { value: "issue", label: t("issues.kindIssues") },
-                { value: "pull", label: t("issues.kindPulls") },
+                { value: "issue", label: t("issues.kindIssues") + (pendingIssues ? ` · ${pendingIssues}` : "") },
+                { value: "pull", label: t("issues.kindPulls") + (pendingPulls ? ` · ${pendingPulls}` : "") },
               ]}
             />
           )}
@@ -171,6 +174,7 @@ export function IssuesView({ focus }: { focus?: { id: number; n: number } }) {
                   )}
                 </div>
                 <div className="flex items-center gap-1 text-fg-3">
+                  {issue.attention_since && <span className="shrink-0 font-semibold text-fg">{t("issues.filter.attention")}</span>}
                   <StateText issue={issue} />
                   {issue.pull?.checks && <Checks checks={issue.pull.checks} />}
                   <span className="min-w-0 truncate">
@@ -182,7 +186,7 @@ export function IssuesView({ focus }: { focus?: { id: number; n: number } }) {
                       {issue.comment_count}
                     </span>
                   )}
-                  <span className="ml-auto shrink-0 pl-1">{timeAgo(issue.updated_at)}</span>
+                  <span className="ml-auto shrink-0 pl-1">{timeAgo(filter === "attention" ? issue.attention_since : issue.updated_at)}</span>
                 </div>
               </button>
             </li>
@@ -347,6 +351,18 @@ function IssuePane({ id, onRemoved }: { id: number; onRemoved: () => void }) {
             <Badge key={l}>{l}</Badge>
           ))}
         </div>
+        {i.state === "open" && i.task_id === null && (
+          <div className="flex flex-wrap items-center gap-2 text-fg-3">
+            <span>{i.attention_since ? t("issues.waiting", { age: timeAgo(i.attention_since) }) : t("issues.acknowledged")}</span>
+            {canWrite && (
+              <Button disabled={busy} onClick={() => act(async () => {
+                await api.put(`/projects/${project.id}/issues/${id}/attention`, { pending: !i.attention_since });
+              })}>
+                {t(i.attention_since ? "issues.acknowledge" : "issues.restore")}
+              </Button>
+            )}
+          </div>
+        )}
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-fg-3">
           <dt>{t("issues.source")}</dt>
           <dd className="min-w-0 truncate">{i.source_name}</dd>

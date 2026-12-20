@@ -15,7 +15,7 @@ from .registry import MANAGER, ToolContext, ToolError, tool
 
 
 class ListIssuesArgs(BaseModel):
-    filter: Literal["new", "open", "linked", "closed", "all"] = "open"
+    filter: Literal["attention", "new", "open", "linked", "closed", "all"] = "open"
     kind: Literal["issue", "pull"] = Field(default="issue", description="pull: GitHub pull requests (take over and close; never write to them)")
     source_id: int | None = None
     query: str = Field(default="", max_length=200, description="Words in title or text, or a number")
@@ -23,7 +23,7 @@ class ListIssuesArgs(BaseModel):
     limit: int = Field(default=30, ge=1, le=100)
 
 
-@tool("list_issues", "Issues from GitHub and other sources, newest change first: compact lines.", ListIssuesArgs, roles=(MANAGER,))
+@tool("list_issues", "Issues from GitHub and other sources, newest change first: compact lines. attention: unlinked ones awaiting human triage, oldest first.", ListIssuesArgs, roles=(MANAGER,))
 async def list_issues(ctx: ToolContext, args: ListIssuesArgs) -> str:
     found, total = await issue_service.listing(ctx.session, ctx.project.id, issue_service.Filter(args.filter, args.source_id, args.query, kind=args.kind), args.offset, args.limit)
     if not found:

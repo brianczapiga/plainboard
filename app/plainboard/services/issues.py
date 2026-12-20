@@ -71,7 +71,7 @@ FIRST_COMMENTS = timedelta(days=7)  # the first read of a repository takes the c
 EVENTS_KEPT = timedelta(days=30)
 REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 GITHUB_URL = re.compile(r"github\.com[/:]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
-FILTERS = ("new", "open", "linked", "closed", "all")
+FILTERS = ("attention", "new", "open", "linked", "closed", "all")
 
 TEMPLATES = ("accepted", "in_progress", "done")
 DEFAULT_TEMPLATES = {
@@ -81,6 +81,7 @@ DEFAULT_TEMPLATES = {
 }
 DEFAULT_PULL_TEMPLATES = {name: "" for name in TEMPLATES}  # pull requests: each off until it has a text
 DEFAULT_SETTINGS: dict[str, Any] = {
+    "manager_notifications": "wake",
     "auto_reply": False, "templates": DEFAULT_TEMPLATES, "set_assignee": False, "manager_manages": False, "pull_templates": DEFAULT_PULL_TEMPLATES,
 }  # fmt: skip
 KINDS_OF_ISSUES = ("issue", "pull")
@@ -117,6 +118,8 @@ def settings(project: Project) -> dict[str, Any]:
 
 async def update_settings(session: AsyncSession, project: Project, changes: dict[str, Any]) -> dict[str, Any]:
     current = settings(project)
+    if "manager_notifications" in changes:
+        current["manager_notifications"] = changes["manager_notifications"]
     for name in ("auto_reply", "set_assignee", "manager_manages"):
         if changes.get(name) is not None:
             current[name] = bool(changes[name])
@@ -430,6 +433,14 @@ async def upsert_issue(session: AsyncSession, source: IssueSource, data: IssueIn
     elif title:
         issue.title = title
     before, merged_before = issue.state, bool((issue.pull or {}).get("merged"))
+    if state == "closed":
+        issue.attention_since = None
+    elif created:
+        issue.attention_since = issue.external_created_at
+    elif before == "closed":
+        require_attention(issue)
+    elif data.pull and data.pull.get("sha") and data.pull["sha"] != (issue.pull or {}).get("sha"):
+        require_attention(issue)
     if data.pull and issue.kind == "pull":
         issue.pull = {**(issue.pull or {}), **data.pull}
     if data.body or created:
@@ -465,6 +476,13 @@ async def find_issue(session: AsyncSession, source: IssueSource, external_id: st
     return issue
 
 
+def require_attention(issue: Issue) -> None:
+    """A later green run must not clear a pending comment, review or push."""
+    issue.attention_since = issue.attention_since or utcnow()
+    if (issue.pull or {}).get("checks_only"):
+        issue.pull = {k: v for k, v in issue.pull.items() if k != "checks_only"}
+
+
 async def add_incoming_comment(session: AsyncSession, issue: Issue, data: CommentIn, *, commit: bool = True) -> tuple[IssueComment, bool]:
     """A comment from the source; one with a known external id is updated. True: new. On a linked issue it goes
     to the ticket too."""
@@ -485,6 +503,8 @@ async def add_incoming_comment(session: AsyncSession, issue: Issue, data: Commen
         created_at=data.created_at or utcnow(), updated_at=data.updated_at or data.created_at or utcnow(),
     )  # fmt: skip
     session.add(comment)
+    if issue.state == "open":
+        require_attention(issue)
     await session.flush()
     issue.comment_count = await session.scalar(select(func.count(IssueComment.id)).where(IssueComment.issue_id == issue.id, IssueComment.outgoing.is_(False))) or 0
     if issue.task_id:
@@ -563,7 +583,9 @@ def _where(project_id: int, f: Filter) -> list[ColumnElement[bool]]:
     where: list[ColumnElement[bool]] = [Issue.project_id == project_id]
     if f.which not in FILTERS:
         raise ServiceError(f"filter: one of {', '.join(FILTERS)}.", 422)
-    if f.which == "new":  # as is_new
+    if f.which == "attention":
+        where.extend((Issue.state == "open", Issue.task_id.is_(None), Issue.attention_since.is_not(None)))
+    elif f.which == "new":  # as is_new
         where.extend((Issue.seen.is_(False), Issue.state == "open"))
     elif f.which == "open":
         where.append(Issue.state == "open")
@@ -583,16 +605,37 @@ def _where(project_id: int, f: Filter) -> list[ColumnElement[bool]]:
 
 
 async def listing(session: AsyncSession, project_id: int, f: Filter, offset: int = 0, limit: int = 50) -> tuple[list[Issue], int]:
-    """Newest change first, a page of them, and how many match."""
+    """Oldest pending first for attention, otherwise newest change first, a page of them, and how many match."""
     where = _where(project_id, f)
     total = await session.scalar(select(func.count(Issue.id)).where(*where)) or 0
-    found = await session.scalars(select(Issue).where(*where).order_by(Issue.external_updated_at.desc(), Issue.id.desc()).offset(offset).limit(limit))
+    order = Issue.attention_since.asc() if f.which == "attention" else Issue.external_updated_at.desc()
+    found = await session.scalars(select(Issue).where(*where).order_by(order, Issue.id.desc()).offset(offset).limit(limit))
     return list(found), total
+
+
+async def menu_counts(session: AsyncSession, project_id: int) -> dict[str, int]:
+    rows = await session.execute(
+        select(Issue.kind, Issue.state, Issue.seen, Issue.task_id.is_(None), Issue.attention_since.is_not(None), func.count(Issue.id))
+        .where(Issue.project_id == project_id)
+        .group_by(Issue.kind, Issue.state, Issue.seen, Issue.task_id.is_(None), Issue.attention_since.is_not(None))
+    )
+    out = dict(total=0, open=0, new=0, attention=0, pull_attention=0)
+    for kind, state, seen, unlinked, pending, n in rows:
+        out["total"] += n
+        if state == "open":
+            out["open"] += n
+            if not seen:
+                out["new"] += n
+            if pending and unlinked:
+                out["attention"] += n
+                if kind == "pull":
+                    out["pull_attention"] += n
+    return out
 
 
 async def counts(session: AsyncSession, project_id: int, kind: str = "issue") -> dict[str, int]:
     out = {}
-    for name in ("new", "open", "linked", "closed"):
+    for name in ("attention", "new", "open", "linked", "closed"):
         out[name] = await session.scalar(select(func.count(Issue.id)).where(*_where(project_id, Filter(name, kind=kind)))) or 0
     return out
 
@@ -621,6 +664,19 @@ async def tasks_of(session: AsyncSession, issues: Sequence[Issue]) -> dict[int, 
 
 async def source_names(session: AsyncSession, project_id: int) -> dict[int, IssueSource]:
     return {s.id: s for s in await sources(session, project_id)}
+
+
+async def set_attention(session: AsyncSession, project_id: int, issue_id: int, pending: bool) -> None:
+    issue = await get(session, project_id, issue_id)
+    if issue.state != "open" or issue.task_id:
+        raise ServiceError("Only open items without a ticket need triage.", 409)
+    if pending:
+        require_attention(issue)
+    else:
+        issue.attention_since = None
+        issue.seen = True
+    await session.commit()
+    publish(project_id)
 
 
 async def mark_seen(session: AsyncSession, project_id: int, ids: Sequence[int]) -> int:
@@ -738,6 +794,9 @@ async def unlink(session: AsyncSession, project_id: int, issue_id: int) -> None:
             attachment.task_id = None
     task_id = issue.task_id
     issue.task_id, issue.task_status = None, ""
+    if issue.state == "open":
+        issue.attention_since = None
+        require_attention(issue)
     await session.commit()
     await board_service.publish_task_id(session, task_id)
     publish(project_id)
@@ -837,6 +896,7 @@ async def close(session: AsyncSession, issue: Issue, *, reason: str = "completed
     except GitHubError as exc:
         raise ServiceError(f"GitHub did not close {what.lower()} {issue.id}{' (the comment was posted)' if text else ''}: {exc}", 502) from exc
     issue.state = "closed"
+    issue.attention_since = None
     if (issue.pull or {}).get("news"):  # a finished ticket's notice not told yet needs nobody any more
         if issue.kind == "pull":
             rest = [x for x in issue.pull["news"] if x != DONE_NEWS]
@@ -1005,6 +1065,11 @@ async def _sync_pulls(session: AsyncSession, source: IssueSource, gh: GitHub, et
         state = checks_state(runs)
         before = pull.get("checks", "")
         pull.update(checks=state, checks_etag=etag, checks_sha=pull["sha"])
+        if state == "failure" and before != state and not issue.attention_since:
+            issue.attention_since = utcnow()
+            pull["checks_only"] = True
+        elif state == "success" and pull.pop("checks_only", False):
+            issue.attention_since = None
         issue.pull = pull
         if state != before and state in ("success", "failure"):
             news(issue, "checks passed" if state == "success" else "checks failing")

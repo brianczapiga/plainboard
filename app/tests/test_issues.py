@@ -52,8 +52,8 @@ def test_a_bot_sends_issues_and_reads_back_replies_and_the_ticket_status(client,
     page = client.get(f"/api/projects/{pid}/issues").json()
     (item,) = page["items"]
     assert (item["title"], item["body"] if "body" in item else None, item["new"], item["comment_count"], item["labels"]) == ("Login broken on mobile", None, True, 1, ["bug"])
-    assert page["counts"] == {"new": 1, "open": 1, "linked": 0, "closed": 0}
-    assert client.get(f"/api/projects/{pid}/issues/count").json() == {"new": 1, "open": 1, "total": 1}
+    assert page["counts"] == {"attention": 1, "new": 1, "open": 1, "linked": 0, "closed": 0}
+    assert client.get(f"/api/projects/{pid}/issues/count").json() == {"attention": 1, "pull_attention": 0, "new": 1, "open": 1, "total": 1}
     detail = client.get(f"/api/projects/{pid}/issues/{item['id']}").json()
     assert detail["body"] == "It fails" and detail["comments"][0]["author"] == "ben" and detail["comments"][0]["attachments"][0]["filename"] == "shot.png"
     assert client.get(f"/api/projects/{pid}/issues?filter=new").json()["total"] == 0  # a person looked at it
@@ -232,7 +232,7 @@ def test_the_manager_hears_of_issues_in_bundles_and_makes_tickets_of_them(client
     assert task["labels"] == ["support"] and task["issue"]["id"] == ids[0]
 
     assert "1 issues marked seen" in manager_tool(client, pid, f'TOOL dismiss_issues {{"ids": {json.dumps(ids)}}}')
-    assert client.get(f"/api/projects/{pid}/issues/count").json() == {"new": 0, "open": 2, "total": 2}
+    assert client.get(f"/api/projects/{pid}/issues/count").json() == {"attention": 1, "pull_attention": 0, "new": 0, "open": 2, "total": 2}
 
 
 def test_a_wake_up_held_back_by_the_quiet_time_comes_later_while_the_note_is_unread(client, project):
@@ -319,7 +319,7 @@ def pulls_transport(calls: list, state: dict):
         if path == "/repos/o/r/issues":
             return httpx.Response(200, json=[{"number": 7, "title": "Crash", "state": "open", "updated_at": "2026-12-02T10:00:00Z"}, pr], headers={"etag": f'"i{merged}"'})
         if path == "/repos/o/r/issues/comments":
-            return httpx.Response(200, json=[{"id": 502, "issue_url": "https://api.github.com/repos/o/r/issues/8", "body": "Looks good", "user": {"login": "cat"},
+            return httpx.Response(200, json=[{"id": state.get("comment", 502), "issue_url": "https://api.github.com/repos/o/r/issues/8", "body": "Looks good", "user": {"login": "cat"},
                                               "created_at": "2026-12-02T12:00:00Z", "updated_at": "2026-12-02T12:00:00Z"}], headers={"etag": '"c1"'})  # fmt: skip
         if path == "/repos/o/r/pulls":
             if etag == '"p1"':
@@ -332,7 +332,7 @@ def pulls_transport(calls: list, state: dict):
             checks = state.get("checks", "in_progress")
             if etag == f'"k{checks}"':
                 return httpx.Response(304)
-            run = {"status": "completed", "conclusion": "success"} if checks == "success" else {"status": "in_progress", "conclusion": None}
+            run = {"status": "completed", "conclusion": checks} if checks in ("success", "failure") else {"status": "in_progress", "conclusion": None}
             return httpx.Response(200, json={"total_count": 1, "check_runs": [run]}, headers={"etag": f'"k{checks}"'})
         if request.method == "POST" and path == "/repos/o/r/issues/8/comments":
             return httpx.Response(201, json={"id": 901, "html_url": "x"})
@@ -366,6 +366,9 @@ def test_pull_requests_are_read_when_wanted_told_to_the_manager_and_taken_over_b
     note = [t for t in inbox_of(client, manager["id"]) if "Pull requests:" in t][-1]
     assert "Add dark mode" in note and "Never write" in note
 
+    assert client.get(f"/api/projects/{pid}/issues/count").json()["pull_attention"] == 1
+    assert client.put(f"/api/projects/{pid}/issues/{pr['id']}/attention", json={"pending": False}).status_code == 204
+
     # The manager reads them but never writes to them (taking one over is his too: see the next test).
     client.put(f"/api/projects/{pid}/issue-settings", json={"manager_manages": True})
     assert "dark-mode into main" in manager_tool(client, pid, f'TOOL get_issue {{"ids": [{pr["id"]}]}}')
@@ -379,6 +382,22 @@ def test_pull_requests_are_read_when_wanted_told_to_the_manager_and_taken_over_b
     assert f"Changed: {pr['id']} #8 checks passed." in inbox_of(client, manager["id"])[-1]
     assert client.get(f"/api/projects/{pid}/issues/{pr['id']}").json()["pull"]["checks"] == "success"
 
+    assert client.get(f"/api/projects/{pid}/issues/count").json()["pull_attention"] == 0
+    state["checks"] = "failure"
+    tick(client, 25)
+    assert client.get(f"/api/projects/{pid}/issues/count").json()["pull_attention"] == 1
+
+    state["checks"] = "success"
+    tick(client, 28)
+    assert client.get(f"/api/projects/{pid}/issues/count").json()["pull_attention"] == 0
+
+    # A new comment keeps the item pending even if the next rerun succeeds.
+    state["checks"] = "failure"
+    tick(client, 31)
+    state.update(checks="success", comment=503)
+    tick(client, 34)
+    assert client.get(f"/api/projects/{pid}/issues/count").json()["pull_attention"] == 1
+
     # Taken over by a person: a linked ticket, the manager told; only the set template goes to GitHub.
     put = client.put(f"/api/projects/{pid}/issue-settings", json={"pull_templates": {"accepted": "We take {title} over."}}).json()
     assert put["pull_templates"] == {"accepted": "We take {title} over.", "in_progress": "", "done": ""}
@@ -390,7 +409,7 @@ def test_pull_requests_are_read_when_wanted_told_to_the_manager_and_taken_over_b
     calls.clear()
     state["merged"] = True
     client.patch(f"/api/tasks/{task['id']}", json={"status": "in_progress"})  # no in_progress template: nothing sent
-    tick(client, 34)
+    tick(client, 46)
     posted = [json.loads(c[3])["body"] for c in calls if c[0] == "POST"]
     assert posted == ["We take Add dark mode over."]
     assert client.get(f"/api/projects/{pid}/issues/{pr['id']}").json()["pull"]["merged"] is True
@@ -656,3 +675,52 @@ def test_a_linked_tickets_status_becomes_the_github_issues_status_the_last_one_o
     status("in_progress")
     status("done")
     assert sent(10) == [] and detail()["github_status"]["status"] == "In review"  # the last one GitHub answered
+
+
+def test_attention_is_shared_and_independent_of_manager_delivery(client, project):
+    pid = project["id"]
+    base = f"/api/projects/{pid}"
+    key = source(client, pid, kind="api", name="Reports")["secret"]
+    manager = manager_of(client, pid)
+    wait_for(lambda: idle(client, pid))
+    turns = len(runner(client).specs)
+
+    def send(path, **data):
+        cookies = dict(client.cookies)
+        client.cookies.clear()
+        response = client.post(API + path, json=data, headers=bearer(key))
+        client.cookies.update(cookies)
+        assert response.is_success, response.text
+        return response.json()
+
+    def pending():
+        return client.get(base + "/issues?filter=attention").json()["items"]
+
+    assert client.put(base + "/issue-settings", json={"manager_notifications": "off"}).is_success
+    first = send("", external_id="a", title="First")["id"]
+    url = f"{base}/issues/{first}"
+    assert tick(client) == 0
+    assert client.get(url).json()["attention_since"]
+    assert pending()[0]["new"] is False
+    assert client.put(url + "/attention", json={"pending": False}).status_code == 204
+    assert pending() == []
+    assert client.put(base + "/issue-settings", json={"manager_notifications": "inbox"}).is_success
+    send("", external_id="b", title="Second")
+    assert tick(client, 11) == 1
+    note = inbox_of(client, manager["id"])[-1]
+    assert "Second" in note and "First" not in note
+    assert len(runner(client).specs) == turns
+    send("/a/comments", external_id="c", body="Follow up")
+    assert [x["title"] for x in pending()] == ["Second", "First"]
+    client.put(url + "/attention", json={"pending": False})
+    send("/a/comments", external_id="c", body="Follow up")
+    assert len(pending()) == 1
+    client.put(url + "/attention", json={"pending": True})
+    assert len(pending()) == 2
+    send("", external_id="a", state="closed")
+    assert len(pending()) == 1
+    send("", external_id="a", state="open")
+    assert len(pending()) == 2
+    assert client.post(url + "/ticket", json={}).is_success
+    assert len(pending()) == 1
+    assert client.put(url + "/attention", json={"pending": True}).status_code == 409
