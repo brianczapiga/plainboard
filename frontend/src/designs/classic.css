@@ -139,12 +139,12 @@
   font-weight: 600;
 }
 /* The strong element of a group is filled with the accent. */
-:is([data-design="classic"], [data-design="slop2gether"]) .plate {
+[data-design="classic"] .plate {
   background: var(--accent);
   color: #fff;
   font-weight: 500;
 }
-:is([data-design="classic"], [data-design="slop2gether"]) button.plate:hover:not(:disabled):not([aria-current]) {
+[data-design="classic"] button.plate:hover:not(:disabled):not([aria-current]) {
   background: var(--accent-hover);
 }
 :is([data-design="classic"], [data-design="slop2gether"]) button.plate:disabled {
