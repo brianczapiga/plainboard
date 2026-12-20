@@ -158,7 +158,7 @@ One corner: every `rounded-*` resolves to 2px. Fields and secondary buttons are 
 
 - **Buttons** (`Button`): primary is a plate, secondary is outlined, ghost is text that sinks on hover, danger looks like secondary (destroying something is not something that waits for the user, so it is not vermilion). Default variant is secondary. One primary per group.
 - **Page head** (`PageHead`): every view starts with the same 48px bar, title at the left, actions at the right, a hairline under it. The board and the chat header sit on the same line.
-- **Segmented** (`Segmented`): a choice between a few options as one joined control; the chosen option is the plate.
+- **Segmented** (`Segmented`): a choice between a few options as one pill on a `sunk` track (the one fully rounded control); the chosen option is a bold plate, the others muted text without a frame.
 - **For you** (`ForYou`): the vermilion plate with the count of waiting tickets. On desktop it sits at the top of the sidebar, on phones in the top bar; it lists the tickets behind it.
 - **Chat context column** (`ChatAside`): from 1280px the full-page chat shows, at its right, the waiting tickets as a list, the agent's assignments (for the manager: what it handed out) and the plan limits written out.
 - **Limit rings** (`LimitsRing`): under every composer, one 16px ring per subscription, filled to its fullest window, with the account's name; a click opens the windows, resets and forecast. Usage is always in view without scrolling. The ring is the one round mark of the system: track `line-2`, arc `fg-2`, `fg` from 75%, vermilion from 90%.

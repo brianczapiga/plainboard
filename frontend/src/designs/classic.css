@@ -151,6 +151,10 @@
   background: var(--line);
   color: var(--fg-3);
 }
+/* The chosen option of a Segmented is bold. */
+:is([data-design="classic"], [data-design="slop2gether"]) [data-part="segmented"] .plate {
+  font-weight: 700;
+}
 /* The ring that marks the chosen one of several options is the accent. */
 :is([data-design="classic"], [data-design="slop2gether"]) .ring-fg {
   --tw-ring-color: var(--accent);
