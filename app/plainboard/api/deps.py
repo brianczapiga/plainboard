@@ -45,7 +45,9 @@ async def authorize(request: Request) -> None:
         return
     async with sessionmaker()() as session:
         try:
-            who = await access.principal(session, request.cookies.get(SESSION_COOKIE), request.headers.get("authorization"))
+            who = request.scope.get(access.MCP_PRINCIPAL_SCOPE)
+            if who is None:
+                who = await access.principal(session, request.cookies.get(SESSION_COOKIE), request.headers.get("authorization"))
         except ProviderUnavailable:
             config = get_config()
             password_login = config.oidc_mode == "linked" or bool(config.oidc_local_admin_fallback_users)

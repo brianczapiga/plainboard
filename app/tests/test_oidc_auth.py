@@ -214,12 +214,16 @@ def test_link_callback_requires_original_browser_session(client, oidc_env, provi
     assert _password(client, "ordinary", "ordinary-password").status_code == 200  # another session now
     assert _error(_complete(client, state)) == "wrong_account"
     assert _complete(client, _state(client, "/api/auth/oidc/link", "POST")["state"][0]).headers["location"] == "/"
-    me = client.get(ORIGIN + "/api/auth/status").json()["user"]
+    status = client.get(ORIGIN + "/api/auth/status").json()
+    assert not status.get("oidc_signed_in", False)
+    me = status["user"]
     assert me["oidc_linked"] and not me["is_admin"]  # linking itself grants nothing
     assert client.post(ORIGIN + "/api/auth/logout").status_code == 204  # a password session: nothing at the provider
 
     assert _complete(client, _state(client)["state"][0]).headers["location"] == "/"
-    me = client.get(ORIGIN + "/api/auth/status").json()["user"]
+    status = client.get(ORIGIN + "/api/auth/status").json()
+    assert status["oidc_signed_in"] is True
+    me = status["user"]
     assert me["username"] == "ordinary" and me["is_admin"] and me["admin_from_oidc"]
     # The same person with their password: the groups' admin rights hold in OIDC sessions only.
     oidc_cookies = dict(client.cookies)
@@ -244,6 +248,18 @@ def test_oidc_logout_ends_the_session_at_the_provider(client, oidc_env, provider
     assert query["id_token_hint"] == ["the-id-token"] and query["post_logout_redirect_uri"] == [ORIGIN + "/"]
     assert provider.revoked == ["the-refresh-token"]
     assert client.get(ORIGIN + "/api/auth/status").json()["user"] is None
+
+
+def test_native_admin_cannot_unlink_an_oidc_identity(client, oidc_env, provider):
+    oidc_env("native", ADMIN_SUBJECTS='["test-user"]')
+    client.cookies.clear()
+    assert _complete(client, _state(client)["state"][0]).headers["location"] == "/"
+    me = client.get(ORIGIN + "/api/auth/status").json()["user"]
+    assert me["is_admin"] and me["oidc_linked"]
+
+    response = client.delete(ORIGIN + f"/api/users/{me['id']}/oidc", headers={"Origin": ORIGIN})
+    assert response.status_code == 403
+    assert client.get(ORIGIN + "/api/auth/status").json()["user"]["oidc_linked"]
 
 
 def test_an_admin_unlinks_someone(client, oidc_env, provider):
@@ -296,3 +312,17 @@ def test_native_recovery_requires_an_allowlisted_local_admin(client, monkeypatch
     get_config.cache_clear()
     assert client.get("/api/auth/status").json()["user"] is None
     assert client.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PASSWORD}).status_code == 403
+
+
+@pytest.mark.parametrize(("mode", "opt_in", "redirect"), [
+    ("local", "true", False),
+    ("linked", "true", True),
+    ("native", "true", True),
+    ("native", "false", False),
+])
+def test_oidc_auto_redirect_is_opt_in_and_requires_a_provider(client, oidc_env, mode, opt_in, redirect):
+    client.cookies.clear()
+    oidc_env(mode, AUTO_REDIRECT=opt_in)
+    response = client.get("/api/auth/status")
+    assert response.status_code == 200
+    assert response.json().get("oidc_auto_redirect", False) is redirect

@@ -1,7 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { api, errorMessage, oidcError } from "../../api/client";
+import { allowAutomaticSignIn, pauseAutomaticSignIn } from "../../lib/automaticSignIn";
 import type { AuthStatus } from "../../api/queries";
 import { Button, Field, Input } from "../../components/ui";
 
@@ -23,7 +24,21 @@ export function AuthPage({ title, intro, children }: { title: string; intro?: Re
   );
 }
 
-export function Login({ oidcMode, localAdminFallback }: { oidcMode?: AuthStatus["oidc_mode"]; localAdminFallback?: boolean }) {
+export function BrowserLinkError({ code }: { code: string }) {
+  const { t } = useTranslation();
+  return (
+    <AuthPage title={t("auth.browserLinkTitle")}>
+      <p className="text-fg-2">{t(`auth.browserLinkErrors.${code}`, { defaultValue: t("auth.browserLinkErrors.unavailable") })}</p>
+      <a className="underline underline-offset-4" href="/">{t("auth.backToPlainBoard")}</a>
+    </AuthPage>
+  );
+}
+
+export function Login({ oidcMode, localAdminFallback, autoRedirect }: {
+  oidcMode?: AuthStatus["oidc_mode"];
+  localAdminFallback?: boolean;
+  autoRedirect?: boolean;
+}) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const [username, setUsername] = useState("");
@@ -45,6 +60,16 @@ export function Login({ oidcMode, localAdminFallback }: { oidcMode?: AuthStatus[
     }
   };
 
+  const redirecting = !!oidcMode && !!autoRedirect && !oidcError && allowAutomaticSignIn();
+  const started = useRef(false);
+  const providerStart = "/api/auth/oidc/start";
+  useEffect(() => {
+    if (!redirecting || started.current) return;
+    started.current = true;
+    pauseAutomaticSignIn();
+    window.location.replace(providerStart);
+  }, [redirecting]);
+
   const passwordForm = (
       <form onSubmit={submit} className="space-y-4">
         <Field label={t("auth.username")}>
@@ -61,11 +86,11 @@ export function Login({ oidcMode, localAdminFallback }: { oidcMode?: AuthStatus[
   );
 
   return (
-    <AuthPage title={t("auth.signIn")}>
+    <AuthPage title={t("auth.signIn")} intro={redirecting ? t("auth.redirectingOidc") : undefined}>
       <OidcErrorText />
       {oidcMode !== "native" && passwordForm}
       {oidcMode && (
-        <Button className="w-full" onClick={() => window.location.assign("/api/auth/oidc/start")}>
+        <Button className="w-full" onClick={() => window.location.assign(providerStart)}>
           {t("auth.signInOidc")}
         </Button>
       )}

@@ -1,3 +1,5 @@
+import { pauseAutomaticSignIn } from "../lib/automaticSignIn";
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -50,6 +52,7 @@ export function errorMessage(err: unknown): string {
 /** Ends this browser's session; an OIDC one also at the identity provider, which then sends the browser back to /. */
 export async function signOut(): Promise<void> {
   const out = await api.post<{ end_session_url?: string } | undefined>("/auth/logout");
+  pauseAutomaticSignIn();
   if (out?.end_session_url) window.location.assign(out.end_session_url);
   else window.location.reload(); // nothing of this user stays in memory
 }

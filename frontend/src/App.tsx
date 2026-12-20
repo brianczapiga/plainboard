@@ -1,10 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { oidcError } from "./api/client";
+import { allowFutureAutomaticSignIn } from "./lib/automaticSignIn";
 import { qk, useAuth, useSettings } from "./api/queries";
 import { Spinner } from "./components/ui";
-import { CreateAdmin, Login, OidcErrorText } from "./features/auth/Login";
+import { BrowserLinkError, CreateAdmin, Login, OidcErrorText } from "./features/auth/Login";
 import { Shell } from "./features/layout/Shell";
+import { MCP_CONSENT_PARAM, McpConsent } from "./features/auth/McpConsent";
 
 const SetupWizard = lazy(() => import("./features/onboarding/SetupWizard").then((m) => ({ default: m.SetupWizard })));
 
@@ -18,6 +20,15 @@ export default function App() {
     return () => window.removeEventListener("plainboard:unauthorized", onUnauthorized);
   }, [qc]);
 
+  const signedIn = !!auth.data?.user;
+  useEffect(() => {
+    if (signedIn) allowFutureAutomaticSignIn();
+  }, [signedIn]);
+
+  const mcpConsent = new URLSearchParams(window.location.search).get(MCP_CONSENT_PARAM);
+  if (mcpConsent) return <McpConsent request={mcpConsent} />;
+  const browserError = new URLSearchParams(window.location.search).get("browser_error");
+  if (browserError) return <BrowserLinkError code={browserError} />;
   if (auth.isLoading) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -26,7 +37,7 @@ export default function App() {
     );
   }
   if (auth.data?.setup_required) return <CreateAdmin status={auth.data} />;
-  if (auth.data && !auth.data.user) return <Login oidcMode={auth.data.oidc_mode} localAdminFallback={auth.data.local_admin_fallback} />;
+  if (auth.data && !auth.data.user) return <Login oidcMode={auth.data.oidc_mode} localAdminFallback={auth.data.local_admin_fallback} autoRedirect={auth.data.oidc_auto_redirect} />;
   return <SignedIn admin={!!auth.data?.user?.is_admin} />;
 }
 

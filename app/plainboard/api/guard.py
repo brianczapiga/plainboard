@@ -25,6 +25,7 @@ NO_CSRF_CHECK = ("/api/internal/", "/api/public/", "/api/v1/signals", "/api/v1/i
 # What the preview origin serves: previews, and how one gets in (a token from PlainBoard, a share's password).
 PREVIEW_HOST_PATHS = (preview.PREFIX + "/", preview.BASE_PREFIX + "/", "/api/public/preview/")
 OWN_SOCKETS = re.compile(r"^/api/(projects/\d+/(ws|browser)|runners/connect)$")
+MCP_OAUTH_PATHS = {"/mcp/oauth/token", "/mcp/oauth/register", "/mcp/oauth/revoke"}
 IMPORT_PATH = "/api/projects/import"
 # Bodies: 1 MB for anybody (the login, the support API, webhooks, the doc assistant); more only after
 # the guard knew who sends it. Upload routes and the import may take their files, any other route of
@@ -97,6 +98,11 @@ def secure_cookies(conn: HTTPConnection) -> bool:
     return is_https(conn)
 
 
+def browser_navigation(conn: HTTPConnection) -> bool:
+    return (conn.scope["method"] == "GET" and conn.headers.get("sec-fetch-mode") == "navigate"
+            and "text/html" in conn.headers.get("accept", "").lower())
+
+
 def origin_ok(headers: Headers, *extra: str) -> bool:
     """A browser's request (a socket, a form) comes from a page of PlainBoard itself, or of an origin
     that was allowed. Without Origin and Referer it is no browser's: nothing to check."""
@@ -117,11 +123,20 @@ def _mb(count: int) -> int:
 async def _signed_in(conn: HTTPConnection) -> bool:
     from ..db import sessionmaker
     from ..security import SESSION_COOKIE
-    from ..services import access
+    from ..services import access, mcp_oauth
 
+    if conn.scope.get(access.MCP_PRINCIPAL_SCOPE) is not None:  # an MCP OAuth connection's call, in this process
+        return True
+    authorization = conn.headers.get("authorization")
     try:
         async with sessionmaker()() as session:
-            return await access.principal(session, conn.cookies.get(SESSION_COOKIE), conn.headers.get("authorization")) is not None
+            if await access.principal(session, conn.cookies.get(SESSION_COOKIE), authorization) is not None:
+                return True
+            # /mcp also takes an MCP OAuth access token (api/mcp_server.Endpoint).
+            config, (scheme, _, token) = get_config(), (authorization or "").partition(" ")
+            if conn.scope["path"] != "/mcp" or not config.mcp_oauth_resource or scheme.lower() != "bearer":
+                return False
+            return await mcp_oauth.authenticate(session, config, token.strip()) is not None
     except Exception:  # an OIDC provider that does not answer: not known to be signed in
         return False
 
@@ -136,6 +151,10 @@ async def _body_limit(scope: Scope, conn: HTTPConnection) -> int | JSONResponse:
         if not token or runs is None or runs.context_for_token(token, int(run[1])) is None:
             return JSONResponse({"detail": "Invalid or expired run token"}, status_code=401)
         return files if RUN_UPLOADS.match(path) else _mb(config.max_upload_mb)
+    if path == "/mcp/oauth/register":
+        return 16 * 1024
+    if path in MCP_OAUTH_PATHS:
+        return 64 * 1024
     if path.startswith(KEY_FIRST):
         return files
     upload = path == IMPORT_PATH or UPLOADS.match(path) is not None
@@ -181,7 +200,7 @@ class Guard:
             )
             await response(scope, receive, send)
             return
-        if scope["method"] not in SAFE_METHODS and not path.startswith(NO_CSRF_CHECK) and not origin_ok(conn.headers):
+        if scope["method"] not in SAFE_METHODS and path not in MCP_OAUTH_PATHS and not path.startswith(NO_CSRF_CHECK) and not origin_ok(conn.headers):
             await JSONResponse({"detail": "This request came from a page of another site."}, status_code=403)(scope, receive, send)
             return
 
