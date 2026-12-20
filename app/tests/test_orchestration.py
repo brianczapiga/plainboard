@@ -725,6 +725,35 @@ def test_open_decision_gets_no_second_user_action(client, project):
     assert client.get(f"/api/tasks/{other['id']}").json()["user_action"] == "Test it on a phone"
 
 
+def test_a_ticket_being_worked_on_does_not_go_back_to_todo(client, project):
+    pid = project["id"]
+    make_dev(client, pid)
+    manager = agents_by_slug(client, pid)["manager"]
+    ticket = client.post(f"/api/projects/{pid}/tasks", json={"title": "Work", "status": "todo"}).json()
+    other = client.post(f"/api/projects/{pid}/tasks", json={"title": "Other", "status": "todo"}).json()
+    results = lambda: [m["meta"].get("result") for m in conversation(client, manager["id"])["messages"] if m["kind"] == "tool"]  # noqa: E731
+    order = {"agent": "dev", "title": "Work", "instructions": "HOLD", "ticket_number": ticket["number"]}
+    chat(client, manager["id"], f"TOOL delegate {json.dumps(order)}")
+    wait_for(lambda: client.get(f"/api/tasks/{ticket['id']}").json()["status"] == "in_progress" and len(results()) == 1 and results()[-1])
+    assert f"PlainBoard moves #{ticket['number']} to in progress itself" in results()[-1]
+
+    change = {"number": ticket["number"], "status": "todo", "priority": "high"}
+    chat(client, manager["id"], f"TOOL update_task {json.dumps(change)}")
+    wait_for(lambda: len(results()) == 2 and results()[-1])
+    assert f"#{ticket['number']} stays in progress: an assignment is working on it." in results()[-1]
+    detail = client.get(f"/api/tasks/{ticket['id']}").json()
+    assert detail["status"] == "in_progress" and detail["priority"] == "high"
+
+    shared = {"numbers": [ticket["number"], other["number"]], "status": "backlog"}
+    chat(client, manager["id"], f"TOOL update_tasks {json.dumps(shared)}")
+    wait_for(lambda: len(results()) == 3 and results()[-1])
+    assert f"Updated #{other['number']}." in results()[-1] and "stays in progress" in results()[-1]
+    assert client.get(f"/api/tasks/{ticket['id']}").json()["status"] == "in_progress"
+    assert client.get(f"/api/tasks/{other['id']}").json()["status"] == "backlog"
+    runner(client).released = True
+    wait_for(lambda: idle(client, pid))
+
+
 def test_decision_answer_needs_content_and_a_known_option(client, project):
     pid = project["id"]
     manager = agents_by_slug(client, pid)["manager"]

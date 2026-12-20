@@ -7,7 +7,7 @@ from typing import Literal
 from sqlalchemy import func, select
 from pydantic import BaseModel, Field
 
-from ..models import Assignment, Task
+from ..models import Assignment, Task, TaskStatus
 from ..schemas import CUSTOMER_DESCRIPTION_MAX, CUSTOMER_TITLE_MAX, USER_ACTION_MAX, CustomerTextIn, DecisionOption, LanguageCode, LabelColor, Priority, Status, TaskCreate, TaskUpdate
 from ..services import board as board_service
 from ..services import decisions as decision_service
@@ -130,6 +130,16 @@ def skip_asked(tasks: list[Task], asked: dict[int, int]) -> str:
     return f" user_action not set for {', '.join(skipped)}: the open decision is on the user's list already." if skipped else ""
 
 
+async def keep_worked_on(ctx: ToolContext, tasks: list[Task], changes: dict[int, dict]) -> str:
+    """Drops a move back to backlog or todo for a ticket an assignment is working on: PlainBoard moved it to
+    in progress at the start, and a manager who saw it queued would undo that (#268)."""
+    back = [t for t in tasks if changes[t.number].get("status") in (TaskStatus.BACKLOG, TaskStatus.TODO)]
+    kept = [t for t in back if t.id in await board_service.worked_on(ctx.session, [t.id for t in back])]
+    for task in kept:
+        changes[task.number].pop("status")
+    return "".join(f" #{t.number} stays {t.status.replace('_', ' ')}: an assignment is working on it." for t in kept)
+
+
 REVIEW_HINT = " Review is only for what the user has to look at: set user_action with what to check, or move it to done."
 
 
@@ -220,7 +230,7 @@ async def update_task(ctx: ToolContext, args: UpdateTaskArgs) -> str:
     asked = await board_service.asked(ctx.session, [task.id]) if fields.get("user_action") else {}
     if asked:
         fields.pop("user_action")
-    skipped = skip_asked([task], asked)
+    skipped = skip_asked([task], asked) + await keep_worked_on(ctx, [task], {task.number: fields})
     if not fields:
         return skipped.strip()
     task, _ = await board_service.update_task(ctx.session, task, TaskUpdate(**fields))
@@ -256,6 +266,16 @@ async def update_tasks(ctx: ToolContext, args: UpdateTasksArgs) -> str:
                 changes[task.number] = TaskUpdate(**rest)
             else:
                 del changes[task.number]
+    moving_back = [n for n, change in changes.items() if change.status in (TaskStatus.BACKLOG, TaskStatus.TODO)]
+    if moving_back:
+        back = list((await board_service.tasks_by_number(ctx.session, ctx.project.id, moving_back)).values())
+        data = {t.number: changes[t.number].model_dump(exclude_unset=True) for t in back}
+        skipped += await keep_worked_on(ctx, back, data)
+        for number, rest in data.items():
+            if rest or args.add_labels or args.remove_labels:
+                changes[number] = TaskUpdate(**rest)
+            else:
+                del changes[number]
     tasks, missing = await board_service.update_tasks(
         ctx.session, ctx.project.id, changes, add_labels=args.add_labels, remove_labels=args.remove_labels
     )

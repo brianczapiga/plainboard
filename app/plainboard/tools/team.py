@@ -9,7 +9,7 @@ from plainboard_protocol import ProviderInfo
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from ..models import ACTIVE_RUN_STATUSES, Agent, Assignment, Run, Task
+from ..models import ACTIVE_RUN_STATUSES, Agent, Assignment, Run, Task, TaskStatus
 from ..schemas import AgentCreate, AgentUpdate, ToolsetName
 from ..services import accounts as account_service
 from ..services import agents as agent_service
@@ -257,6 +257,9 @@ async def delegate(ctx: ToolContext, args: DelegateArgs) -> str:
         state = f"{target.slug} has to wait for a free slot: {use}. Don't start further agents until one finishes."
     else:
         state = f"{use[0].upper()}{use[1:]}." + ("" if capacity.free else " That is the limit: don't start further agents until one finishes.")
+    if task and task.status in (TaskStatus.BACKLOG, TaskStatus.TODO):
+        # "queued" while the turn starts right away: a manager who moves the ticket itself undoes the move to in progress.
+        state += f" PlainBoard moves #{task.number} to in progress itself when the work starts."
     split = await board_service.split_hint(ctx.session, task) if task else ""
     repair = ""
     if args.base_repair:

@@ -535,6 +535,14 @@ async def open_assignments(session: AsyncSession, task_id: int) -> list[Assignme
     return list((await session.scalars(q)).all())
 
 
+async def worked_on(session: AsyncSession, task_ids: list[int]) -> set[int]:
+    """Tickets an assignment is working on right now (a running turn, not a queued one)."""
+    if not task_ids:
+        return set()
+    q = select(Run.task_id).where(Run.task_id.in_(task_ids), Run.assignment_id.is_not(None), Run.status == RunStatus.RUNNING)
+    return set(await session.scalars(q))
+
+
 async def list_tasks(
     session: AsyncSession,
     project_id: int,
