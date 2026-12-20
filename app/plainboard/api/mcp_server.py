@@ -33,6 +33,7 @@ from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
+from ..config import get_config
 from ..db import sessionmaker
 from ..models import Attachment, Decision, DecisionStatus, Project, Run, RunStatus, Task
 from ..schemas import CustomerTextIn
@@ -60,6 +61,13 @@ INSTRUCTIONS = (
     "Start with list_projects; tickets are named by project and number (#12). The manager plans and delegates: talk to it with chat, "
     "then wait_for_reply. Tickets, comments and decisions are read by the agents."
 )
+
+RUNNERLESS_INSTRUCTIONS = (
+    "PlainBoard is a shared Kanban board. You act as the person whose token this is, with their rights. "
+    "Start with list_projects; tickets are named by project and number (#12). "
+    "Use PlainBoard to track work and update ticket status. Run and delegate work in your own agent harness."
+)
+RUNNERLESS_HIDDEN_TOOLS = {"chat", "start_ticket", "wait_for_reply"}
 
 
 @dataclass(frozen=True)
@@ -575,8 +583,12 @@ def _untitled(node: Any) -> Any:
 
 
 def build() -> MCPServer:
-    server = MCPServer("plainboard", title="PlainBoard", instructions=INSTRUCTIONS)
+    runnerless = get_config().runnerless
+    instructions = RUNNERLESS_INSTRUCTIONS if runnerless else INSTRUCTIONS
+    server = MCPServer("plainboard", title="PlainBoard", instructions=instructions)
     for fn, description, read in _TOOLS:
+        if runnerless and fn.__name__ in RUNNERLESS_HIDDEN_TOOLS:
+            continue
         hints = ToolAnnotations(read_only_hint=True) if read else ToolAnnotations(read_only_hint=False, destructive_hint=False)
         server.add_tool(fn, name=fn.__name__, description=description, annotations=hints, structured_output=False)
         registered = server._tool_manager.get_tool(fn.__name__)
