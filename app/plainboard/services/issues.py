@@ -20,9 +20,10 @@ writes through an outbox (``IssueEvent``) the watcher works off: an outage of Gi
 
 Pull requests (#258) are read too where a GitHub source wants them (``IssueSource.pulls``, off by default): an
 ``Issue`` of kind "pull" with its branches, merge and check state (``Issue.pull``) and its comments and reviews. The
-manager hears of new ones and of their changes (merged, closed, checks passed or failing) in the same note; only a
-person takes one over (``take_over``: a linked ticket, the manager told and woken). Nothing of the manager's goes to
-a pull request: only the pull request templates (``pull_templates``, each off while empty) are sent.
+manager hears of new ones and of their changes (merged, closed, checks passed or failing) in the same note. A person
+(``take_over``: a linked ticket, the manager told and woken) or the manager (``to_ticket``) takes one over; the manager
+closes one (without merging) like an issue. Nothing the manager writes goes to a pull request or its author: only the
+pull request templates (``pull_templates``, each off while empty) are sent.
 """
 
 from __future__ import annotations
@@ -809,15 +810,17 @@ CLOSE_REASONS = ("completed", "not_planned")
 
 async def close(session: AsyncSession, issue: Issue, *, reason: str = "completed", text: str = "", author: str = "", transport: httpx.AsyncBaseTransport | None = None) -> None:
     """The manager closes an issue of a GitHub source at once (#266), with its token, an optional closing comment
-    first; GitHub's refusal comes back as a ServiceError. Pull requests and api sources (no state to set) are refused."""
-    if issue.kind == "pull":
-        raise ServiceError("A pull request is not closed from PlainBoard.")
+    first; GitHub's refusal comes back as a ServiceError. A pull request is closed without a merge and without a
+    comment (PlainBoard writes nothing to it but its templates). Api sources (no state to set) are refused."""
+    what = _what(issue)
+    if issue.kind == "pull" and text.strip():
+        raise ServiceError("A pull request is closed without a comment: nothing of yours is written to it or its author.", 422)
     source = await session.get(IssueSource, issue.source_id)
     assert source is not None
     if source.kind != "github":
-        raise ServiceError(f"Issue {issue.id} comes from the api source {source.name!r}: PlainBoard cannot close it there (its own system closes it).")
+        raise ServiceError(f"{what} {issue.id} comes from the api source {source.name!r}: PlainBoard cannot close it there (its own system closes it).")
     if issue.state != "open":
-        raise ServiceError(f"Issue {issue.id} is already {issue.state}.")
+        raise ServiceError(f"{what} {issue.id} is already {'merged' if (issue.pull or {}).get('merged') else issue.state}.")
     if reason not in CLOSE_REASONS:
         raise ServiceError(f"The reason is one of {', '.join(CLOSE_REASONS)}.", 422)
     number, text, now = issue.number or issue.external_id, text.strip()[:MAX_BODY], utcnow()
@@ -830,12 +833,17 @@ async def close(session: AsyncSession, issue: Issue, *, reason: str = "completed
                     url=str(answer.get("html_url") or ""), sent_at=now,
                 ))  # fmt: skip
                 await session.commit()
-            await gh.close(source.repo, number, reason)
+            await gh.close(source.repo, number, reason, pull=issue.kind == "pull")
     except GitHubError as exc:
-        raise ServiceError(f"GitHub did not close issue {issue.id}{' (the comment was posted)' if text else ''}: {exc}", 502) from exc
+        raise ServiceError(f"GitHub did not close {what.lower()} {issue.id}{' (the comment was posted)' if text else ''}: {exc}", 502) from exc
     issue.state = "closed"
     if (issue.pull or {}).get("news"):  # a finished ticket's notice not told yet needs nobody any more
-        issue.pull = None
+        if issue.kind == "pull":
+            rest = [x for x in issue.pull["news"] if x != DONE_NEWS]
+            issue.pull = {**{k: v for k, v in issue.pull.items() if k != "news"}, **({"news": rest} if rest else {})}
+            issue.delivered_at = issue.delivered_at if rest else issue.delivered_at or now
+        else:
+            issue.pull = None
     await session.commit()
     publish(issue.project_id)
 
@@ -1128,7 +1136,7 @@ async def follow_tickets(session: AsyncSession) -> int:
             project = await session.get(Project, issue.project_id)
             conf_of[issue.project_id] = settings(project)
         conf = conf_of[issue.project_id]
-        if conf["set_assignee"] and issue.kind == "issue" and issue.assigned_at is None and issue.state == "open":
+        if conf["set_assignee"] and issue.assigned_at is None and issue.state == "open":  # a pull request taken over too
             if await session.scalar(select(Assignment.id).where(Assignment.task_id == task.id).limit(1)) is not None:
                 await assign(session, issue, "PlainBoard")
         if task.status == issue.task_status:
@@ -1140,8 +1148,13 @@ async def follow_tickets(session: AsyncSession) -> int:
         template = {TaskStatus.IN_PROGRESS: "in_progress", TaskStatus.DONE: "done"}.get(task.status)
         if template and before != task.status and (text := template_text(conf, issue, template, task)):
             await reply(session, issue, text, author="PlainBoard")
-        if task.status == TaskStatus.DONE and issue.kind == "issue" and issue.state == "open":
-            issue.pull, issue.delivered_at = {"news": [DONE_NEWS]}, None  # the manager hears it with the next note (#266)
+        if task.status == TaskStatus.DONE and issue.state == "open":  # the manager hears it with the next note (#266)
+            if issue.kind == "pull":
+                pull = issue.pull or {}
+                issue.pull = {**pull, "news": [*[x for x in pull.get("news") or [] if x != DONE_NEWS], DONE_NEWS][-6:]}
+            else:
+                issue.pull = {"news": [DONE_NEWS]}
+            issue.delivered_at = None
         changed += 1
     await session.commit()
     return changed
@@ -1163,18 +1176,26 @@ async def undelivered(session: AsyncSession) -> dict[int, tuple[list[Issue], lis
 HOW = "list_issues, get_issue for a text, issue_to_ticket where work follows. Nothing becomes a ticket by itself."
 HOW_DONE = "get_issue to check each is really resolved, then close_issue (where the project lets you write to issues)."
 DONE_NEWS = "ticket done"
-HOW_PULLS = "list_issues kind=pull, get_issue to read. Only the user takes one over; never write to them or their authors."
+HOW_PULLS = (
+    "list_issues kind=pull, get_issue to read; issue_to_ticket takes one over, close_issue closes one without merging "
+    "(where the project lets you write to issues). Never write to them or their authors."
+)
 
 
 def done_notice(issue: Issue) -> bool:
-    """An issue whose linked ticket is done, its manager not told yet (#266)."""
-    return issue.kind == "issue" and DONE_NEWS in ((issue.pull or {}).get("news") or [])
+    """An issue or pull request whose linked ticket is done, its manager not told yet (#266)."""
+    return DONE_NEWS in ((issue.pull or {}).get("news") or [])
+
+
+def _pull_news(issue: Issue) -> list[str]:
+    """A pull request's changes to tell, but a done ticket (told with the done ones)."""
+    return [x for x in (issue.pull or {}).get("news") or [] if x != DONE_NEWS]
 
 
 def note(issues: list[Issue], items: list[tuple[IssueComment, Issue]], tickets: dict[int, int], sources: dict[int, str] | None = None) -> str:
     """The manager's note of a bundle: lines for a few, counts for many; never a text. Pull requests in their own
-    part, open issues whose ticket is done in theirs (one closed meanwhile needs nobody)."""
-    pulls = [i for i in issues if i.kind == "pull"]
+    part, open issues and pull requests whose ticket is done in theirs (one closed meanwhile needs nobody)."""
+    pulls = [i for i in issues if i.kind == "pull" and (_pull_news(i) or not done_notice(i))]
     pull_items = [(c, i) for c, i in items if i.kind == "pull"]
     done = [i for i in issues if done_notice(i) and i.state == "open"]
     issues = [i for i in issues if i.kind != "pull" and not done_notice(i)]
@@ -1184,16 +1205,16 @@ def note(issues: list[Issue], items: list[tuple[IssueComment, Issue]], tickets: 
         out.append("Issues: " + _bundle(issues, items, tickets) + f"\n{HOW}")
     if done:
         shown = done[:10]
-        lines = "\n".join(f"- {i.id} {(sources or {}).get(i.source_id, '?')} {_ref(i)} {truncate(i.title, 100)} (ticket #{tickets.get(i.task_id or 0, '?')})" for i in shown)
+        lines = "\n".join(f"- {i.id} {(sources or {}).get(i.source_id, '?')} {'pull request ' if i.kind == 'pull' else ''}{_ref(i)} {truncate(i.title, 100)} (ticket #{tickets.get(i.task_id or 0, '?')})" for i in shown)
         more = f"\n(+{len(done) - len(shown)} more: list_issues filter=linked)" if len(done) > len(shown) else ""
         out.append(f"Issues whose ticket is done, still open:\n{lines}{more}\n{HOW_DONE}")
     if pulls or pull_items:
-        changed = [i for i in pulls if (i.pull or {}).get("news")]
+        changed = [i for i in pulls if _pull_news(i)]
         fresh = [i for i in pulls if not (i.pull or {}).get("news")]
         text = _bundle(fresh, pull_items, tickets, "pull requests")
         if changed:
             shown = changed[:10]
-            text += (" " if text else "") + "Changed: " + "; ".join(f"{i.id} #{i.number} {', '.join(i.pull['news'])}" for i in shown)
+            text += (" " if text else "") + "Changed: " + "; ".join(f"{i.id} #{i.number} {', '.join(_pull_news(i))}" for i in shown)
             text += f" (+{len(changed) - len(shown)} more)." if len(changed) > len(shown) else "."
         out.append("Pull requests: " + text + f"\n{HOW_PULLS}")
     return "\n".join(out)
