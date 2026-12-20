@@ -101,9 +101,9 @@ async def tokens(client: httpx.AsyncClient, config: Config, metadata: dict, data
     )
 
 
-async def verified_claims(
-    client: httpx.AsyncClient, config: Config, metadata: dict, token: str, *, nonce: str | None = None,
-) -> dict:
+async def _signed_claims(
+    client: httpx.AsyncClient, config: Config, metadata: dict, token: str, audience: str,
+) -> tuple[dict, dict]:
     try:
         header = jwt.get_unverified_header(token)
     except jwt.PyJWTError:
@@ -127,14 +127,24 @@ async def verified_claims(
         key = jwt.PyJWK.from_dict(matches[0], algorithm=config.oidc_signing_algorithm)
         claims = jwt.decode(
             token, key.key, algorithms=[config.oidc_signing_algorithm],
-            issuer=config.oidc_issuer, audience=config.oidc_client_id,
+            issuer=config.oidc_issuer, audience=audience,
             options={"require": ["iss", "sub", "aud", "iat", "exp"]}, leeway=CLOCK_LEEWAY_SECONDS,
         )
+        if not claims["sub"] or len(claims["sub"]) > 255:
+            raise ValueError("Invalid subject")
+        return header, claims
+    except (jwt.PyJWTError, ValueError, TypeError, KeyError, AttributeError):
+        raise InvalidCredentials() from None
+
+
+async def verified_claims(
+    client: httpx.AsyncClient, config: Config, metadata: dict, token: str, *, nonce: str | None = None,
+) -> dict:
+    _, claims = await _signed_claims(client, config, metadata, token, config.oidc_client_id)
+    try:
         audience = claims["aud"]
         if ("azp" in claims or isinstance(audience, list) and len(audience) > 1) and claims.get("azp") != config.oidc_client_id:
             raise ValueError("Wrong authorized party")
-        if not claims["sub"] or len(claims["sub"]) > 255:
-            raise ValueError("Invalid subject")
         if nonce is not None and not secrets.compare_digest(str(claims.get("nonce", "")), nonce):
             raise ValueError("Wrong nonce")
         return claims

@@ -573,11 +573,13 @@ class McpCall(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
     user_id: Mapped[int] = mapped_column(Integer, index=True)
-    token_id: Mapped[int] = mapped_column(Integer)
+    token_id: Mapped[int | None] = mapped_column(Integer)
     tool: Mapped[str] = mapped_column(String(60))
     project_id: Mapped[int | None] = mapped_column(Integer)
     ok: Mapped[bool] = mapped_column(Boolean, default=True)
     error: Mapped[str] = mapped_column(String(300), default="")
+    oauth_grant: Mapped[str | None] = mapped_column(String(64))  # an MCP OAuth connection (McpOAuthGrant.id) instead of a token
+    oauth_client: Mapped[str | None] = mapped_column(String(64))  # ... and its client
 
 
 class UserSession(Base):
@@ -590,6 +592,7 @@ class UserSession(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     oidc: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())  # an OidcSession goes with it
+    mcp: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())  # an MCP connection's (McpOAuthGrant): never a login
 
 
 class OidcIdentity(Base):
@@ -608,7 +611,49 @@ class OidcTransaction(Base):
     verifier: Mapped[str] = mapped_column(String(128))
     nonce: Mapped[str] = mapped_column(String(128))
     link_session_id: Mapped[str | None] = mapped_column(String(64))
+    mcp_request: Mapped[str | None] = mapped_column(String(64))
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+class McpOAuthClient(Base):
+    __tablename__ = "mcp_oauth_clients"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    metadata_json: Mapped[dict] = mapped_column(JSON)
+    secret: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class McpOAuthGrant(Base):
+    """One MCP authorization and its current credentials. Only credential hashes are stored."""
+
+    __tablename__ = "mcp_oauth_grants"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    client_id: Mapped[str] = mapped_column(ForeignKey("mcp_oauth_clients.id", ondelete="CASCADE"), index=True)
+    resource: Mapped[str] = mapped_column(String(512))
+    authorization: Mapped[dict] = mapped_column(JSON)
+    session_id: Mapped[str | None] = mapped_column(ForeignKey("oidc_sessions.session_id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    session_version: Mapped[int | None] = mapped_column(Integer)
+    read_only: Mapped[bool | None] = mapped_column(Boolean)
+    code_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    access_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    access_expires_at: Mapped[datetime | None] = mapped_column(DateTime)
+    refresh_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class McpOAuthSpentRefresh(Base):
+    """A used authorization code or rotated refresh credential (the last few of a grant). Reuse revokes the grant owning it."""
+
+    __tablename__ = "mcp_oauth_spent_refresh"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    grant_id: Mapped[str] = mapped_column(ForeignKey("mcp_oauth_grants.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class OidcSession(Base):

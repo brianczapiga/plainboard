@@ -52,7 +52,8 @@ READS = ("GET", "HEAD", "OPTIONS")
 # their sign-in, and what is fetched with the installation's GitHub token.
 READ_KEY_HIDDEN = ("/api/access-keys", "/api/accounts", "/api/github", "/api/projects/{project_id}/github", "/api/tokens")
 # What a personal token never reaches: tokens and keys are made in the browser, by the person signed in.
-TOKEN_HIDDEN = ("/api/tokens", "/api/access-keys", "/api/auth/me")
+MCP_PRINCIPAL_SCOPE = "plainboard.mcp_principal"  # set only on in-process requests
+TOKEN_HIDDEN = ("/api/tokens", "/api/access-keys", "/api/auth/me", "/api/auth/oidc/link")
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,9 @@ class Principal:
     session_id: str = ""  # the browser session of a user (services/sessions.py)
     token_id: int | None = None  # a user's personal token (services/personal_tokens.py) instead of the login
     read_only: bool = False  # ... that only reads
+    mcp_oauth: bool = False  # an MCP OAuth connection (services/mcp_oauth.py) instead of the login
+    oauth_grant: str | None = None  # ... which one (McpOAuthGrant.id)
+    oauth_client: str | None = None  # ... and its client
 
     @property
     def is_admin(self) -> bool:
@@ -237,7 +241,7 @@ async def check(session: AsyncSession, who: Principal | None, method: str, path:
         if not reading or path.startswith(READ_KEY_HIDDEN):
             raise ServiceError("This key can only read", 403)
         return
-    if who.token_id is not None:
+    if who.token_id is not None or who.mcp_oauth:
         if path.startswith(TOKEN_HIDDEN):
             raise ServiceError("Not with a personal token: sign in.", 403)
         if who.read_only and not reading:

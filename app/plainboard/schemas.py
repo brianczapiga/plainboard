@@ -997,6 +997,17 @@ class PersonalTokenOut(ORM):
     token: str | None = None  # only in the answer that creates the token
 
 
+class McpConnectionOut(BaseModel):
+    """An MCP client a person let in through OAuth (services/mcp_oauth.py)."""
+    id: str
+    client: str  # its name; empty: it gave none
+    destination: str  # where its sign-in went back to
+    read_only: bool
+    created_at: UTCDateTime
+    last_used_at: UTCDateTime | None
+    expires_at: UTCDateTime
+
+
 class CommentCreate(BaseModel):
     body: str = Field(min_length=1)
 

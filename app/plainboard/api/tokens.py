@@ -7,8 +7,10 @@ from datetime import timedelta
 
 from fastapi import APIRouter
 
+from ..config import get_config
 from ..models import utcnow
-from ..schemas import PersonalTokenIn, PersonalTokenOut
+from ..schemas import McpConnectionOut, PersonalTokenIn, PersonalTokenOut
+from ..services import mcp_oauth
 from ..services import personal_tokens as token_service
 from ..services.errors import ServiceError
 from .deps import Session, Who
@@ -37,6 +39,20 @@ async def create_token(body: PersonalTokenIn, who: Who, session: Session) -> Per
     out = PersonalTokenOut.model_validate(token)
     out.token = secret
     return out
+
+
+@router.get("/connections", response_model=list[McpConnectionOut])
+async def list_connections(who: Who, session: Session) -> list[McpConnectionOut]:
+    """The MCP clients this person signed in with OAuth."""
+    if who.user is None:
+        return []
+    return [McpConnectionOut(**c) for c in await mcp_oauth.connections(session, who.user, get_config())]
+
+
+@router.delete("/connections/{connection_id}", status_code=204)
+async def disconnect(connection_id: str, who: Who, session: Session) -> None:
+    if not await mcp_oauth.disconnect(session, _user(who), connection_id):
+        raise ServiceError("No such connection.", 404)
 
 
 @router.delete("/{token_id}", status_code=204)

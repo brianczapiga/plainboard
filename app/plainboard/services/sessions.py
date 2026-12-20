@@ -28,10 +28,12 @@ async def start(session: AsyncSession, user: User) -> str:
 
 async def start_oidc(
     session: AsyncSession, user: User, config: Config, subject: str, token: str | None, id_token: str | None,
+    max_age: int | None = None, *, mcp: bool = False,
 ) -> str:
+    """A browser's OIDC sign-in, or (mcp) an MCP connection's own session, which no login cookie names."""
     now = utcnow()
-    expires = now + timedelta(seconds=config.oidc_session_max_age_seconds)
-    row = UserSession(id=secrets.token_urlsafe(32), user_id=user.id, created_at=now, expires_at=expires, oidc=True)
+    expires = now + timedelta(seconds=max_age or config.oidc_session_max_age_seconds)
+    row = UserSession(id=secrets.token_urlsafe(32), user_id=user.id, created_at=now, expires_at=expires, oidc=True, mcp=mcp)
     await session.execute(delete(UserSession).where(UserSession.expires_at <= now))
     session.add(row)
     await session.flush()
@@ -112,10 +114,11 @@ def can_use_local_admin_fallback(config: Config, user: User) -> bool:
                 and user.username in config.oidc_local_admin_fallback_users)
 
 
-async def user_of(session: AsyncSession, user_id: int, session_id: str, version: int | None = None) -> User | None:
-    """The user of a session that is still open (and, given a version, not signed out everywhere since)."""
+async def user_of(session: AsyncSession, user_id: int, session_id: str, version: int | None = None, *, mcp: bool = False) -> User | None:
+    """The user of a session that is still open (and, given a version, not signed out everywhere since).
+    An MCP connection's session counts only for it (mcp), a browser's only for a browser."""
     row = await session.get(UserSession, session_id)
-    if row is None or row.user_id != user_id or row.expires_at <= utcnow():
+    if row is None or row.user_id != user_id or row.expires_at <= utcnow() or row.mcp != mcp:
         return None
     user = await session.get(User, user_id)
     if user is None or not user.enabled or (version is not None and user.session_version != version):

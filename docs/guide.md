@@ -642,8 +642,78 @@ changing your account. The MCP server never accepts the browser login, so no oth
 it. Every tool call is recorded (who, which tool, which
 project, when; table `mcp_calls`, kept 90 days). Revoke a token and it stops at once; a person who is
 switched off has no working token. An admin can switch MCP and all personal tokens off in the same
-section. Clients that only sign in with OAuth (e.g. Claude's custom connectors in the browser) are not
-supported yet: use a client that can send a header, or `mcp-remote` as above.
+section.
+
+### MCP sign-in with OAuth
+
+[Set up browser OIDC](#openid-connect-browser-sign-in), then set
+`PLAINBOARD_MCP_OAUTH_RESOURCE=https://board.example.com/mcp`. Use the same HTTPS origin
+as the browser OIDC callback. In linked mode, link the account in PlainBoard first.
+PlainBoard registers compatible MCP clients automatically and uses your identity provider
+for sign-in. Registration is open to any client, at most 10 a minute per address and 120 in all;
+PlainBoard keeps the 500 newest clients that hold no authorization. A client's name has at most 60
+printable characters. Sign-ins are limited to 30 a minute per address, 20 waiting for consent per
+client and 2000 in all. The **MCP / API access** page shows the URL.
+
+A client's sign-in returns either to a program on the user's computer (`http://127.0.0.1`,
+`http://[::1]` or `http://localhost`, any port) or to a website listed in
+`PLAINBOARD_MCP_OAUTH_REDIRECT_HOSTS` (a JSON list of host names, default `["claude.ai"]`). Add the
+host of each web-based client you use, for example `'["claude.ai","chatgpt.com"]'`. PlainBoard's own
+origin and the preview origin are never allowed. The consent page shows the whole address the browser
+goes to next and warns when it is a website rather than a program on the computer.
+
+After sign-in, choose **Read only** or **Use my PlainBoard permissions** for this client
+connection. **MCP / API access** lists your connected clients (where they sign in to, their
+permissions, when they were last used) and disconnects one at once; the audit (`mcp_calls`) names
+the connection and client of each call. The choice belongs to that authorization and carries forward when the client
+refreshes its token. Changes to your role in PlainBoard still apply to each tool call.
+Set `PLAINBOARD_MCP_OAUTH_SIMPLIFIED=true` to skip the permission picker. The user still
+confirms access, and the client receives the user's current PlainBoard permissions.
+
+Each approved MCP connection has an OIDC session of its own, apart from the browser's: signing
+out in the browser does not end it, and the MCP sign-in does not change who the browser is signed
+in as, and it is never a browser's login. It lasts `PLAINBOARD_MCP_OAUTH_MAX_AGE_SECONDS` (default
+30 days, at most 90), while PlainBoard keeps checking the account and groups with the provider every
+`PLAINBOARD_OIDC_REFRESH_INTERVAL_SECONDS`. That needs a provider refresh token: without one,
+nothing asks the provider again, so the connection lasts only `PLAINBOARD_OIDC_SESSION_MAX_AGE_SECONDS`
+like a browser sign-in. Group rules require a provider refresh token. Disconnecting a client, revoking
+its token, or reusing a spent code or refresh token ends the connection and revokes its provider
+refresh token. **Sign out everywhere**, or an account that is switched
+off or no longer admitted, ends it. For connections that outlast the provider's SSO session, set
+`PLAINBOARD_OIDC_OFFLINE_ACCESS=true` and allow that scope on the **browser** OIDC client; the
+provider's offline session limit (in Keycloak, *Offline Session Max*) must be at least as long. Personal tokens remain available for scripts
+and clients that use a fixed credential.
+
+**Codex**
+
+```sh
+codex mcp add plainboard --url https://board.example.com/mcp
+codex mcp login plainboard
+```
+
+**Claude Code**
+
+```sh
+claude mcp add --transport http plainboard https://board.example.com/mcp
+claude mcp login plainboard
+```
+
+**Claude Desktop** can use a local `mcp-remote` adapter for a private PlainBoard instance.
+Add this entry to `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "plainboard": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://board.example.com/mcp"]
+    }
+  }
+}
+```
+
+Claude Desktop's account-level remote connector uses Anthropic's network. Use the local
+adapter when PlainBoard is reachable only from your own network.
 
 By default, each app process allows 120 requests to `/mcp` in a rolling 60 seconds per personal
 token. Sessions sharing a token share that allowance. Set
@@ -815,6 +885,11 @@ Configure the app container with the `PLAINBOARD_OIDC_*` environment variables i
 - `native` requires OIDC for browser login. The first account must qualify as an OIDC admin. Subsequent unlinked
   identities can create a regular account if provisioning is enabled. Existing linked users keep their projects.
 
+Set `PLAINBOARD_OIDC_AUTO_REDIRECT=true` to start provider sign-in automatically on the
+login page in linked or native mode. The default is off. Open `/?login=manual` to use
+the sign-in form directly. The current tab also stays on that form after sign-out or
+when the provider returns an error.
+
 For Keycloak, create a confidential OIDC client with Standard Flow enabled and register the exact external
 `/api/auth/oidc/callback` URL. Set the issuer to the realm URL and use the client secret. Use HTTPS for both endpoints.
 If using groups, configure a group-membership mapper to emit the configured claim in ID tokens, including ID tokens
@@ -825,8 +900,9 @@ Login groups govern OIDC admission. Admin subjects and groups grant installation
 login exception is off by default. Turning it on lets an admin **group** satisfy login admission. A named admin still
 needs a required login group. Group changes are picked up at the next sign-in and whenever the browser session
 refreshes. Admin rights from the provider are shown in **Settings → People** like any other, but hold only in OIDC
-browser sessions: the same person's password sessions and personal MCP/API tokens work without them. Rights an admin
-grants in PlainBoard are never taken away by the provider. Project roles always come from PlainBoard.
+browser sessions and in MCP OAuth connections, which are checked with the OIDC session they were approved in: the
+same person's password sessions and personal MCP/API tokens work without them. Rights an admin grants in PlainBoard are never taken
+away by the provider. Project roles always come from PlainBoard.
 
 PlainBoard refreshes the browser session every `PLAINBOARD_OIDC_REFRESH_INTERVAL_SECONDS` and checks the groups
 again. This needs a refresh token: Keycloak issues one by default. Enable `PLAINBOARD_OIDC_OFFLINE_ACCESS` to request

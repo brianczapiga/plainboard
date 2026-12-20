@@ -2,17 +2,17 @@ from __future__ import annotations
 
 import secrets
 from typing import Literal
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, File, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from ..config import get_config
-from ..models import User
+from ..models import OidcSession, User
 from ..schemas import UserOut
-from ..security import SESSION_COOKIE, SESSION_MAX_AGE
-from ..services import oidc
+from ..security import SESSION_COOKIE, SESSION_MAX_AGE, read_session_cookie
+from ..services import mcp_oauth, oidc
 from ..services import sessions as session_service
 from ..services import users as user_service
 from ..services.errors import ServiceError
@@ -29,6 +29,8 @@ class AuthStatus(BaseModel):
     setup_password_required: bool  # ... and that takes PLAINBOARD_PASSWORD
     oidc_mode: Literal["linked", "native"] | None = None
     local_admin_fallback: bool = False
+    oidc_auto_redirect: bool = False
+    oidc_signed_in: bool = False
     user: UserOut | None  # who is signed in
 
 
@@ -70,8 +72,11 @@ async def status(request: Request, session: Session) -> AuthStatus:
     who = getattr(request.state, "principal", None)
     config = get_config()
     mode = config.oidc_mode
+    oidc_signed_in = bool(mode != "local" and who and who.session_id and await session.get(OidcSession, who.session_id))
     return AuthStatus(
         **({"oidc_mode": mode} if mode != "local" else {}),
+        **({"oidc_signed_in": True} if oidc_signed_in else {}),
+        **({"oidc_auto_redirect": True} if mode != "local" and config.oidc_auto_redirect and not (who and who.user) else {}),
         **({"local_admin_fallback": True} if mode == "native" and config.oidc_local_admin_fallback_users else {}),
         setup_required=mode != "native" and not await user_service.count(session),
         setup_password_required=user_service.setup_password_required(),
@@ -109,13 +114,13 @@ def _signed_in_elsewhere(key: str) -> RedirectResponse:
                             headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
-async def _oidc_start(session: Session, request: Request, link_session: str | None = None) -> RedirectResponse:
+async def _oidc_start(session: Session, request: Request, link_session: str | None = None, *, mcp_request: str | None = None) -> RedirectResponse:
     config = get_config()
     if config.oidc_mode == "local" or (link_session and config.oidc_mode != "linked"):
         raise ServiceError("OIDC sign-in is disabled.", 404)
     browser = request.cookies.get(oidc.BROWSER_COOKIE) or secrets.token_urlsafe(32)
     try:
-        location = await oidc.begin(session, config, browser, link_session)
+        location = await oidc.begin(session, config, browser, link_session, mcp_request)
     except ServiceError as error:
         return _signed_in_elsewhere(oidc.error_key(error))
     redirect = RedirectResponse(location, status_code=303)
@@ -159,7 +164,7 @@ async def oidc_callback(
         return failed
     who = getattr(request.state, "principal", None)
     try:
-        user, subject, token, id_token, linking = await oidc.exchange(
+        user, subject, token, id_token, linking, mcp_request = await oidc.exchange(
             session, config, state, request.cookies.get(oidc.BROWSER_COOKIE, ""), code,
             who.session_id if who else "", who.user if who else None,
         )
@@ -167,7 +172,20 @@ async def oidc_callback(
         redirect = _signed_in_elsewhere(oidc.error_key(failure))
     else:
         redirect = RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
-        if not linking:
+        if mcp_request and not linking:
+            # The MCP connection gets an OIDC session of its own, not the browser's login: signing out
+            # in the browser does not end it, and the browser stays signed in as it was. Until consent
+            # it lasts as long as the request (mcp_oauth.decide extends it); only the consent page sees it.
+            cookie = await session_service.start_oidc(session, user, config, subject, token, id_token,
+                                                      max_age=mcp_oauth.REQUEST_SECONDS, mcp=True)
+            identity = read_session_cookie(cookie)
+            if identity and await mcp_oauth.bind(session, mcp_request, *identity):
+                redirect.headers["Location"] = mcp_oauth.CONSENT_PAGE + quote(mcp_request)
+                redirect.set_cookie(mcp_oauth.CONSENT_COOKIE, mcp_oauth.consent_cookie(*identity), max_age=mcp_oauth.REQUEST_SECONDS,
+                                    secure=True, httponly=True, samesite="lax", path="/")
+            else:
+                redirect = _signed_in_elsewhere("mcp_expired")
+        elif not linking:
             cookie = await session_service.start_oidc(session, user, config, subject, token, id_token)
             redirect.set_cookie(SESSION_COOKIE, cookie, max_age=config.oidc_session_max_age_seconds,
                                 httponly=True, samesite="lax", secure=secure_cookies(request))
