@@ -36,7 +36,7 @@ from starlette.types import Receive, Scope, Send
 from ..config import get_config
 from ..db import sessionmaker
 from ..models import Attachment, Decision, DecisionStatus, Project, Run, RunStatus, Task
-from ..schemas import CustomerTextIn
+from ..schemas import CommitRepository, CommitSha, CustomerTextIn
 from ..services import access
 from ..services import agents as agent_service
 from ..services import board as board_service
@@ -192,6 +192,42 @@ async def list_projects() -> str:
     return "\n".join(f"{p['id']} {p['slug']} | {p['name']} | {p.get('role') or 'admin'}" + (" (paused)" if p.get("paused_at") or p.get("limit_paused_at") else "") for p in rows) or "No projects."
 
 
+@tool(
+    "Create an empty project. Check list_projects for an existing match first. "
+    "Confirm the name and purpose with the user before creating it. Returns the project ID and slug.",
+    read=False,
+)
+async def create_project(
+    name: Annotated[str, Field(min_length=1, max_length=200)],
+    description: str = "",
+) -> str:
+    project = await api("POST", "/api/projects", json={"name": name, "description": description})
+    _project_of_call.set(project["id"])
+    return f"Created project {project['id']} {project['slug']} | {project['name']}"
+
+
+@tool("Update a project's name or description.", read=False)
+async def update_project(
+    project: ProjectRef,
+    name: Annotated[str | None, Field(min_length=1, max_length=200)] = None,
+    description: str | None = None,
+) -> str:
+    changes = {field: value for field, value in (("name", name), ("description", description)) if value is not None}
+    if not changes:
+        raise ToolError("Nothing to change.")
+    async with sessionmaker()() as session:
+        found = await project_of(session, project)
+    updated = await api("PATCH", f"/api/projects/{found.id}", json=changes)
+    return f"Updated project {updated['id']} {updated['slug']} | {updated['name']}"
+
+
+@tool("Delete a project and its board data by numeric project ID.", read=False)
+async def delete_project(project_id: Annotated[int, Field(gt=0, description="Exact project ID from list_projects")]) -> str:
+    _project_of_call.set(project_id)
+    await api("DELETE", f"/api/projects/{project_id}", params={"files": False})
+    return f"Deleted project {project_id}."
+
+
 @tool("Ticket counts per status plus all open tickets.")
 async def board_summary(project: ProjectRef) -> str:
     async with sessionmaker()() as session:
@@ -218,7 +254,7 @@ async def list_tickets(
         return await board_tools.list_tasks(agent_ctx(session, p), args)
 
 
-@tool("Full ticket: description, customer texts, attachments (download URLs), open decisions, last 10 comments, assignments with reports.")
+@tool("Full ticket: description, customer texts, attachments (download URLs), open decisions, last 10 comments, assignments with reports, and commit references.")
 async def get_ticket(project: ProjectRef, number: Number) -> str:
     async with sessionmaker()() as session:
         p = await project_of(session, project)
@@ -227,7 +263,9 @@ async def get_ticket(project: ProjectRef, number: Number) -> str:
         customer = "\n".join(f"Customer {k}: {v}" for k, v in (("title", task.customer_title), ("description", task.customer_description)) if v)
         for lang, other in (task.customer_texts or {}).items():
             customer += "".join(f"\nCustomer {k} ({lang}): {v}" for k, v in (("title", other.get("title")), ("description", other.get("description"))) if v)
-        return text + (f"\n\n{customer.strip()}" if customer.strip() else "")
+        refs = await board_service.commit_refs(session, task.id)
+        commits = "\n".join(f"{ref.repository} {ref.sha}" + (f" {ref.url}" if ref.url else "") for ref in refs)
+        return text + (f"\n\n{customer.strip()}" if customer.strip() else "") + (f"\n\nCommit references\n{commits}" if commits else "")
 
 
 @tool("Older ticket comments, page by page (newest first by offset).")
@@ -283,6 +321,22 @@ async def update_ticket(
         raise ToolError("Nothing to change.")
     t = await api("PATCH", f"/api/tasks/{task.id}", json=body)
     return f"Updated #{t['number']} [{t['status']}{', archived' if t.get('archived_at') else ''}] ({t['priority']}) {t['title']}"
+
+
+@tool("Attach an external commit to a ticket. Use a repository identifier and full SHA. The URL is optional.", read=False)
+async def attach_commit(project: ProjectRef, number: Number, repository: CommitRepository, sha: CommitSha, url: str | None = None) -> str:
+    async with sessionmaker()() as session:
+        task = await ticket_of(session, await project_of(session, project), number)
+    result = await api("POST", f"/api/tasks/{task.id}/commits", json={"repository": repository, "sha": sha, "url": url})
+    return f"#{number}: " + ("commit attached." if result["changed"] else "commit already attached.")
+
+
+@tool("Remove a commit reference from a ticket.", read=False)
+async def detach_commit(project: ProjectRef, number: Number, repository: CommitRepository, sha: CommitSha) -> str:
+    async with sessionmaker()() as session:
+        task = await ticket_of(session, await project_of(session, project), number)
+    result = await api("DELETE", f"/api/tasks/{task.id}/commits", json={"repository": repository, "sha": sha})
+    return f"#{number}: " + ("commit detached." if result["changed"] else "commit was not attached.")
 
 
 @tool("Hand a ticket to the manager to work on it now.", read=False)
@@ -589,7 +643,9 @@ def build() -> MCPServer:
     for fn, description, read in _TOOLS:
         if runnerless and fn.__name__ in RUNNERLESS_HIDDEN_TOOLS:
             continue
-        hints = ToolAnnotations(read_only_hint=True) if read else ToolAnnotations(read_only_hint=False, destructive_hint=False)
+        if fn.__name__ in {"create_project", "update_project", "delete_project"} and not get_config().mcp_project_management:
+            continue
+        hints = ToolAnnotations(read_only_hint=True) if read else ToolAnnotations(read_only_hint=False, destructive_hint=fn.__name__ == "delete_project")
         server.add_tool(fn, name=fn.__name__, description=description, annotations=hints, structured_output=False)
         registered = server._tool_manager.get_tool(fn.__name__)
         registered.parameters = _untitled(registered.parameters)
@@ -611,7 +667,8 @@ class Endpoint:
         self.server.streamable_http_app(
             stateless_http=True, json_response=True, transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False)
         )
-        self.limit = token_service.RateLimit()
+        rate = get_config().mcp_rate_limit
+        self.limit = token_service.RateLimit(rate)
 
     def run(self):  # noqa: ANN201
         """The SDK's task group, for the app's lifespan."""

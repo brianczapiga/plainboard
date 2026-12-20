@@ -25,8 +25,6 @@ PREFIX = "pbp_"  # PlainBoard, personal
 USED_EVERY = timedelta(minutes=10)  # how often "last used" is written: a client makes many requests
 MAX_PER_USER = 20
 AUDIT_DAYS = 90
-RATE = 120  # requests per token ...
-RATE_WINDOW = 60.0  # ... in this many seconds
 
 
 def _hash(token: str) -> str:
@@ -87,11 +85,13 @@ class RateLimit:
     """Requests per token in a sliding window, in this process: an MCP client that runs in circles stops
     here instead of filling the board."""
 
-    def __init__(self, rate: int = RATE, window: float = RATE_WINDOW) -> None:
+    def __init__(self, rate: int, window: float = 60.0) -> None:
         self.rate, self.window = rate, window
         self._seen: dict[int, deque[float]] = {}
 
     def allow(self, token_id: int) -> bool:
+        if self.rate == 0:
+            return True
         now = time.monotonic()
         seen = self._seen.setdefault(token_id, deque())
         while seen and seen[0] <= now - self.window:

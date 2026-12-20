@@ -536,6 +536,7 @@
     "customerMissing": "Missing in: {{languages}}",
     "customerMissingTab": "Not written in this language yet",
     "customerDefaultHint": "Default language: without a title here, customers don't see this ticket in any language.",
+    "commitReferences": "Commit references",
     "handToManager": "Hand to manager",
     "withManager": "Manager is on it",
     "handToManagerHint": "The manager splits the ticket into clear assignments for the right agents.",
