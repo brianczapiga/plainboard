@@ -644,6 +644,14 @@ switched off has no working token. An admin can switch MCP and all personal toke
 section. Clients that only sign in with OAuth (e.g. Claude's custom connectors in the browser) are not
 supported yet: use a client that can send a header, or `mcp-remote` as above.
 
+### Only the board, without agents
+
+If your own AI client does all the work and PlainBoard is only the shared board, set
+`PLAINBOARD_RUNNERLESS=true` in `.env` and run `docker compose up -d`. The setup then skips subscriptions
+and models, the sidebar shows no warning about the runner and lists the team as *Not connected*, and the
+MCP server leaves out `chat`, `start_ticket` and `wait_for_reply`: your client tracks its work on the
+board and moves tickets itself. A ticket moved to *In progress* does not go to the manager.
+
 ## How work flows
 
 ```
