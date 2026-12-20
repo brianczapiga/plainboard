@@ -28,7 +28,7 @@ from starlette.datastructures import UploadFile
 from ..models import Issue, IssueComment, IssueSource, Task
 from ..schemas import (
     AttachmentOut, IssueCommentOut, IssueDetail, IssueIdsIn, IssueOut, IssuePage, IssueReplyIn, IssueSettingsIn, IssueSettingsOut, IssueSourceIn, IssueSourceOut,
-    IssuePull, IssueSourcePatch, IssueTicketIn, TaskOut,
+    IssueGithubStatus, IssuePull, IssueSourcePatch, IssueTicketIn, TaskOut,
 )  # fmt: skip
 from ..services import board as board_service
 from ..services import issues as issue_service
@@ -251,7 +251,11 @@ async def get_issue(project_id: int, issue_id: int, session: Session) -> IssueDe
             by_comment.setdefault(a.issue_comment_id, []).append(AttachmentOut.model_validate(a))
     comments = [_comment_out(c, by_comment.get(c.id, [])) for c in await issue_service.comments(session, issue.id)]
     (base,) = await _outs(session, project_id, [issue])
-    return IssueDetail(**base.model_dump(), body=issue.body, comments=comments, attachments=[AttachmentOut.model_validate(a) for a in files if not a.issue_comment_id])
+    status = await issue_service.status_of(session, issue)
+    return IssueDetail(
+        **base.model_dump(), body=issue.body, comments=comments, attachments=[AttachmentOut.model_validate(a) for a in files if not a.issue_comment_id],
+        github_status=IssueGithubStatus(**status) if status else None,
+    )
 
 
 def _comment_out(c: IssueComment, files: list[AttachmentOut]) -> IssueCommentOut:

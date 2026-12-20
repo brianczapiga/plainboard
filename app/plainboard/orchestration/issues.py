@@ -2,7 +2,7 @@
 
 Every tick: GitHub sources that are due are read (every ``issues.POLL_EVERY``, at once after their webhook; a
 failure waits longer each time and stays visible on the source), and every ``issues.GONE_EVERY`` checked for issues
-deleted on GitHub (#260); the outbox goes to GitHub (replies, assignees);
+deleted on GitHub (#260); the outbox goes to GitHub (replies, assignees, the issue's status: #269);
 linked tickets' status changes go to their sources; and managers hear of new issues and comments (and pull requests and
 their changes, #258; open issues whose ticket is done, #266) in one note per project at most every ``NOTE_EVERY``. Only new issues
 (and finished tickets' open issues) wake a manager, at most once every ``WAKE_EVERY`` (a wake-up held back comes then, if the note is
@@ -97,9 +97,9 @@ class IssueWatcher:
 
     async def _push(self, now: datetime) -> None:
         async with self._sm() as s:
-            pending = [(event.id, source.id) for event, _, source in await issue_service.pending_pushes(s)]
+            pending = [(event.id, source.id, event.kind) for event, _, source in await issue_service.pending_pushes(s, now)]
         given_up: set[int] = set()
-        for event_id, source_id in pending:
+        for event_id, source_id, kind in pending:
             if source_id in given_up:
                 continue  # one failure per source and tick: the rest waits for the next one
             async with self._sm() as s:
@@ -114,7 +114,8 @@ class IssueWatcher:
                 except Exception as exc:
                     log.info("Issue event %s could not be sent: %s", event_id, exc)
                     await issue_service.push_failed(s, event_id, exc)
-                    given_up.add(source_id)
+                    if kind != "status":  # a status GitHub refuses (rights, no statuses there) holds up no reply
+                        given_up.add(source_id)
 
     async def _follow(self, now: datetime) -> None:
         async with self._sm() as s:

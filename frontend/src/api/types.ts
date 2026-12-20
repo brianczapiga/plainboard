@@ -1846,6 +1846,8 @@ export interface IssueDetail extends Issue {
   body: string;
   comments: IssueComment[];
   attachments: Attachment[];
+  /** GitHub's issue status PlainBoard last set from the linked ticket; `error`: GitHub refused it. */
+  github_status: { status: string; sent: boolean; error: string } | null;
 }
 
 export type IssueEvent = "accepted" | "in_progress" | "done";

@@ -1,5 +1,5 @@
 """GitHub's REST API for issue sources (#252, services/issues.py): issues and comments of a repository read with
-ETags (a 304 costs no rate limit), a comment written, an assignee set, an issue closed. Only HTTP, no database; every failure is a
+ETags (a 304 costs no rate limit), a comment written, an assignee set, an issue's status set or the issue closed. Only HTTP, no database; every failure is a
 ``GitHubError`` that the caller records on the source and retries later, never one that stops other work."""
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import httpx
 
 API = "https://api.github.com"
 TIMEOUT = 20
+STATUS_API_VERSION = "2026-03-10"  # the REST version that documents issue statuses
 MAX_PAGES = 10  # 1000 issues or comments per poll; the rest come with the next one
 
 
@@ -147,6 +148,12 @@ class GitHub:
 
     async def close(self, repo: str, number: str, reason: str = "completed") -> dict[str, Any]:
         return dict((await self._send("PATCH", f"/repos/{repo}/issues/{number}", json={"state": "closed", "state_reason": reason})).json())
+
+    async def set_status(self, repo: str, number: str, status: str) -> str:
+        """GitHub's issue status (#269, public preview: Backlog, Todo, In progress, ...); returns the status the issue has
+        afterwards, "" for none: GitHub ignores ``status`` where the repository has no issue statuses."""
+        resp = await self._send("PATCH", f"/repos/{repo}/issues/{number}", json={"status": status}, headers={"X-GitHub-Api-Version": STATUS_API_VERSION})
+        return str((resp.json().get("status") or {}).get("name") or "")
 
 
 

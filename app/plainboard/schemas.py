@@ -1161,10 +1161,17 @@ class IssueCommentOut(BaseModel):
     attachments: list[AttachmentOut] = Field(default_factory=list)
 
 
+class IssueGithubStatus(BaseModel):
+    status: str  # GitHub's issue status PlainBoard last set (#269): Backlog, Todo, In progress, In review
+    sent: bool
+    error: str = ""  # GitHub's refusal (no rights, no issue statuses in the repository)
+
+
 class IssueDetail(IssueOut):
     body: str
     comments: list[IssueCommentOut]
     attachments: list[AttachmentOut]
+    github_status: IssueGithubStatus | None = None
 
 
 class IssuePage(BaseModel):
