@@ -543,6 +543,45 @@ def test_past_the_hard_limit_the_next_turn_waits_for_the_summary_and_says_so(cli
     assert agents_by_slug(client, pid)["dev"]["waits_for"] is None
 
 
+def test_the_memory_keeps_its_budget_and_a_too_long_one_shrinks_without_losing_the_users_rules(client, project):
+    """GitHub #302: a memory without a size limit grew past what a system prompt can carry."""
+    from sqlalchemy import func, select, update
+
+    from plainboard.db import sessionmaker
+    from plainboard.models import Conversation, Message
+    from plainboard.orchestration import prompts
+
+    pid = project["id"]
+    dev = make_dev(client, pid, keep_recent_messages=10)
+    fake = runner(client)
+    chat(client, dev["id"], "SAY first")
+    wait_for(lambda: idle(client, pid))
+    rules = "## Standing instructions\n- Never push to main."
+    grown = "## Work done\n" + "- old detail\n" * 10_000 + rules  # 120 KB, from before the memory had a budget
+
+    async def oversized() -> None:
+        async with sessionmaker()() as s:
+            conv = await s.scalar(select(Conversation).where(Conversation.agent_id == dev["id"]))
+            last = await s.scalar(select(func.max(Message.id)).where(Message.conversation_id == conv.id))
+            await s.execute(update(Conversation).where(Conversation.id == conv.id).values(summary=grown, summary_until_message_id=last, provider_session_id=None))
+            await s.commit()
+
+    client.portal.call(oversized)
+    chat(client, dev["id"], "SAY next")
+    wait_for(lambda: idle(client, pid) and len(fake.specs) == 2)
+    # Shortened before the fresh session, by itself: no new messages needed, the user's rules kept.
+    assert [c.system_prompt for c in fake.completions] == [prompts.CONDENSE_SYSTEM]
+    assert grown in fake.completions[0].prompt
+    spec = fake.specs[-1]
+    assert "SUMMARY #1" in spec.system_prompt and "Never push to main." in spec.system_prompt and "old detail" not in spec.system_prompt
+
+    # A merge that comes out past the budget is shortened once more.
+    fake.completion_texts = ["x" * (prompts.SUMMARY_MAX_CHARS + 1)]
+    assert client.post(f"/api/agents/{dev['id']}/compress").json() == {"compressed": True}
+    assert [c.system_prompt for c in fake.completions[1:]] == [prompts.SUMMARY_SYSTEM, prompts.CONDENSE_SYSTEM]
+    assert conversation(client, dev["id"])["messages"][-1]["content"] == "SUMMARY #3\n\n" + rules
+
+
 def test_no_compression_below_base_context(client, project):
     """A limit below the fixed base context must not compress (and reset the session) every turn."""
     pid = project["id"]

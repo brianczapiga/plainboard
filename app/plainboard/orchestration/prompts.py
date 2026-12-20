@@ -245,7 +245,10 @@ Chat and board render ```mermaid code blocks as diagrams and charts (flowchart, 
 
 BOARD_CHECK_TICKETS = 10  # the check is on every manager turn, so it stays short
 
-SUMMARY_SYSTEM = """\
+SUMMARY_MAX_CHARS = 40_000  # the memory's budget in the system prompt (about 10k tokens)
+STANDING_INSTRUCTIONS = "## Standing instructions"
+
+SUMMARY_SYSTEM = f"""\
 You compress an AI agent's conversation history into a working memory for the same agent.
 Write a dense, factual summary in English with these sections (omit empty ones):
 ## Goals & context
@@ -256,7 +259,14 @@ Write a dense, factual summary in English with these sections (omit empty ones):
 ## Important facts about the user/team
 Keep every identifier, path, URL, number and name exactly. Drop chit-chat and anything obsolete.
 Used-up usage limits, rate limits and failed turns are passing states, not facts: never keep them.
-Merge the previous summary with the new transcript; the result replaces both."""
+Merge the previous summary with the new transcript; the result replaces both.
+Stay under {SUMMARY_MAX_CHARS:,} characters: when it would be longer, shorten finished work and old details, never the standing instructions."""
+
+CONDENSE_SYSTEM = f"""\
+You shorten an AI agent's working memory that has grown past its budget of {SUMMARY_MAX_CHARS:,} characters.
+Keep its sections. Keep every standing instruction (rules, wishes and corrections from the user) completely.
+Shorten everything else: merge repeated points, drop finished work whose details no longer matter, keep the
+identifiers, paths and numbers that open items still need exactly. Reply only with the shortened memory."""
 
 
 PEOPLE_SHOWN = 30
@@ -1027,6 +1037,19 @@ def fresh_session_prompt(recent: list[tuple[str, str]], text: str) -> str:
     for role, content in recent:
         lines.append(f"[{role}]: {truncate(content, RECENT_MESSAGE_CHARS)}")
     return "\n".join(lines) + "\n\n---\n\n" + text
+
+
+def condense_prompt(summary: str) -> str:
+    return f"<memory>\n{summary}\n</memory>\n\nShorten it to at most {SUMMARY_MAX_CHARS:,} characters."
+
+
+def keep_standing_instructions(before: str, after: str) -> str:
+    """The new memory, with the user's standing instructions of the one before if it dropped them all."""
+    start = before.find(STANDING_INSTRUCTIONS)
+    if start < 0 or STANDING_INSTRUCTIONS in after:
+        return after
+    end = before.find("\n## ", start + 1)
+    return after.rstrip() + "\n\n" + before[start : end if end >= 0 else None].strip()
 
 
 def summary_prompt(previous: str | None, transcript: str) -> str:
