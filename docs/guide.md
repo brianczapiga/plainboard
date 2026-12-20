@@ -680,6 +680,24 @@ connecting to the repository. Use `detach_commit` with the same identifier and S
 remove a link. Adds and removals are recorded on the ticket, and repeating either call
 leaves the same result.
 
+## Reviewing incoming issues and pull requests
+
+Connect an issue source in project settings. For GitHub, enable pull requests on the source if
+you want to review them here too. In **Issues**, the menu count shows open items awaiting
+attention without a linked ticket. Choose **Pending** on either tab to start with the oldest.
+**New** still shows what nobody has opened.
+
+Reading an item, including through the manager, leaves it pending. **Acknowledge for everyone**
+clears it locally without posting a reply or creating a ticket. **Mark for attention** brings
+it back. Reopening, unlinking a ticket, a new incoming comment or review, a new pull request
+commit or a failing check can also bring it back. A green rerun clears a failure if nothing
+else needs attention. Linked work stays on its ticket.
+
+Owners can turn off automatic manager messages for these sources, include updates on the next
+turn, or keep the default wake-ups. This affects future notification bundles. It leaves existing
+messages, explicit pull request takeovers and permissions unchanged. The queue works without a
+manager turn.
+
 ## How work flows
 
 ```

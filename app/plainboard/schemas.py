@@ -1128,6 +1128,7 @@ class IssuePull(BaseModel):
 
 
 class IssueOut(BaseModel):
+    attention_since: UTCDateTime | None
     id: int
     source_id: int
     source_name: str
@@ -1201,7 +1202,15 @@ class IssueTemplates(BaseModel):
     done: str | None = Field(default=None, max_length=4000)
 
 
+class IssueAttentionIn(BaseModel):
+    pending: bool
+
+
+IssueNotifications = Literal["off", "inbox", "wake"]
+
+
 class IssueSettingsIn(BaseModel):
+    manager_notifications: IssueNotifications | None = None
     auto_reply: bool | None = None
     templates: IssueTemplates | None = None
     set_assignee: bool | None = None
@@ -1210,6 +1219,7 @@ class IssueSettingsIn(BaseModel):
 
 
 class IssueSettingsOut(BaseModel):
+    manager_notifications: IssueNotifications
     auto_reply: bool
     templates: dict[str, str]
     set_assignee: bool

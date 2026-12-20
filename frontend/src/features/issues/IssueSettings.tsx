@@ -330,6 +330,15 @@ export function IssueAutomation({ projectId }: { projectId: number }) {
   );
   return (
     <div className="space-y-4">
+      <label className="block space-y-1">
+        <span className="block">{t("issueAutomation.notifications")}</span>
+        <Select value={form.manager_notifications} onChange={(e) => set({ manager_notifications: e.target.value as IssueSettings["manager_notifications"] })}>
+          {(["off", "inbox", "wake"] as const).map((mode) => (
+            <option key={mode} value={mode}>{t(`issueAutomation.notify.${mode}`)}</option>
+          ))}
+        </Select>
+        <span className="block text-fg-3">{t("issueAutomation.notificationsHint")}</span>
+      </label>
       {toggle("auto_reply")}
       <div className="space-y-3">
         <p className="text-fg-3">{t("issueAutomation.templatesHint")}</p>

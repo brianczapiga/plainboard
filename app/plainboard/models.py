@@ -464,6 +464,7 @@ class Issue(Timestamps, Base):
     comment_count: Mapped[int] = mapped_column(Integer, default=0)
     external_created_at: Mapped[datetime | None] = mapped_column(DateTime)
     external_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
+    attention_since: Mapped[datetime | None] = mapped_column(DateTime)  # shared triage, independent of seen and manager delivery
     seen: Mapped[bool] = mapped_column(Boolean, default=False)  # a person or the manager looked at it ("new" until then)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime)  # its manager was told of it
     task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"), index=True)

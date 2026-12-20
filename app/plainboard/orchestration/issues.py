@@ -132,6 +132,10 @@ class IssueWatcher:
                 project = await s.get(Project, project_id)
                 if project is None or project.paused_at or project.limit_paused_at:
                     continue
+                notifications = issue_service.settings(project)["manager_notifications"]
+                if notifications == "off":
+                    await issue_service.mark_delivered(s, issues, comments, now)
+                    continue
                 if (last := self._noted.get(project_id)) and now - last < NOTE_EVERY:
                     continue  # they gather into the next bundle
                 manager = await s.scalar(select(Agent).where(Agent.project_id == project_id, Agent.is_manager, Agent.enabled))
@@ -141,7 +145,7 @@ class IssueWatcher:
                 tickets = {t.id: t.number for t in await s.scalars(select(Task).where(Task.id.in_(task_ids)))} if task_ids else {}
                 sources = {sid: src.name for sid, src in (await issue_service.source_names(s, project_id)).items()}
                 # new issues and open ones whose ticket is done (#266) wake him; changes of pull requests only come with his next turn
-                fresh = any((not i.task_id and not (i.pull or {}).get("news")) or (issue_service.done_notice(i) and i.state == "open") for i in issues)
+                fresh = notifications == "wake" and any((not i.task_id and not (i.pull or {}).get("news")) or (issue_service.done_notice(i) and i.state == "open") for i in issues)
                 quiet = (woken := self._woken.get(project_id)) and now - woken < WAKE_EVERY
                 wake = fresh and not quiet
                 await inbox.push(s, manager.id, issue_service.note(issues, comments, tickets, sources), wake_at=woken + WAKE_EVERY if fresh and quiet else None)
