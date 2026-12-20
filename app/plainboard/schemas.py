@@ -553,7 +553,7 @@ class ProjectCreate(BaseModel):
     account_id: int | None = None
     runner_id: int | None = None  # where it starts (None: the built-in runner); not sent: the owner's first allowed one
     repositories: list[RepositoryCreate] = Field(default_factory=list)
-    first_steps: bool = False  # start with the two tickets that set a new project up (services/projects.FIRST_STEPS)
+    first_steps: bool = False  # start with the three tickets that set a new project up (services/projects.FIRST_STEPS)
 
 
 class ProjectUpdate(BaseModel):
