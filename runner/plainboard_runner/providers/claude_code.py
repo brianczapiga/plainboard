@@ -21,7 +21,7 @@ import tempfile
 import time
 from pathlib import Path
 from datetime import UTC, datetime, timedelta
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
 from claude_agent_sdk import (
@@ -833,6 +833,15 @@ async def _started(options: Callable[[], ClaudeAgentOptions], run_id: str) -> As
     raise ProviderError(f"Claude Code did not start within {seconds} s, twice; the host is probably overloaded. The turn can simply be tried again.")
 
 
+@contextlib.contextmanager
+def prompt_file(text: str) -> Iterator[str]:
+    """The system prompt as a file for the CLI: one argv argument may hold at most 128 KiB (Linux MAX_ARG_STRLEN)."""
+    with tempfile.TemporaryDirectory(prefix="plainboard-prompt-") as folder:
+        path = Path(folder) / "system-prompt.md"
+        path.write_text(text, encoding="utf-8")
+        yield str(path)
+
+
 class ClaudeCodeProvider(Provider):
     name = "claude_code"
 
@@ -894,7 +903,14 @@ class ClaudeCodeProvider(Provider):
         return workspace / ".claude" / "skills" if spec.toolset == "full" else None
 
     def _options(
-        self, spec: RunSpec, bridge: ToolBridge, stderr_tail: collections.deque[str], background: BackgroundWork | None = None, home: Path | None = None
+        self,
+        spec: RunSpec,
+        bridge: ToolBridge,
+        stderr_tail: collections.deque[str],
+        background: BackgroundWork | None = None,
+        home: Path | None = None,
+        *,
+        system_prompt_file: str,
     ) -> ClaudeAgentOptions:
         env = {**tool_env(spec.credentials), **self.auth_env(spec.credentials, spec.model, home), **spec.env}
         # Read can page by offset/limit. A smaller Bash window would also cut failed commands.
@@ -929,30 +945,32 @@ class ClaudeCodeProvider(Provider):
         if spec.toolset == "full":
             return ClaudeAgentOptions(
                 tools={"type": "preset", "preset": "claude_code"},
-                system_prompt={"type": "preset", "preset": "claude_code", "append": spec.system_prompt},
+                system_prompt={"type": "preset", "preset": "claude_code"},
+                extra_args={"append-system-prompt-file": system_prompt_file},
                 setting_sources=["project"],
                 **common,
             )
         return ClaudeAgentOptions(
             tools=[] if spec.toolset == "none" else READ_TOOLSET_BUILTINS if spec.toolset == "read" else BOARD_TOOLSET_BUILTINS,
-            system_prompt=spec.system_prompt,
+            system_prompt={"type": "file", "path": system_prompt_file},
             setting_sources=[],
             **common,
         )
 
     async def run(self, spec: RunSpec, bridge: ToolBridge) -> AsyncIterator[RunEvent]:
-        async with self._home(spec.credentials) as home:
-            async for event in self._run(spec, bridge, home):
-                yield event
+        with prompt_file(spec.system_prompt) as system_prompt_file:
+            async with self._home(spec.credentials) as home:
+                async for event in self._run(spec, bridge, home, system_prompt_file):
+                    yield event
 
-    async def _run(self, spec: RunSpec, bridge: ToolBridge, home: Path | None) -> AsyncIterator[RunEvent]:
+    async def _run(self, spec: RunSpec, bridge: ToolBridge, home: Path | None, system_prompt_file: str) -> AsyncIterator[RunEvent]:
         stderr_tail: collections.deque[str] = collections.deque(maxlen=30)
         mapper = EventMapper()
         background = BackgroundWork(spec.run_id)
         got_result = False
         paused: ResultEvent | None = None  # an end that only paused the turn; the result if nothing follows
         try:
-            async with _started(lambda: self._options(spec, bridge, stderr_tail, background, home), spec.run_id) as client:
+            async with _started(lambda: self._options(spec, bridge, stderr_tail, background, home, system_prompt_file=system_prompt_file), spec.run_id) as client:
                 watch = UrgentNoticeWatch(client, spec.run_id)
                 watchers = [asyncio.create_task(watch.watch()), asyncio.create_task(background.watch(client))]
                 try:
@@ -1082,15 +1100,16 @@ class ClaudeCodeProvider(Provider):
         return list(windows.values()), sorted(covers)
 
     async def complete(self, spec: CompletionSpec) -> CompletionResult:
-        async with self._home(spec.credentials) as home:
-            return await self._complete(spec, home)
+        with prompt_file(spec.system_prompt) as system_prompt_file:
+            async with self._home(spec.credentials) as home:
+                return await self._complete(spec, home, system_prompt_file)
 
-    async def _complete(self, spec: CompletionSpec, home: Path | None) -> CompletionResult:
+    async def _complete(self, spec: CompletionSpec, home: Path | None, system_prompt_file: str) -> CompletionResult:
         stderr_tail: collections.deque[str] = collections.deque(maxlen=30)
         options = ClaudeAgentOptions(
             model=spec.model,
             tools=[],
-            system_prompt=spec.system_prompt,
+            system_prompt={"type": "file", "path": system_prompt_file},
             setting_sources=[],
             max_turns=1,
             cwd="/tmp",
