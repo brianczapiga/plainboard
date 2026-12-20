@@ -61,7 +61,7 @@ export function ProjectWizard({ onClose, onCreated }: { onClose: () => void; onC
   const usableAccounts = allowedAccounts(project, accounts.data ?? [], usableIds).filter((a) => usable(a) && a.provider === provider?.name);
 
   const saveBasics = async () => {
-    // A project made here starts with the two tickets that set it up.
+    // A project made here starts with the three tickets that set it up.
     const saved = project ? await api.patch<Project>(`/projects/${project.id}`, basics) : await api.post<Project>("/projects", { ...basics, first_steps: true, ...(runners.length > 1 ? { runner_id: runnerId } : {}) });
     setProject(saved);
     await qc.invalidateQueries({ queryKey: qk.projects });

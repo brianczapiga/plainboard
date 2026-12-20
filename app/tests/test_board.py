@@ -10,28 +10,31 @@ def test_project_gets_a_manager(client, project):
     assert client.delete(f"/api/agents/{manager['id']}").status_code == 400
 
 
-def test_a_project_made_in_the_ui_starts_with_the_two_tickets_that_set_it_up(client, project):
+def test_a_project_made_in_the_ui_starts_with_the_three_tickets_that_set_it_up(client, project):
     from conftest import agents_by_slug, idle, wait_for
 
     assert client.get(f"/api/projects/{project['id']}/tasks").json() == []  # made over the API: nothing is put on its board
     new = client.post("/api/projects", json={"name": "Shop", "first_steps": True}).json()
     tickets = sorted(client.get(f"/api/projects/{new['id']}/tasks").json(), key=lambda t: t["number"])
-    assert [(t["number"], t["status"], t["priority"]) for t in tickets] == [(1, "todo", "high"), (2, "todo", "high")]
-    assert "what this project is about" in tickets[0]["title"] and "team" in tickets[1]["title"]
+    assert [(t["number"], t["status"], t["priority"]) for t in tickets] == [(1, "todo", "high"), (2, "todo", "high"), (3, "todo", "high")]
+    assert "what this project is about" in tickets[0]["title"] and "team" in tickets[1]["title"] and "conventions" in tickets[2]["title"]
     # What the second one has to carry: which class of model for whom, a reviewer, the limit, how finished work lands,
     # and that all of it is a recommendation the user may overrule.
     text = tickets[1]["description"]
-    for said in ("list_models", "newest", "A reviewer on a strong model", "core work", "set_parallel_agents", "land_first", "a recommendation", "They may decide differently"):
+    for said in ("list_models", "newest", "A reviewer only if", "unless the user wants one", "core work", "set_parallel_agents", "land_first", "a recommendation", "They may decide differently"):
         assert said in text, said
     # No model is named: a name would still be picked when newer models exist.
-    assert not any(name in (tickets[0]["description"] + text).lower() for name in ("gpt", "claude", "opus", "sonnet", "astra", "sol ", "fable", "haiku"))
+    # The third one: concrete rules agreed with the user, where every agent gets them, and a modular structure.
+    for said in ("lines", "pinned", "update_agent instructions", "modular structure", "agree with them"):
+        assert said in tickets[2]["description"], said
+    assert not any(name in (tickets[0]["description"] + text + tickets[2]["description"]).lower() for name in ("gpt", "claude", "opus", "sonnet", "astra", "sol ", "fable", "haiku"))
 
     # The manager reads of them with its first turn, whatever the user writes first; no turn was spent before.
     manager = agents_by_slug(client, new["id"])["manager"]
     assert client.get(f"/api/projects/{new['id']}/runs").json() == []
     assert client.post(f"/api/agents/{manager['id']}/messages", json={"text": "SAY hello"}).status_code == 202
     wait_for(lambda: idle(client, new["id"]))
-    assert "Two tickets are in To do to set it up" in client.app_ref.state.runner.specs[-1].prompt
+    assert "Three tickets are in To do to set it up" in client.app_ref.state.runner.specs[-1].prompt
 
     # The language people are written to in: theirs until the project has one, which the first ticket asks for.
     assert "update_project language" in tickets[0]["description"]
