@@ -16,7 +16,7 @@ from .registry import MANAGER, ToolContext, ToolError, tool
 
 class ListIssuesArgs(BaseModel):
     filter: Literal["attention", "new", "open", "linked", "closed", "all"] = "open"
-    kind: Literal["issue", "pull"] = Field(default="issue", description="pull: GitHub pull requests (take over and close; never write to them)")
+    kind: Literal["issue", "pull"] = Field(default="issue", description="pull: repository pull requests (take over and close; never write to them)")
     source_id: int | None = None
     query: str = Field(default="", max_length=200, description="Words in title or text, or a number")
     offset: int = Field(default=0, ge=0)
@@ -144,7 +144,7 @@ class CloseIssueArgs(BaseModel):
 
 
 @tool(
-    "close_issue", "Close a GitHub issue or pull request (unmerged) in its source, after get_issue showed it is resolved or not needed. Only if the project allows it.",
+    "close_issue", "Close a repository issue or pull request (unmerged) in its source, after get_issue showed it is resolved or not needed. Only if the project allows it.",
     CloseIssueArgs, roles=(MANAGER,),
 )  # fmt: skip
 async def close_issue(ctx: ToolContext, args: CloseIssueArgs) -> str:

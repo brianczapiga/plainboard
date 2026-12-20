@@ -1775,7 +1775,8 @@ export interface DocAssistantStats {
 /** Where issues come from (#252): a GitHub repository or an own system that sends them with a key. */
 export interface IssueSource {
   id: number;
-  kind: "github" | "api";
+  kind: "github" | "gitea" | "api";
+  server: string;
   name: string;
   /** owner/name of a GitHub source; "" for an API source. */
   repo: string;

@@ -44,6 +44,8 @@ def iso(at: datetime) -> str:
 
 
 class GitHub:
+    name = "GitHub"
+
     def __init__(self, token: str | None, transport: httpx.AsyncBaseTransport | None = None):
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "plainboard", "X-GitHub-Api-Version": "2022-11-28"}
         if token:
@@ -60,14 +62,16 @@ class GitHub:
         try:
             resp = await self._client.request(method, url, **kw)
         except httpx.HTTPError as exc:
-            raise GitHubError(f"GitHub is not reachable: {type(exc).__name__} {exc}".strip()) from exc
+            raise GitHubError(f"{self.name} is not reachable: {type(exc).__name__} {exc}".strip()) from exc
         if resp.status_code in (403, 429) and (resp.headers.get("x-ratelimit-remaining") == "0" or resp.headers.get("retry-after")):
             retry = None
             if reset := resp.headers.get("x-ratelimit-reset"):
                 retry = datetime.fromtimestamp(int(reset), UTC).replace(tzinfo=None)
             elif after := resp.headers.get("retry-after"):
                 retry = datetime.now(UTC).replace(tzinfo=None) + _seconds(after)
-            raise GitHubError("GitHub's rate limit is used up", retry)
+            raise GitHubError(f"{self.name}'s rate limit is used up", retry)
+        if resp.is_redirect and resp.status_code != 304:
+            raise GitHubError(f"{self.name} redirected the request. Check the server and repository.")
         if resp.status_code >= 400 and resp.status_code != 304 and resp.status_code not in ok:
             message = ""
             try:
@@ -75,7 +79,7 @@ class GitHub:
             except ValueError:
                 pass
             hint = " (the token may not read or write this repository's issues)" if resp.status_code in (401, 403, 404) else ""
-            raise GitHubError(f"GitHub answered {resp.status_code}{': ' + message[:200] if message else ''}{hint}")
+            raise GitHubError(f"{self.name} answered {resp.status_code}{': ' + message[:200] if message else ''}{hint}")
         return resp
 
     async def pages(self, url: str, params: dict[str, Any], etag: str = "") -> Page:

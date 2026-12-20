@@ -1,6 +1,6 @@
 """Issues (#252): issues of outside systems in a project, turned into linked tickets by people or the manager.
 
-A project has issue sources (``IssueSource``): a GitHub repository, read every few minutes by orchestration/issues.py
+A project has issue sources (``IssueSource``): a GitHub or Gitea repository, read every few minutes by orchestration/issues.py
 with ETags (its webhook, if GitHub reaches this instance, only makes the next read come at once), or "api": an own
 system (a Discord bot, a help desk) that sends issues, comments and files with the source's key
 (``POST /api/v1/issues``, api/issues.py) and reads back what PlainBoard tells it (``GET /api/v1/issue-events``:
@@ -18,7 +18,7 @@ from templates when an issue is taken up, worked on and done; PlainBoard as the 
 on it; and the manager's tools that reply or assign. A person's reply in the UI is always sent. GitHub gets these
 writes through an outbox (``IssueEvent``) the watcher works off: an outage of GitHub or a source never stops anything.
 
-Pull requests (#258) are read too where a GitHub source wants them (``IssueSource.pulls``, off by default): an
+Pull requests (#258) are read too where a repository source wants them (``IssueSource.pulls``, off by default): an
 ``Issue`` of kind "pull" with its branches, merge and check state (``Issue.pull``) and its comments and reviews. The
 manager hears of new ones and of their changes (merged, closed, checks passed or failing) in the same note. A person
 (``take_over``: a linked ticket, the manager told and woken) or the manager (``to_ticket``) takes one over; the manager
@@ -50,12 +50,14 @@ from . import board as board_service
 from . import flow_log
 from .docs_public import RateLimit
 from .errors import NotFound, ServiceError
+from .gitea_issues import Gitea, servers
 from .github_issues import GitHub, GitHubError, parse_time
 from .util import truncate
 
 log = logging.getLogger(__name__)
 
-KINDS = ("github", "api")
+HOSTS = ("github", "gitea")
+KINDS = (*HOSTS, "api")
 PREFIX = "pbi_"  # PlainBoard, issues: an api source's key
 WEBHOOK_PREFIX = "pbw_"
 RATE = 120  # requests per api key a minute
@@ -171,13 +173,21 @@ def _new_secret(source: IssueSource) -> str:
     return secret
 
 
-async def _token_login(token: str, transport: httpx.AsyncBaseTransport | None) -> str:
-    """The GitHub account of a token (``GET /user``); a token GitHub refuses is not saved."""
+def client(source: IssueSource, token: str | None, transport: httpx.AsyncBaseTransport | None) -> GitHub:
+    if source.kind == "gitea":
+        return Gitea(source.server, token, transport)
+    if source.kind == "github":
+        return GitHub(token, transport)
+    raise ServiceError("This source does not use a repository client.")
+
+
+async def _token_login(source: IssueSource, token: str, transport: httpx.AsyncBaseTransport | None) -> str:
+    """The account of a source token. Only save tokens accepted by their host."""
     try:
-        async with GitHub(token, transport) as gh:
+        async with client(source, token, transport) as gh:
             return await gh.login()
     except GitHubError as exc:
-        raise ServiceError(f"GitHub did not accept the token: {exc}", 422) from None
+        raise ServiceError(f"The server did not accept the token: {exc}", 422) from None
 
 
 def _set_token(source: IssueSource, token: str, login: str) -> None:
@@ -189,15 +199,23 @@ def _set_token(source: IssueSource, token: str, login: str) -> None:
 
 async def create_source(
     session: AsyncSession, project_id: int, kind: str, name: str = "", *, repo: str = "", repository_id: int | None = None, created_by: str = "",
-    token: str = "", pulls: bool = False, transport: httpx.AsyncBaseTransport | None = None,
+    server: str = "", token: str = "", pulls: bool = False, transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[IssueSource, str]:  # fmt: skip
-    """The source and its secret (an api source's key, a GitHub source's webhook secret), shown this once."""
+    """The source and its secret (an api source's key, a repository source's webhook secret), shown this once."""
     if kind not in KINDS:
         raise ServiceError(f"kind: one of {', '.join(KINDS)}.", 422)
     if len(await sources(session, project_id)) >= MAX_SOURCES:
         raise ServiceError(f"At most {MAX_SOURCES} issue sources per project.")
-    repo = repo.strip().removeprefix("https://github.com/").removesuffix(".git").strip("/")
-    if kind == "github":
+    repo = repo.strip().removesuffix(".git").strip("/")
+    server = server.strip().rstrip("/") if kind == "gitea" else ""
+    if kind == "gitea":
+        if server not in servers():
+            raise ServiceError("Choose a server configured in PLAINBOARD_GITEA_SERVERS.", 422)
+        if not REPO.fullmatch(repo) or any(part in (".", "..") for part in repo.split("/")):
+            raise ServiceError("repo: the Gitea repository as owner/name.", 422)
+        repository_id = None
+    elif kind == "github":
+        repo = repo.removeprefix("https://github.com/")
         if repository_id is not None:
             repository = await session.get(Repository, repository_id)
             if repository is None or repository.project_id != project_id:
@@ -211,14 +229,13 @@ async def create_source(
             raise ServiceError("repo: the GitHub repository as owner/name.", 422)
     else:
         repo, repository_id = "", None
-    token = token.strip() if kind == "github" else ""
-    login = await _token_login(token, transport) if token else ""
+    token = token.strip() if kind in HOSTS else ""
     source = IssueSource(
-        project_id=project_id, kind=kind, name=(name.strip() or repo or "API")[:200], repo=repo, repository_id=repository_id, created_by=created_by[:100],
-        sync_due_at=utcnow() if kind == "github" else None, pulls=pulls and kind == "github",
+        project_id=project_id, kind=kind, server=server, name=(name.strip() or repo or "API")[:200], repo=repo, repository_id=repository_id, created_by=created_by[:100],
+        sync_due_at=utcnow() if kind in HOSTS else None, pulls=pulls and kind in HOSTS,
     )  # fmt: skip
     if token:
-        _set_token(source, token, login)
+        _set_token(source, token, await _token_login(source, token, transport))
     secret = _new_secret(source)
     session.add(source)
     await session.commit()
@@ -230,15 +247,15 @@ async def update_source(
     session: AsyncSession, source: IssueSource, *, name: str | None = None, enabled: bool | None = None, token: str | None = None,
     pulls: bool | None = None, transport: httpx.AsyncBaseTransport | None = None,
 ) -> IssueSource:  # fmt: skip
-    """``token``: a GitHub source's own token, "" removes it."""
+    """``token``: a repository source's own token, "" removes it."""
     if token is not None:
-        if source.kind != "github":
-            raise ServiceError("Only a GitHub source has a token.", 422)
+        if source.kind not in HOSTS:
+            raise ServiceError("Only a repository source has a token.", 422)
         token = token.strip()
-        _set_token(source, token, await _token_login(token, transport) if token else "")
+        _set_token(source, token, await _token_login(source, token, transport) if token else "")
     if pulls is not None and pulls != source.pulls:
-        if source.kind != "github":
-            raise ServiceError("Only a GitHub source reads pull requests.", 422)
+        if source.kind not in HOSTS:
+            raise ServiceError("Only a repository source reads pull requests.", 422)
         source.pulls = pulls
         if pulls and source.enabled:  # its open pull requests come with the next read
             source.sync_due_at = utcnow()
@@ -246,7 +263,7 @@ async def update_source(
         source.name = name.strip()[:200]
     if enabled is not None and enabled != source.enabled:
         source.enabled = enabled
-        if enabled and source.kind == "github":
+        if enabled and source.kind in HOSTS:
             source.sync_due_at, source.failures, source.last_error = utcnow(), 0, ""
     await session.commit()
     publish(source.project_id)
@@ -298,7 +315,7 @@ async def remove(session: AsyncSession, project_id: int, issue_id: int) -> None:
     remembers it: reading brings it back only once it changes there."""
     issue = await get(session, project_id, issue_id)
     source = await session.get(IssueSource, issue.source_id)
-    if source is not None and source.kind == "github":
+    if source is not None and source.kind in HOSTS:
         removed = {k: v for k, v in (source.removed or {}).items() if k != issue.external_id}
         removed[issue.external_id] = utcnow().isoformat()
         source.removed = dict(list(removed.items())[-MAX_REMOVED:])
@@ -449,7 +466,7 @@ async def upsert_issue(session: AsyncSession, source: IssueSource, data: IssueIn
     issue.author = (data.author or issue.author or "")[:200]
     issue.url = (data.url or issue.url or "")[:500]
     issue.labels = [str(x)[:80] for x in (data.labels or [])][:30] if (data.labels or created) else issue.labels
-    issue.number = (data.number or issue.number or (external_id if source.kind == "github" else None))
+    issue.number = (data.number or issue.number or (external_id if source.kind in HOSTS else None))
     if data.assignee is not None:
         issue.assignee = data.assignee[:200]
     if data.comment_count is not None:
@@ -807,7 +824,7 @@ async def unlink(session: AsyncSession, project_id: int, issue_id: int) -> None:
 
 async def _event(session: AsyncSession, issue: Issue, source: IssueSource, kind: str, data: dict[str, Any]) -> IssueEvent | None:
     """An event for the source: GitHub only gets comments, assignees and issue statuses (the rest has no place there)."""
-    if source.kind == "github" and kind not in ("comment", "assigned", "status"):
+    if source.kind in HOSTS and kind not in ("comment", "assigned", "status"):
         return None
     event = IssueEvent(project_id=issue.project_id, source_id=source.id, issue_id=issue.id, kind=kind, data=data)
     session.add(event)
@@ -876,7 +893,7 @@ async def close(session: AsyncSession, issue: Issue, *, reason: str = "completed
         raise ServiceError("A pull request is closed without a comment: nothing of yours is written to it or its author.", 422)
     source = await session.get(IssueSource, issue.source_id)
     assert source is not None
-    if source.kind != "github":
+    if source.kind not in HOSTS:
         raise ServiceError(f"{what} {issue.id} comes from the api source {source.name!r}: PlainBoard cannot close it there (its own system closes it).")
     if issue.state != "open":
         raise ServiceError(f"{what} {issue.id} is already {'merged' if (issue.pull or {}).get('merged') else issue.state}.")
@@ -884,7 +901,7 @@ async def close(session: AsyncSession, issue: Issue, *, reason: str = "completed
         raise ServiceError(f"The reason is one of {', '.join(CLOSE_REASONS)}.", 422)
     number, text, now = issue.number or issue.external_id, text.strip()[:MAX_BODY], utcnow()
     try:
-        async with GitHub(await token(session, source), transport) as gh:
+        async with client(source, await token(session, source), transport) as gh:
             if text:
                 answer = await gh.comment(source.repo, number, text)
                 session.add(IssueComment(
@@ -894,7 +911,7 @@ async def close(session: AsyncSession, issue: Issue, *, reason: str = "completed
                 await session.commit()
             await gh.close(source.repo, number, reason, pull=issue.kind == "pull")
     except GitHubError as exc:
-        raise ServiceError(f"GitHub did not close {what.lower()} {issue.id}{' (the comment was posted)' if text else ''}: {exc}", 502) from exc
+        raise ServiceError(f"{'Gitea' if source.kind == 'gitea' else 'GitHub'} did not close {what.lower()} {issue.id}{' (the comment was posted)' if text else ''}: {exc}", 502) from exc
     issue.state = "closed"
     issue.attention_since = None
     if (issue.pull or {}).get("news"):  # a finished ticket's notice not told yet needs nobody any more
@@ -933,11 +950,13 @@ def event_out(event: IssueEvent, issue: Issue) -> dict[str, Any]:
 
 
 async def token(session: AsyncSession, source: IssueSource) -> str | None:
-    """The source's own token, else the named repository's, else the project's or the installation's GitHub token."""
+    """Only GitHub sources may fall back to repository, project or installation credentials."""
     from . import permissions
 
     if own := decrypt(source.token_enc):
         return own
+    if source.kind == "gitea":
+        return None  # never use GitHub or clone credentials on another host
     if source.repository_id and (repository := await session.get(Repository, source.repository_id)) is not None:
         if repository.auth == "token" and (own := decrypt(repository.token_enc)):
             return own
@@ -947,7 +966,7 @@ async def token(session: AsyncSession, source: IssueSource) -> str | None:
 
 async def due_sources(session: AsyncSession, now: datetime) -> list[IssueSource]:
     return list(await session.scalars(
-        select(IssueSource).where(IssueSource.kind == "github", IssueSource.enabled.is_(True), or_(IssueSource.sync_due_at.is_(None), IssueSource.sync_due_at <= now))
+        select(IssueSource).where(IssueSource.kind.in_(HOSTS), IssueSource.enabled.is_(True), or_(IssueSource.sync_due_at.is_(None), IssueSource.sync_due_at <= now))
     ))  # fmt: skip
 
 
@@ -971,7 +990,7 @@ def _issue_in(item: dict[str, Any], pull: dict[str, Any] | None = None) -> Issue
 
 
 async def sync(session: AsyncSession, source: IssueSource, gh: GitHub, now: datetime) -> tuple[int, int]:
-    """One read of a GitHub source: changed issues (and pull requests), then new comments; with pull requests their
+    """One read of a repository source: changed issues (and pull requests), then new comments; with pull requests their
     open ones, new reviews and checks. Returns (issues, comments) new."""
     etags = dict(source.etags or {})
     new_issues = new_comments = 0
@@ -1037,6 +1056,8 @@ async def _sync_pulls(session: AsyncSession, source: IssueSource, gh: GitHub, et
                 continue
             _, created = await upsert_issue(session, source, data, commit=False)
             new += created
+            if created:
+                changed.append(data.external_id)
         etags["pulls"] = page.etag
     known = {i.external_id: i for i in await session.scalars(select(Issue).where(Issue.source_id == source.id, Issue.kind == "pull", Issue.external_id.in_(changed)))}
     for number in list(dict.fromkeys(reversed(changed)))[:MAX_REVIEW_READS]:  # newest change first
@@ -1105,7 +1126,7 @@ async def check_gone(session: AsyncSession, source: IssueSource, gh: GitHub, now
     except GitHubError as exc:
         log.info("Issue source %s: deleted issues could not be looked for: %s", source.id, exc)
         gone = []
-    task_ids = await _remove(session, gone, source, "was deleted on GitHub") if gone else []
+    task_ids = await _remove(session, gone, source, f"was deleted on {gh.name}") if gone else []
     await session.commit()
     for task_id in task_ids:
         await board_service.publish_task_id(session, task_id)
@@ -1139,18 +1160,18 @@ async def failed(session: AsyncSession, source_id: int, error: GitHubError | Exc
 
 
 async def pending_pushes(session: AsyncSession, now: datetime | None = None) -> list[tuple[IssueEvent, Issue, IssueSource]]:
-    """What waits for GitHub; a status only once it settled (``STATUS_SETTLE``)."""
+    """What waits for the repository host; a status only once it settled (``STATUS_SETTLE``)."""
     settled = (now or utcnow()) - STATUS_SETTLE
     rows = await session.execute(
         select(IssueEvent, Issue, IssueSource).join(Issue, Issue.id == IssueEvent.issue_id).join(IssueSource, IssueSource.id == IssueEvent.source_id)
-        .where(IssueSource.kind == "github", IssueSource.enabled.is_(True), IssueEvent.done_at.is_(None), IssueEvent.tries < MAX_TRIES,
+        .where(IssueSource.kind.in_(HOSTS), IssueSource.enabled.is_(True), IssueEvent.done_at.is_(None), IssueEvent.tries < MAX_TRIES,
                or_(IssueEvent.kind != "status", IssueEvent.created_at <= settled)).order_by(IssueEvent.id).limit(50)
     )  # fmt: skip
     return [(e, i, s) for e, i, s in rows.all()]
 
 
 async def push(session: AsyncSession, event: IssueEvent, issue: Issue, source: IssueSource, gh: GitHub, now: datetime) -> None:
-    """One outbox event to GitHub. Raises GitHubError (the caller counts the try)."""
+    """One outbox event to the repository host. Raises GitHubError (the caller counts the try)."""
     number = issue.number or issue.external_id
     if event.kind == "comment":
         answer = await gh.comment(source.repo, number, str(event.data.get("body") or ""))

@@ -59,8 +59,15 @@ export function IssueSourcesEditor({ projectId }: { projectId: number }) {
       setBusy(false);
     }
   };
-  const chosen = githubRepos.find((r) => String(r.id) === repoId);
-  const canAdd = kind === "api" ? !!name.trim() : !!chosen || /^[\w.-]+\/[\w.-]+$/.test(repo.trim());
+  const servers = useQuery({
+    queryKey: [...qk.issues(projectId), "gitea-servers"],
+    queryFn: () => api.get<string[]>(`${base}/gitea-servers`),
+    enabled: kind === "gitea",
+  });
+  const [selectedServer, setServer] = useState("");
+  const server = servers.data?.includes(selectedServer) ? selectedServer : "";
+  const chosen = kind === "github" ? githubRepos.find((r) => String(r.id) === repoId) : undefined;
+  const canAdd = kind === "api" ? !!name.trim() : !!chosen || ((kind !== "gitea" || !!server) && /^[\w.-]+\/[\w.-]+$/.test(repo.trim()));
   const add = () =>
     change(async () => {
       const body =
@@ -70,6 +77,7 @@ export function IssueSourcesEditor({ projectId }: { projectId: number }) {
               kind,
               name: name.trim() || chosen?.full || repo.trim(),
               ...(chosen ? { repository_id: chosen.id } : { repo: repo.trim() }),
+              ...(kind === "gitea" ? { server } : {}),
               ...(token.trim() ? { token: token.trim() } : {}),
             };
       const made = await api.post<IssueSource>(base, body);
@@ -100,18 +108,18 @@ export function IssueSourcesEditor({ projectId }: { projectId: number }) {
             {sources.data!.map((s) => (
               <li key={s.id} data-part="issue-source" className="space-y-2 px-3 py-2.5">
                 <div className="flex items-center gap-2">
-                  {s.kind === "github" ? <CircleDot className="size-4 shrink-0 text-fg-3" /> : <Plug className="size-4 shrink-0 text-fg-3" />}
+                  {s.kind !== "api" ? <CircleDot className="size-4 shrink-0 text-fg-3" /> : <Plug className="size-4 shrink-0 text-fg-3" />}
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium">{s.name}</div>
                     <div className="truncate text-fg-3">
                       {[
-                        s.kind === "github" ? s.repo : t("issueSources.kindApi"),
+                        s.kind === "gitea" ? `${s.server}/${s.repo}` : s.kind === "github" ? s.repo : t("issueSources.kindApi"),
                         t("issueSources.counts", { count: s.issue_count, open: s.open_count }),
                         s.last_sync_at ? t("issueSources.synced", { when: timeAgo(s.last_sync_at) }) : t("issueSources.neverSynced"),
                       ].join(" · ")}
                     </div>
                   </div>
-                  {s.kind === "github" && (
+                  {s.kind !== "api" && (
                     <IconButton label={t("issueSources.sync")} disabled={busy || !s.enabled} onClick={() => change(() => api.post(`${base}/${s.id}/sync`))}>
                       <RefreshCw className="size-3.5" />
                     </IconButton>
@@ -125,7 +133,7 @@ export function IssueSourcesEditor({ projectId }: { projectId: number }) {
                 </div>
                 {s.last_error && <p className="text-you-fg">{s.last_error}</p>}
                 <Toggle checked={s.enabled} onChange={(v) => api.patch(`${base}/${s.id}`, { enabled: v }).then(() => qc.invalidateQueries({ queryKey: qk.issues(projectId) }))} label={t("issueSources.enabled")} />
-                {s.kind === "github" && (
+                {s.kind !== "api" && (
                   <div className="space-y-1" data-part="issue-source-pulls">
                     <Toggle checked={s.pulls} onChange={(v) => api.patch(`${base}/${s.id}`, { pulls: v }).then(() => qc.invalidateQueries({ queryKey: qk.issues(projectId) }))} label={t("issueSources.pulls")} />
                     <p className="text-fg-3">{t("issueSources.pullsHint")}</p>
@@ -140,9 +148,9 @@ export function IssueSourcesEditor({ projectId }: { projectId: number }) {
                     </div>
                   </div>
                 )}
-                {s.kind === "github" && <SourceToken source={s} path={`${base}/${s.id}`} onSaved={() => qc.invalidateQueries({ queryKey: qk.issues(projectId) })} />}
-                {s.kind === "github" && s.webhook_url && (
-                  <Field group label={t("issueSources.webhook")} hint={t("issueSources.webhookHint")}>
+                {s.kind !== "api" && <SourceToken source={s} path={`${base}/${s.id}`} onSaved={() => qc.invalidateQueries({ queryKey: qk.issues(projectId) })} />}
+                {s.kind !== "api" && s.webhook_url && (
+                  <Field group label={t("issueSources.webhook")} hint={t(s.kind === "gitea" ? "issueSources.giteaWebhook" : "issueSources.webhookHint")}>
                     <div className="flex items-center gap-1">
                       <Input readOnly value={s.webhook_url} onFocus={(e) => e.target.select()} className="font-mono" />
                       <CopyButton text={s.webhook_url} className="size-8 touch:size-11" />
@@ -162,16 +170,31 @@ export function IssueSourcesEditor({ projectId }: { projectId: number }) {
         <Segmented<IssueSource["kind"]>
           aria-label={t("issueSources.kind")}
           value={kind}
-          onChange={setKind}
+          onChange={(value) => {
+            setKind(value);
+            setToken("");
+            setRepo("");
+          }}
           options={[
             { value: "github", label: t("issueSources.kindGithub") },
+            { value: "gitea", label: t("issueSources.kindGitea") },
             { value: "api", label: t("issueSources.kindApi") },
           ]}
         />
-        <p className="text-fg-3">{t(kind === "github" ? "issueSources.githubHint" : "issueSources.apiHint")}</p>
-        {kind === "github" && (
+        <p className="text-fg-3">{t(kind === "gitea" ? "issueSources.giteaHint" : kind === "github" ? "issueSources.githubHint" : "issueSources.apiHint")}</p>
+        {kind !== "api" && (
           <>
-            {githubRepos.length > 0 && (
+            {kind === "gitea" && (
+              <Field label={t("issueSources.server")}>
+                <Select value={server} onChange={(e) => { setServer(e.target.value); setToken(""); }}>
+                  <option value="">{t("issueSources.chooseServer")}</option>
+                  {servers.data?.map((url) => <option key={url} value={url}>{url}</option>)}
+                </Select>
+                <ErrorText error={servers.error} />
+                {servers.data?.length === 0 && <p className="text-fg-3">{t("issueSources.noServers")}</p>}
+              </Field>
+            )}
+            {kind === "github" && githubRepos.length > 0 && (
               <Field label={t("issueSources.repository")} hint={t("issueSources.repositoryHint")}>
                 <Select value={repoId} onChange={(e) => setRepoId(e.target.value)} className="w-full sm:w-80">
                   {githubRepos.map((r) => (
@@ -184,19 +207,19 @@ export function IssueSourcesEditor({ projectId }: { projectId: number }) {
               </Field>
             )}
             {!chosen && (
-              <Field label={t("issueSources.repo")} hint={t("issueSources.repoHint")}>
+              <Field label={t("issueSources.repo")} hint={kind === "github" ? t("issueSources.repoHint") : undefined}>
                 <Input className="sm:w-80" placeholder="owner/name" value={repo} onChange={(e) => setRepo(e.target.value)} />
               </Field>
             )}
           </>
         )}
-        {kind === "github" && (
-          <Field label={t("issueSources.token")} hint={t("issueSources.tokenHint")}>
+        {kind !== "api" && (
+          <Field label={t("issueSources.token")} hint={t(kind === "gitea" ? "issueSources.giteaTokenHint" : "issueSources.tokenHint")}>
             <Input className="sm:w-80" type="password" autoComplete="off" placeholder={t("issueSources.tokenEnter")} value={token} onChange={(e) => setToken(e.target.value)} />
           </Field>
         )}
-        <Field label={t("issueSources.name")} hint={t(kind === "github" ? "issueSources.nameHintGithub" : "issueSources.nameHintApi")}>
-          <Input className="sm:w-80" placeholder={kind === "github" ? chosen?.full || repo || "owner/name" : t("issueSources.namePlaceholder")} value={name} onChange={(e) => setName(e.target.value)} />
+        <Field label={t("issueSources.name")} hint={t(kind !== "api" ? "issueSources.nameHintGithub" : "issueSources.nameHintApi")}>
+          <Input className="sm:w-80" placeholder={kind !== "api" ? chosen?.full || repo || "owner/name" : t("issueSources.namePlaceholder")} value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
         <Button variant="primary" icon={<Plus className="size-4" />} loading={busy} disabled={!canAdd} onClick={add}>
           {t("issueSources.addAction")}
@@ -252,13 +275,13 @@ function SourceToken({ source, path, onSaved }: { source: IssueSource; path: str
   };
   const set = source.token_set;
   return (
-    <Field group label={t("issueSources.token")} hint={t("issueSources.tokenHint")}>
+    <Field group label={t("issueSources.token")} hint={t(source.kind === "gitea" ? "issueSources.giteaTokenHint" : "issueSources.tokenHint")}>
       <p className="flex items-center gap-2" data-part="issue-source-token">
         <KeyRound className="size-4 text-fg-3" />
         {set ? (
           <span className="text-ok">{source.token_login ? t("issueSources.tokenSet", { login: source.token_login }) : t("issueSources.tokenSetNoLogin")}</span>
         ) : (
-          <span className="text-fg-3">{t("issueSources.tokenNotSet")}</span>
+          <span className="text-fg-3">{t(source.kind === "gitea" ? "issueSources.anonymous" : "issueSources.tokenNotSet")}</span>
         )}
       </p>
       <div className="flex flex-wrap gap-2">

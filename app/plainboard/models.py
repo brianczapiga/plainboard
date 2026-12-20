@@ -403,14 +403,15 @@ class SignalRule(Base):
 
 
 class IssueSource(Timestamps, Base):
-    """Where a project's issues come from (#252, services/issues.py): a GitHub repository, polled by
+    """Where a project's issues come from (#252, services/issues.py): a GitHub or Gitea repository, polled by
     orchestration/issues.py (optionally poked by its webhook), or "api": an own system (a Discord bot, a help desk)
     that sends issues with this source's key (``POST /api/v1/issues``) and reads PlainBoard's answers back."""
 
     __tablename__ = "issue_sources"
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
-    kind: Mapped[str] = mapped_column(String(20))  # github | api
+    kind: Mapped[str] = mapped_column(String(20))  # github | gitea | api
+    server: Mapped[str] = mapped_column(String(500), default="")  # Gitea web root
     name: Mapped[str] = mapped_column(String(200), default="")
     repo: Mapped[str] = mapped_column(String(200), default="")  # github: owner/name
     # github: the project's repository whose own token it uses (else the project's or installation's GitHub token)

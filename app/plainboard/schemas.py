@@ -1092,7 +1092,8 @@ class SignalKeyOut(ORM):
 
 
 class IssueSourceIn(BaseModel):
-    kind: Literal["github", "api"]
+    kind: Literal["github", "gitea", "api"]
+    server: str = Field(default="", max_length=500)
     name: str = Field(default="", max_length=200)
     repo: str = Field(default="", max_length=200)  # github: owner/name
     repository_id: int | None = None  # github: a repository of the project (its token, its GitHub name)
@@ -1108,6 +1109,7 @@ class IssueSourcePatch(BaseModel):
 
 
 class IssueSourceOut(BaseModel):
+    server: str
     id: int
     kind: str
     name: str

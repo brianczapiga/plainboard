@@ -752,7 +752,7 @@ leaves the same result.
 
 ## Reviewing incoming issues and pull requests
 
-Connect an issue source in project settings. For GitHub, enable pull requests on the source if
+Connect an issue source in project settings. For GitHub or Gitea, enable pull requests on the source if
 you want to review them here too. In **Issues**, the menu count shows open items awaiting
 attention without a linked ticket. Choose **Pending** on either tab to start with the oldest.
 **New** still shows what nobody has opened.
@@ -767,6 +767,26 @@ Owners can turn off automatic manager messages for these sources, include update
 turn, or keep the default wake-ups. This affects future notification bundles. It leaves existing
 messages, explicit pull request takeovers and permissions unchanged. The queue works without a
 manager turn.
+
+### Connecting Gitea
+
+Set `PLAINBOARD_GITEA_SERVERS` on the app to the web roots of the Gitea installations you trust,
+separated by commas. For example, use `https://git.example.org,https://example.net/git`.
+Omit `/api/v1`. With Compose, set this in `.env` and recreate the app. An empty list disables
+Gitea connections. Removing a server stops future requests to it, including from imported sources.
+
+In project settings, open **Issue sources**, choose **Gitea**, select the server and enter
+`owner/name`. Public repositories can use anonymous access. For private repositories use a
+Gitea token that can read the account, repository and issues. Allow Actions reads for workflow
+results and grant write permissions only for the replies, assignments or closures you intend
+to enable. Each source uses its own credentials. GitHub and clone credentials stay separate.
+
+PlainBoard polls automatically. For faster updates, add a Gitea webhook using the displayed
+address and one-time secret, and select issue and pull request events. The webhook triggers
+a fresh read. Enable **Detect pull requests** to include reviews and checks. Checks use the
+combined commit status and, where available, Gitea Actions runs for the PR head. Older servers
+may lack Actions or the add-assignee endpoint. GitHub-specific ticket status updates stay off
+for Gitea. The repository's landing checks are configured separately.
 
 ## How work flows
 
