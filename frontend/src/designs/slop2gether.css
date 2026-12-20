@@ -115,6 +115,15 @@
 [data-design="slop2gether"] button.plate:hover:not(:disabled):not([aria-current]) {
   background: var(--btn-bg-hover);
 }
+/* The chosen option of a Segmented is the light pill; named apart because this file loads before
+   classic.css where the docs share it, so the .plate rule above loses to Classic's accent. */
+[data-design="slop2gether"] [data-part="segmented"] .plate {
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+}
+[data-design="slop2gether"] [data-part="segmented"] button.plate:hover:not(:disabled):not([aria-current]) {
+  background: var(--btn-bg-hover);
+}
 [data-design="slop2gether"] [data-part="button"],
 [data-design="slop2gether"] [data-part="tag"],
 [data-design="slop2gether"] [data-part="badge"] {

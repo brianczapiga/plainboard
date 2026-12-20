@@ -7,7 +7,7 @@ import { useTranslation } from "react-i18next";
 import { api, errorMessage } from "../../api/client";
 import { checks, qk, useAccounts, useDirectory, useLimits, useMe, useMeta, useProjects, useSettings } from "../../api/queries";
 import type { Account, CheckResult } from "../../api/types";
-import { Button, ErrorText, IconButton, Input, Toggle } from "../../components/ui";
+import { Button, ErrorText, IconButton, Input, Segmented, Toggle } from "../../components/ui";
 import { smallModel } from "../../lib/models";
 import { doneCount, StatusMark, useAccountStatus, type StatusItem } from "./AccountStatus";
 import { CheckBadge } from "./SettingsDialog";
@@ -263,19 +263,13 @@ export function Sharing({ account, patch }: { account: Account; patch: (body: Re
   return (
     <div className="space-y-1.5" data-part="account-sharing">
       <span className="block font-medium text-fg-2">{t("accounts.share.label")}</span>
-      <div className="flex flex-wrap gap-1" role="radiogroup" aria-label={t("accounts.share.label")}>
-        {SHARES.map((share) => (
-          <button
-            key={share}
-            role="radio"
-            aria-checked={chosen === share}
-            onClick={() => share !== chosen && void choose(share, () => patch({ share }))}
-            className={clsx("rounded-sm px-2.5 py-1 ring-1 transition-colors", chosen === share ? "bg-sunk ring-fg" : "ring-line hover:bg-sunk")}
-          >
-            {t(`accounts.share.${share}`)}
-          </button>
-        ))}
-      </div>
+      <Segmented
+        aria-label={t("accounts.share.label")}
+        value={chosen}
+        onChange={(share) => share !== chosen && choose(share, () => patch({ share }))}
+        options={SHARES.map((share) => ({ value: share, label: t(`accounts.share.${share}`) }))}
+        className="max-w-full flex-wrap"
+      />
       {chosen === "people" &&
         (people.length ? (
           <ul className="flex flex-wrap gap-x-3 gap-y-0.5">

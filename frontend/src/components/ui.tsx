@@ -548,7 +548,7 @@ export function PageHead({ title, children }: { title: ReactNode; children?: Rea
   );
 }
 
-/** A choice between a few options, as one joined control; the chosen one is the plate. */
+/** A choice between a few options, as one pill on a sunk track; the chosen one is the plate. */
 export function Segmented<T extends string | number>({
   value,
   onChange,
@@ -571,14 +571,14 @@ export function Segmented<T extends string | number>({
   };
   return (
     <>
-      <div role="group" aria-label={ariaLabel} className={clsx("inline-flex shrink-0 rounded-sm ring-1 ring-line-2 ring-inset", className)}>
+      <div role="group" aria-label={ariaLabel} data-part="segmented" className={clsx("inline-flex shrink-0 rounded-2xl bg-sunk p-0.5 touch:rounded-[1.375rem]", className)}>
         {options.map((option) => (
           <button
             key={String(option.value)}
             type="button"
             aria-pressed={option.value === shown}
             onClick={() => choose(option.value)}
-            className={clsx("h-8 rounded-sm px-2.5 whitespace-nowrap transition-colors touch:h-11", option.value === shown ? "plate" : "text-fg-2 hover:bg-sunk hover:text-fg")}
+            className={clsx("h-7 rounded-full px-3 whitespace-nowrap transition-colors touch:h-10", option.value === shown ? "plate font-bold shadow-sm" : "text-fg-2 hover:text-fg")}
           >
             {option.label}
           </button>
