@@ -67,10 +67,11 @@ export function IssuesView({ focus }: { focus?: { id: number; n: number } }) {
   const pulls = kind === "pull";
   const hasPulls = pulls || !!sources.data?.some((s) => s.pulls);
 
+  // Showing one marks it as seen, so under "New" none is opened by itself: it would drop out of the list at once.
   useEffect(() => {
     if (!page.data || detail) return;
-    if (selected === null || !page.data.items.some((i) => i.id === selected)) setSelected(page.data.items[0]?.id ?? null);
-  }, [page.data, selected, detail]);
+    if (selected === null || !page.data.items.some((i) => i.id === selected)) setSelected(filter === "new" ? null : (page.data.items[0]?.id ?? null));
+  }, [page.data, selected, detail, filter]);
 
   const open = (id: number) => {
     setSelected(id);

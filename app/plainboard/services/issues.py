@@ -356,7 +356,7 @@ async def counts_by_source(session: AsyncSession, project_id: int) -> dict[int, 
         c = out.setdefault(source_id, {"issues": 0, "open": 0, "new": 0})
         c["issues"] += n
         c["open"] += n if state == "open" else 0
-        c["new"] += n if not seen else 0
+        c["new"] += n if not seen and state == "open" else 0
     return out
 
 
@@ -540,6 +540,11 @@ async def add_files(session: AsyncSession, issue: Issue, uploads: Sequence[Uploa
 # --- reading ----------------------------------------------------------------------------------------------------
 
 
+def is_new(issue: Issue) -> bool:
+    """Not looked at yet and still open: one closed (a pull request merged) before anyone saw it needs nobody."""
+    return not issue.seen and issue.state == "open"
+
+
 @dataclass
 class Filter:
     which: str = "open"  # FILTERS
@@ -553,8 +558,8 @@ def _where(project_id: int, f: Filter) -> list[ColumnElement[bool]]:
     where: list[ColumnElement[bool]] = [Issue.project_id == project_id]
     if f.which not in FILTERS:
         raise ServiceError(f"filter: one of {', '.join(FILTERS)}.", 422)
-    if f.which == "new":
-        where.append(Issue.seen.is_(False))
+    if f.which == "new":  # as is_new
+        where.extend((Issue.seen.is_(False), Issue.state == "open"))
     elif f.which == "open":
         where.append(Issue.state == "open")
     elif f.which == "closed":

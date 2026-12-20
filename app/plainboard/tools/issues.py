@@ -35,7 +35,7 @@ async def list_issues(ctx: ToolContext, args: ListIssuesArgs) -> str:
         extra = "".join((
             ", merged" if pull.get("merged") else ", draft" if pull.get("draft") else "",
             f", checks {pull['checks']}" if pull.get("checks") else "",
-            f", ticket #{tasks[i.task_id].number}" if i.task_id in tasks else "", f", {i.comment_count} comments" if i.comment_count else "", ", new" if not i.seen else "",
+            f", ticket #{tasks[i.task_id].number}" if i.task_id in tasks else "", f", {i.comment_count} comments" if i.comment_count else "", ", new" if issue_service.is_new(i) else "",
         ))  # fmt: skip
         lines.append(f"- {i.id} {sources[i.source_id].name} #{i.number or i.external_id} {truncate(i.title, 100)} ({i.author or '?'}, {i.state}{extra})")
     end = args.offset + len(found)
