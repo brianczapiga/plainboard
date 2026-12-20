@@ -22,7 +22,7 @@ class ListIssuesArgs(BaseModel):
     limit: int = Field(default=30, ge=1, le=100)
 
 
-@tool("list_issues", "Issues from GitHub and other sources, attention shows unlinked items awaiting human triage, oldest first.", ListIssuesArgs, roles=(MANAGER,))
+@tool("list_issues", "Issues from GitHub and other sources, newest change first: compact lines. attention: unlinked ones awaiting human triage, oldest first.", ListIssuesArgs, roles=(MANAGER,))
 async def list_issues(ctx: ToolContext, args: ListIssuesArgs) -> str:
     found, total = await issue_service.listing(ctx.session, ctx.project.id, issue_service.Filter(args.filter, args.source_id, args.query, kind=args.kind), args.offset, args.limit)
     if not found:
