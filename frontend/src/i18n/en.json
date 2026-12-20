@@ -1055,7 +1055,7 @@
       "done": "When the ticket is done."
     },
     "set_assignee": "Assign the issue to PlainBoard",
-    "set_assigneeHint": "When an agent takes the ticket, the account behind the source becomes the issue's assignee (GitHub: the token's user).",
+    "set_assigneeHint": "When an agent takes the ticket, the account behind the source becomes the issue's assignee, also of a pull request taken over (GitHub: the token's user).",
     "manager_manages": "The manager handles issues",
     "pullTemplates": "Messages on pull requests",
     "pullTemplatesHint": "Each is off until you switch it on. Sent with the source's token; the manager never writes to pull requests. Placeholders: {title}, {number}, {ticket}.",

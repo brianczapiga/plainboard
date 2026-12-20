@@ -364,16 +364,16 @@ def test_pull_requests_are_read_when_wanted_told_to_the_manager_and_taken_over_b
     detail = client.get(f"/api/projects/{pid}/issues/{pr['id']}").json()
     assert [c["body"] for c in detail["comments"]] == ["Looks good", "**Review: approved**"]
     note = [t for t in inbox_of(client, manager["id"]) if "Pull requests:" in t][-1]
-    assert "Add dark mode" in note and "never write" in note
+    assert "Add dark mode" in note and "Never write" in note
 
     assert client.get(f"/api/projects/{pid}/issues/count").json()["pull_attention"] == 1
     assert client.put(f"/api/projects/{pid}/issues/{pr['id']}/attention", json={"pending": False}).status_code == 204
 
-    # The manager reads them but never writes to them nor makes tickets of them.
+    # The manager reads them but never writes to them (taking one over is his too: see the next test).
     client.put(f"/api/projects/{pid}/issue-settings", json={"manager_manages": True})
     assert "dark-mode into main" in manager_tool(client, pid, f'TOOL get_issue {{"ids": [{pr["id"]}]}}')
-    assert "read only" in manager_tool(client, pid, f'TOOL reply_issue {{"issue_id": {pr["id"]}, "text": "hi"}}')
-    assert "read only" in manager_tool(client, pid, f'TOOL issue_to_ticket {{"issue_id": {pr["id"]}}}')
+    assert "never write" in manager_tool(client, pid, f'TOOL reply_issue {{"issue_id": {pr["id"]}, "text": "hi"}}')
+    assert "never write" in manager_tool(client, pid, f'TOOL assign_issue {{"issue_id": {pr["id"]}}}')
     assert "Add dark mode" in manager_tool(client, pid, 'TOOL list_issues {"kind": "pull"}')
 
     # Checks passing and the merge reach him as changes in the next bundles.
@@ -414,6 +414,55 @@ def test_pull_requests_are_read_when_wanted_told_to_the_manager_and_taken_over_b
     assert posted == ["We take Add dark mode over."]
     assert client.get(f"/api/projects/{pid}/issues/{pr['id']}").json()["pull"]["merged"] is True
     assert any("Pull request #8 was merged" in c["body"] for c in client.get(f"/api/tasks/{task['id']}").json()["comments"])
+
+
+def test_the_manager_takes_a_pull_request_over_like_a_person(client, project):
+    """#278: issue_to_ticket takes a pull request over (also with manager_manages off): a linked ticket, only the
+    set "accepted" template goes to GitHub; with set_assignee on, PlainBoard becomes its assignee once an agent works on it."""
+    from plainboard.db import sessionmaker
+    from plainboard.models import Assignment
+
+    pid = project["id"]
+    client.patch(f"/api/projects/{pid}", json={"github_token": "ghp_test"})
+    manager = manager_of(client, pid)
+    calls: list = []
+    inner = pulls_transport(calls, {})
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/user":
+            return httpx.Response(200, json={"login": "plainboard-bot"})
+        if request.url.path == "/repos/o/r/issues/8/assignees":
+            calls.append((request.method, request.url.path, None, request.content.decode()))
+            return httpx.Response(201, json={})
+        return inner.handler(request)
+
+    client.app_ref.state.issues.transport = httpx.MockTransport(handle)
+    source(client, pid, kind="github", repo="o/r", pulls=True)
+    tick(client)
+    (pr,) = client.get(f"/api/projects/{pid}/issues?kind=pull").json()["items"]
+    client.put(f"/api/projects/{pid}/issue-settings", json={"pull_templates": {"accepted": "We take {title} over."}})
+    out = manager_tool(client, pid, f'TOOL issue_to_ticket {{"issue_id": {pr["id"]}, "ticket_status": "todo"}}')
+    assert f"Pull request {pr['id']} linked to #" in out and "(made)" in out
+    detail = client.get(f"/api/projects/{pid}/issues/{pr['id']}").json()
+    task = client.get(f"/api/tasks/{detail['task_id']}").json()
+    assert task["status"] == "todo" and "Branch `dark-mode` into `main`" in task["description"]
+    calls.clear()
+    tick(client, 2)
+    assert [json.loads(c[3])["body"] for c in calls if c[0] == "POST"] == ["We take Add dark mode over."]
+
+    client.put(f"/api/projects/{pid}/issue-settings", json={"set_assignee": True})
+
+    async def work_on_it() -> None:
+        async with sessionmaker()() as s:
+            s.add(Assignment(project_id=pid, task_id=task["id"], agent_id=manager["id"], title="Review it", instructions="x", status="done"))
+            await s.commit()
+
+    client.portal.call(work_on_it)
+    tick(client, 4)  # follows the ticket: the assignee queued
+    calls.clear()
+    tick(client, 5)
+    assert [(c[1], json.loads(c[3])) for c in calls if c[0] == "POST"] == [("/repos/o/r/issues/8/assignees", {"assignees": ["plainboard-bot"]})]
+    assert client.get(f"/api/projects/{pid}/issues/{pr['id']}").json()["assignee"] == "plainboard-bot"
 
 
 def gone_transport(calls: list, state: dict):
@@ -483,8 +532,9 @@ def test_issues_deleted_on_github_go_and_a_person_removes_one_that_stays_away_wh
 
 
 def test_a_finished_tickets_open_issue_is_told_to_the_manager_who_closes_it_where_allowed(client, project):
-    """#266: an open issue whose linked ticket is done comes in the manager's note (not a pull request's, not a
-    closed issue's) and wakes him; close_issue closes it on GitHub only where the project lets him write."""
+    """#266: an open issue or pull request whose linked ticket is done comes in the manager's note (not a closed
+    issue's) and wakes him; close_issue closes it on GitHub only where the project lets him write (#278: a pull
+    request unmerged and without a comment)."""
     pid = project["id"]
     client.patch(f"/api/projects/{pid}", json={"github_token": "ghp_test"})
     manager = manager_of(client, pid)
@@ -494,7 +544,7 @@ def test_a_finished_tickets_open_issue_is_told_to_the_manager_who_closes_it_wher
     inner = pulls_transport(calls, state)
 
     def handle(request: httpx.Request) -> httpx.Response:
-        if request.url.path in ("/repos/o/r/issues/7", "/repos/o/r/issues/7/comments") and request.method in ("PATCH", "POST"):
+        if request.url.path in ("/repos/o/r/issues/7", "/repos/o/r/issues/7/comments", "/repos/o/r/pulls/8") and request.method in ("PATCH", "POST"):
             calls.append((request.method, request.url.path, None, request.content.decode()))
             if state.get("forbidden"):
                 return httpx.Response(403, json={"message": "Resource not accessible by integration"})
@@ -523,16 +573,23 @@ def test_a_finished_tickets_open_issue_is_told_to_the_manager_who_closes_it_wher
     assert tick(client, 31) == 1
     note = [t for t in inbox_of(client, manager["id"]) if "ticket is done" in t][-1]
     assert f"- {crash['id']} Main repo #7 Crash (ticket #{tasks[0]['number']})" in note and "close_issue" in note
-    assert f"{helpdesk['id']} Helpdesk" in note and "Old question" not in note and "Add dark mode" not in note
+    assert f"{helpdesk['id']} Helpdesk" in note and "Old question" not in note
+    assert f"- {pr['id']} Main repo pull request #8 Add dark mode (ticket #{tasks[3]['number']})" in note and "Changed:" not in note
     wait_for(lambda: idle(client, pid) and len(fake.specs) > turns)  # it wakes him
     assert "ticket is done" in fake.specs[turns].prompt
     assert tick(client, 45) == 0  # told once
 
-    # Only where the project lets him write; never a pull request nor an api source; GitHub's refusal comes back.
+    # Only where the project lets him write; never an api source; a pull request without a comment; GitHub's refusal comes back.
     close = 'TOOL close_issue {"issue_id": %d%s}'
     assert "manager_manages is off" in manager_tool(client, pid, close % (crash["id"], ""))
+    assert "manager_manages is off" in manager_tool(client, pid, close % (pr["id"], ""))
     client.put(f"/api/projects/{pid}/issue-settings", json={"manager_manages": True})
-    assert "read only" in manager_tool(client, pid, close % (pr["id"], ""))
+    assert "without a comment" in manager_tool(client, pid, close % (pr["id"], ', "comment": "Thanks"'))
+    calls.clear()
+    assert f"Pull request {pr['id']} closed without merging." in manager_tool(client, pid, close % (pr["id"], ""))
+    assert [(m, p, json.loads(b)) for m, p, _, b in calls] == [("PATCH", "/repos/o/r/pulls/8", {"state": "closed"})]
+    assert client.get(f"/api/projects/{pid}/issues/{pr['id']}").json()["state"] == "closed"
+    assert "Pull request" in manager_tool(client, pid, close % (pr["id"], "")) and "already closed" in manager_tool(client, pid, close % (pr["id"], ""))
     assert "cannot close it there" in manager_tool(client, pid, close % (helpdesk["id"], ""))
     state["forbidden"] = True
     refused = manager_tool(client, pid, close % (crash["id"], ""))

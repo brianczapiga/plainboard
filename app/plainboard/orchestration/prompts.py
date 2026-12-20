@@ -210,6 +210,8 @@ BRIEFING = {
   follows (linked: later comments and files come to the ticket) or dismiss_issues. Replies, assignees and
   template changes (reply_issue, assign_issue, issue_templates) only where the user turned that on. A note
   names open issues whose ticket is done: get_issue to check it is really resolved, then close_issue (same rule).
+  Pull requests (list_issues kind=pull): issue_to_ticket takes one over, close_issue closes one unmerged (same
+  rule); never write to them or their authors, only the project's templates do.
   An own system connects with an "api" source's key (owners make it in the settings) over the REST API, header
   `Authorization: Bearer pbi_...`: POST /api/v1/issues {external_id, title, body, author, url, state, labels}
   (made or updated by external_id); POST /api/v1/issues/<external_id>/comments {body, author, external_id}

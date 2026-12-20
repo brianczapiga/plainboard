@@ -1,5 +1,6 @@
 """The manager's issue tools (#252, services/issues.py): issues of outside systems, read and turned into linked
-tickets. Replying, assigning, closing and changing reply templates only where the project allows it (manager_manages)."""
+tickets. Replying, assigning, closing and changing reply templates only where the project allows it (manager_manages).
+Pull requests (#258) are taken over and closed like issues, never replied to or assigned."""
 
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from .registry import MANAGER, ToolContext, ToolError, tool
 
 class ListIssuesArgs(BaseModel):
     filter: Literal["attention", "new", "open", "linked", "closed", "all"] = "open"
-    kind: Literal["issue", "pull"] = Field(default="issue", description="pull: GitHub pull requests (read only for you)")
+    kind: Literal["issue", "pull"] = Field(default="issue", description="pull: GitHub pull requests (take over and close; never write to them)")
     source_id: int | None = None
     query: str = Field(default="", max_length=200, description="Words in title or text, or a number")
     offset: int = Field(default=0, ge=0)
@@ -74,14 +75,17 @@ class IssueTicketArgs(BaseModel):
     ticket_number: int | None = Field(default=None, description="Link to this ticket instead of making one")
 
 
-@tool("issue_to_ticket", "Make a ticket of an issue, linked: its later comments and files come to the ticket.", IssueTicketArgs, roles=(MANAGER,))
+@tool(
+    "issue_to_ticket", "Make a ticket of an issue, linked: its later comments and files come to the ticket. Of a pull request: take it over (review, finish, land).",
+    IssueTicketArgs, roles=(MANAGER,),
+)  # fmt: skip
 async def issue_to_ticket(ctx: ToolContext, args: IssueTicketArgs) -> str:
-    _not_pull(await issue_service.get(ctx.session, ctx.project.id, args.issue_id))
+    issue = await issue_service.get(ctx.session, ctx.project.id, args.issue_id)
     task = await issue_service.to_ticket(
         ctx.session, ctx.project.id, args.issue_id, title=args.title or "", priority=args.priority, labels=args.labels, status=args.ticket_status,
         ticket_number=args.ticket_number, by_agent_id=ctx.agent.id,
     )  # fmt: skip
-    return f"Issue {args.issue_id} linked to #{task.number}{' (made)' if args.ticket_number is None else ''}."
+    return f"{issue_service._what(issue)} {args.issue_id} linked to #{task.number}{' (made)' if args.ticket_number is None else ''}."
 
 
 class IssueIdsArgs(BaseModel):
@@ -96,7 +100,7 @@ async def dismiss_issues(ctx: ToolContext, args: IssueIdsArgs) -> str:
 
 def _not_pull(issue) -> None:  # noqa: ANN001
     if issue.kind == "pull":
-        raise ToolError("A pull request is read only for you: only the user takes it over (its ticket then comes to you), and only the project's templates write to it.")
+        raise ToolError("You never write to a pull request or its author: only the project's templates do. Take it over (issue_to_ticket) or close it (close_issue).")
 
 
 def _allowed(ctx: ToolContext) -> None:
@@ -135,19 +139,20 @@ async def assign_issue(ctx: ToolContext, args: AssignIssueArgs) -> str:
 
 class CloseIssueArgs(BaseModel):
     issue_id: int
-    comment: str = Field(default="", max_length=20000, description="Closing comment posted first (Markdown)")
+    comment: str = Field(default="", max_length=20000, description="Closing comment posted first (Markdown; not for a pull request)")
     reason: Literal["completed", "not_planned"] = "completed"
 
 
 @tool(
-    "close_issue", "Close a GitHub issue in its source, after get_issue showed it is really resolved. Only if the project allows it.",
+    "close_issue", "Close a GitHub issue or pull request (unmerged) in its source, after get_issue showed it is resolved or not needed. Only if the project allows it.",
     CloseIssueArgs, roles=(MANAGER,),
 )  # fmt: skip
 async def close_issue(ctx: ToolContext, args: CloseIssueArgs) -> str:
     _allowed(ctx)
     issue = await issue_service.get(ctx.session, ctx.project.id, args.issue_id)
-    _not_pull(issue)
     await issue_service.close(ctx.session, issue, reason=args.reason, text=args.comment, author=ctx.agent.name, transport=ctx.runs.issue_transport())
+    if issue.kind == "pull":
+        return f"Pull request {issue.id} closed without merging."
     return f"Issue {issue.id} closed ({args.reason}){' with the comment' if args.comment.strip() else ''}."
 
 

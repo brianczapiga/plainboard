@@ -146,7 +146,10 @@ class GitHub:
     async def assign(self, repo: str, number: str, login: str) -> None:
         await self._send("POST", f"/repos/{repo}/issues/{number}/assignees", json={"assignees": [login]})
 
-    async def close(self, repo: str, number: str, reason: str = "completed") -> dict[str, Any]:
+    async def close(self, repo: str, number: str, reason: str = "completed", *, pull: bool = False) -> dict[str, Any]:
+        """Close an issue (with its reason) or a pull request (unmerged; it has no reason)."""
+        if pull:
+            return dict((await self._send("PATCH", f"/repos/{repo}/pulls/{number}", json={"state": "closed"})).json())
         return dict((await self._send("PATCH", f"/repos/{repo}/issues/{number}", json={"state": "closed", "state_reason": reason})).json())
 
     async def set_status(self, repo: str, number: str, status: str) -> str:
