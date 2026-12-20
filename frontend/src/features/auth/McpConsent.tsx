@@ -4,7 +4,7 @@ import { api, ApiError, errorMessage } from "../../api/client";
 import { Button, Spinner } from "../../components/ui";
 import { AuthPage } from "./Login";
 
-type Consent = { client: string; destination: string; user: string; simplified: boolean };
+type Consent = { client: string; destination: string; redirect_uri: string; local: boolean; user: string; simplified: boolean };
 type Permission = "read" | "full";
 
 /** The server names an expired or broken MCP sign-in by an auth.oidcError key; anything else is shown as it came. */
@@ -59,8 +59,13 @@ export function McpConsent({ request }: { request: string }) {
       ) : (
         <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); void decide("approve"); }}>
           <p className="text-fg-2">
-            {t("auth.mcpConsent.request", { client: consent.client || t("auth.mcpConsent.unnamedClient"), destination: consent.destination, user: consent.user })}
+            {t("auth.mcpConsent.request", { client: consent.client || t("auth.mcpConsent.unnamedClient"), user: consent.user })}
           </p>
+          <div className="space-y-1">
+            <div className="font-semibold">{t("auth.mcpConsent.destination")}</div>
+            <div className="break-all rounded-sm bg-sunk px-3 py-2 font-mono ring-1 ring-line">{consent.redirect_uri}</div>
+            {!consent.local && <p role="alert" className="rounded-sm bg-you-bg p-3 text-you-fg">{t("auth.mcpConsent.notLocal", { destination: consent.destination })}</p>}
+          </div>
           {consent.simplified ? (
             <p className="text-fg-2">{t("auth.mcpConsent.simplified")}</p>
           ) : (

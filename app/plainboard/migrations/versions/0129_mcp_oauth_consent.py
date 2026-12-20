@@ -11,6 +11,8 @@ depends_on = None
 
 def upgrade() -> None:
     op.add_column("oidc_transactions", sa.Column("mcp_request", sa.String(64)))
+    # An MCP connection's own session: never a browser's login.
+    op.add_column("user_sessions", sa.Column("mcp", sa.Boolean(), nullable=False, server_default=sa.false()))
     op.create_table(
         "mcp_oauth_clients",
         sa.Column("id", sa.String(64), primary_key=True),
@@ -34,6 +36,8 @@ def upgrade() -> None:
         sa.Column("access_expires_at", sa.DateTime()),
         sa.Column("refresh_hash", sa.String(64), unique=True),
         sa.Column("expires_at", sa.DateTime(), nullable=False),
+        sa.Column("created_at", sa.DateTime(), nullable=False),
+        sa.Column("last_used_at", sa.DateTime()),
     )
     for column in ("client_id", "session_id", "user_id", "expires_at"):
         op.create_index(f"ix_mcp_oauth_grants_{column}", "mcp_oauth_grants", [column])
@@ -41,6 +45,7 @@ def upgrade() -> None:
         "mcp_oauth_spent_refresh",
         sa.Column("token_hash", sa.String(64), primary_key=True),
         sa.Column("grant_id", sa.String(64), sa.ForeignKey("mcp_oauth_grants.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("created_at", sa.DateTime(), nullable=False),
     )
     op.create_index("ix_mcp_oauth_spent_refresh_grant_id", "mcp_oauth_spent_refresh", ["grant_id"])
 
@@ -49,4 +54,6 @@ def downgrade() -> None:
     op.drop_table("mcp_oauth_spent_refresh")
     op.drop_table("mcp_oauth_grants")
     op.drop_table("mcp_oauth_clients")
+    with op.batch_alter_table("user_sessions") as batch:
+        batch.drop_column("mcp")
     op.drop_column("oidc_transactions", "mcp_request")

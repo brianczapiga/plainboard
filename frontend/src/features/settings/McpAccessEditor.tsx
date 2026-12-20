@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Trash2 } from "lucide-react";
+import { KeyRound, Plug, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../api/client";
 import { useAuth, useMeta } from "../../api/queries";
-import type { PersonalToken } from "../../api/types";
+import type { McpConnection, PersonalToken } from "../../api/types";
 import { timeAgo } from "../../lib/format";
 import { Button, ErrorText, Field, IconButton, Input, Select, Textarea, Toggle } from "../../components/ui";
 
@@ -17,6 +17,8 @@ export function McpAccessEditor({ enabled, admin, onToggle }: { enabled: boolean
   const qc = useQueryClient();
   const queryKey = ["personal-tokens"];
   const tokens = useQuery({ queryKey, queryFn: () => api.get<PersonalToken[]>("/tokens") });
+  const connectionsKey = ["mcp-connections"];
+  const connections = useQuery({ queryKey: connectionsKey, queryFn: () => api.get<McpConnection[]>("/tokens/connections") });
   const [label, setLabel] = useState("");
   const [readOnly, setReadOnly] = useState(false);
   const [expiry, setExpiry] = useState("");
@@ -48,6 +50,13 @@ export function McpAccessEditor({ enabled, admin, onToggle }: { enabled: boolean
       if (created?.id === token.id) setCreated(null);
     });
   };
+  const disconnect = (connection: McpConnection) => {
+    if (!confirm(t("mcp.confirmDisconnect", { name: connection.client || t("auth.mcpConsent.unnamedClient") }))) return;
+    change(async () => {
+      await api.del(`/tokens/connections/${connection.id}`);
+      await qc.invalidateQueries({ queryKey: connectionsKey });
+    });
+  };
   const snippets: [string, string][] = [
     ["Claude Code", `claude mcp add --transport http plainboard ${url} --header "Authorization: Bearer ${secret}"`],
     ["Claude Desktop (claude_desktop_config.json)", JSON.stringify({ mcpServers: { plainboard: { command: "npx", args: ["-y", "mcp-remote", url, "--header", `Authorization: Bearer ${secret}`] } } }, null, 2)],
@@ -72,6 +81,33 @@ export function McpAccessEditor({ enabled, admin, onToggle }: { enabled: boolean
               <h3 className="caps rule-b pb-1.5">{t("mcp.oauthTitle")}</h3>
               <p className="text-fg-3">{t("mcp.oauthHint")}</p>
               <Field label={t("mcp.serverUrl")}><Input readOnly value={oauthUrl} /></Field>
+            </section>
+          )}
+          {(connections.data?.length ?? 0) > 0 && (
+            <section className="space-y-2">
+              <h3 className="caps rule-b pb-1.5">{t("mcp.connections")}</h3>
+              <ul className="divide-y divide-line rounded-sm ring-1 ring-line">
+                {connections.data!.map((connection) => (
+                  <li key={connection.id} className="flex items-center gap-2 px-3 py-2">
+                    <Plug className="size-3.5 shrink-0 text-fg-3" />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium">
+                        {connection.client || t("auth.mcpConsent.unnamedClient")}
+                        <span className="ml-1.5 font-normal text-fg-3">· {t(connection.read_only ? "mcp.readOnly" : "mcp.fullAccess")}</span>
+                      </div>
+                      <div className="truncate font-mono text-fg-3" title={connection.destination}>{connection.destination}</div>
+                      <div className="truncate text-fg-3">
+                        {t("projects.publicApiCreated", { when: timeAgo(connection.created_at) })} ·{" "}
+                        {connection.last_used_at ? t("projects.publicApiUsed", { when: timeAgo(connection.last_used_at) }) : t("projects.publicApiNeverUsed")}
+                        {` · ${t("mcp.expires", { date: new Date(connection.expires_at).toLocaleDateString() })}`}
+                      </div>
+                    </div>
+                    <IconButton label={t("mcp.disconnect")} onClick={() => disconnect(connection)}>
+                      <Trash2 className="size-3.5" />
+                    </IconButton>
+                  </li>
+                ))}
+              </ul>
             </section>
           )}
           <section className="space-y-2">

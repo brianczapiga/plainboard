@@ -33,6 +33,8 @@ class Config(BaseSettings):
     mcp_oauth_simplified: bool = False
     # How long an approved MCP connection may last, on its own OIDC session (not the browser's).
     mcp_oauth_max_age_seconds: int = Field(default=2592000, gt=0, le=7776000)
+    # Hosts besides loopback (127.0.0.1, [::1], localhost) an MCP client may send the sign-in back to.
+    mcp_oauth_redirect_hosts: list[str] = Field(default_factory=lambda: ["claude.ai"])
     oidc_client_id: str = ""
     oidc_client_secret: SecretStr = SecretStr("")
     oidc_redirect_uri: str = ""

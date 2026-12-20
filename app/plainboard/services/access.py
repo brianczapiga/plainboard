@@ -53,7 +53,7 @@ READS = ("GET", "HEAD", "OPTIONS")
 READ_KEY_HIDDEN = ("/api/access-keys", "/api/accounts", "/api/github", "/api/projects/{project_id}/github", "/api/tokens")
 # What a personal token never reaches: tokens and keys are made in the browser, by the person signed in.
 MCP_PRINCIPAL_SCOPE = "plainboard.mcp_principal"  # set only on in-process requests
-TOKEN_HIDDEN = ("/api/tokens", "/api/access-keys", "/api/auth/me")
+TOKEN_HIDDEN = ("/api/tokens", "/api/access-keys", "/api/auth/me", "/api/auth/oidc/link")
 
 
 @dataclass(frozen=True)
@@ -65,7 +65,9 @@ class Principal:
     session_id: str = ""  # the browser session of a user (services/sessions.py)
     token_id: int | None = None  # a user's personal token (services/personal_tokens.py) instead of the login
     read_only: bool = False  # ... that only reads
-    mcp_oauth: bool = False
+    mcp_oauth: bool = False  # an MCP OAuth connection (services/mcp_oauth.py) instead of the login
+    oauth_grant: str | None = None  # ... which one (McpOAuthGrant.id)
+    oauth_client: str | None = None  # ... and its client
 
     @property
     def is_admin(self) -> bool:

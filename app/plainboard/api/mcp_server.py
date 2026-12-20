@@ -181,7 +181,8 @@ def tool(description: str, read: bool = True):  # noqa: ANN201
             finally:
                 assert c.principal.user is not None
                 async with sessionmaker()() as session:
-                    await token_service.audit(session, c.principal.user.id, c.principal.token_id, fn.__name__, _project_of_call.get(), error)
+                    await token_service.audit(session, c.principal.user.id, c.principal.token_id, fn.__name__, _project_of_call.get(), error,
+                                              c.principal.oauth_grant, c.principal.oauth_client)
 
         run.__signature__ = inspect.signature(fn)  # the client sees the tool's own arguments
         _TOOLS.append((run, description, read))

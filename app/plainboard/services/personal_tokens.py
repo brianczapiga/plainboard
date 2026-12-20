@@ -93,6 +93,8 @@ class RateLimit:
         if self.rate == 0:
             return True
         now = time.monotonic()
+        if len(self._seen) > 10_000:  # keyed by address too: forget who has been quiet for a window
+            self._seen = {k: v for k, v in self._seen.items() if v and v[-1] > now - self.window}
         seen = self._seen.setdefault(token_id, deque())
         while seen and seen[0] <= now - self.window:
             seen.popleft()
@@ -102,9 +104,14 @@ class RateLimit:
         return True
 
 
-async def audit(session: AsyncSession, user_id: int, token_id: int | None, tool: str, project_id: int | None, error: str = "") -> None:
-    """One tool call in the audit (who, which tool, which project, when); older entries go after AUDIT_DAYS."""
-    call = McpCall(user_id=user_id, token_id=token_id, tool=tool[:60], project_id=project_id, ok=not error, error=error[:300])
+async def audit(
+    session: AsyncSession, user_id: int, token_id: int | None, tool: str, project_id: int | None, error: str = "",
+    oauth_grant: str | None = None, oauth_client: str | None = None,
+) -> None:
+    """One tool call in the audit (who, through which token or OAuth connection, which tool, which project,
+    when); older entries go after AUDIT_DAYS."""
+    call = McpCall(user_id=user_id, token_id=token_id, tool=tool[:60], project_id=project_id, ok=not error, error=error[:300],
+                   oauth_grant=oauth_grant, oauth_client=oauth_client)
     session.add(call)
     await session.flush()
     if call.id % 200 == 0:

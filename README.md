@@ -214,7 +214,9 @@ check** (format, lint) runs at once, the full **check command** once per train. 
 - **Runners on other servers.** A project's agents can work on a server of their own: it only needs
   Docker and connects out to PlainBoard ([below](#agents-on-another-server)).
 - **PlainBoard in your own AI client.** PlainBoard is an MCP server: with a personal token, Claude
-  Desktop, Claude Code, Cursor and others work with your projects, with your role.
+  Desktop, Claude Code, Cursor and others work with your projects, with your role. With OIDC they can
+  also sign in through your identity provider ([guide](docs/guide.md#mcp-sign-in-with-oauth); web-based
+  clients need their host in `PLAINBOARD_MCP_OAUTH_REDIRECT_HOSTS`, default `claude.ai`).
 - **A look at what was built.** Agents post a link to the page they started, and the **Browser** view
   shows it as the agent sees it.
 - **Show progress on your website.** Tickets can have a title and text for customers, in several

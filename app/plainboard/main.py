@@ -180,15 +180,15 @@ def _mount_spa(app: FastAPI, static_dir: Path) -> None:
             raise ServiceError("Not found", 404)
         # Revalidate: an installed app must pick up a new build, and must notice when the server is gone.
         headers = {"Cache-Control": "no-cache"}
-        candidate = (static_dir / path).resolve()
-        if path and candidate.is_file() and static_dir.resolve() in candidate.parents:
-            return FileResponse(candidate, headers=headers)
-        if mcp_oauth.CONSENT_QUERY in request.query_params:
+        if mcp_oauth.CONSENT_QUERY in request.query_params:  # the consent page, whichever file shows it
             headers.update({
                 "Cache-Control": "no-store",
                 "Content-Security-Policy": "frame-ancestors 'none'",
                 "Referrer-Policy": "no-referrer",
             })
+        candidate = (static_dir / path).resolve()
+        if path and candidate.is_file() and static_dir.resolve() in candidate.parents:
+            return FileResponse(candidate, headers=headers)
         return FileResponse(index, headers=headers)
 
 

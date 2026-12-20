@@ -72,6 +72,17 @@ export interface Secret {
 
 /** A key for a project's read-only public API. `key` is only set right after creating it. */
 /** A key that is shown once, when it is created (`key`), and by its last characters afterwards. */
+/** An MCP client let in through OAuth (GET /api/tokens/connections). */
+export interface McpConnection {
+  id: string;
+  client: string;
+  destination: string;
+  read_only: boolean;
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string;
+}
+
 export interface PersonalToken {
   id: number;
   label: string;

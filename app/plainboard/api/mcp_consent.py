@@ -16,10 +16,10 @@ from mcp.server.auth.settings import ClientRegistrationOptions, RevocationOption
 from pydantic import AnyHttpUrl, BaseModel, Field
 
 from ..config import get_config
-from ..security import read_session_cookie
 from ..services import mcp_oauth, personal_tokens
 from ..services.errors import ServiceError
 from .auth import _oidc_start, _signed_in_elsewhere
+from .clients import client_address
 from .deps import Session
 
 router = APIRouter(include_in_schema=False)
@@ -31,7 +31,10 @@ handlers = {
     "register": RegistrationHandler(provider, registration).handle,
     "token": TokenHandler(provider, clients).handle,
 }
-registrations = personal_tokens.RateLimit(rate=30, window=60)  # anyone may register: bounded for all together
+# Anyone may register and start a sign-in: bounded per address, registrations also for all together.
+registrations = personal_tokens.RateLimit(rate=10, window=60)
+registrations_total = personal_tokens.RateLimit(rate=120, window=60)
+sign_ins = personal_tokens.RateLimit(rate=30, window=60)
 PRIVATE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
@@ -57,7 +60,7 @@ async def _protocol(operation: str, request: Request, session: Session):
     config = get_config()
     if not await _enabled(session):
         return _oauth_error("not_found", 404)
-    if operation == "register" and not registrations.allow(0):
+    if operation == "register" and not (registrations.allow(client_address(request)) and registrations_total.allow(0)):
         return _oauth_error("temporarily_unavailable", 429)
     if operation in ("token", "revoke"):
         if request.headers.get("content-type", "").partition(";")[0] != "application/x-www-form-urlencoded":
@@ -84,7 +87,8 @@ async def _protocol(operation: str, request: Request, session: Session):
                     return _oauth_error("invalid_request")
     if operation == "authorize":
         names = [name for name, _ in request.query_params.multi_items()]
-        if len(names) != len(set(names)) or request.query_params.get("code_challenge_method") != "S256":
+        if (len(names) != len(set(names)) or request.query_params.get("code_challenge_method") != "S256"
+                or len(request.query_params.get("state", "")) > mcp_oauth.STATE_MAX):
             return _failed("mcp_invalid")
     try:
         reply = await handlers[operation](request)
@@ -104,10 +108,17 @@ def _failed(key: str) -> RedirectResponse:
 
 @router.get(mcp_oauth.PREFIX + "/authorize")
 async def authorize(request: Request, session: Session):
+    if not await _enabled(session):
+        return _oauth_error("not_found", 404)
+    if not sign_ins.allow(("authorize", client_address(request))):
+        return _failed("mcp_busy")
     reply = await _protocol("authorize", request, session)
-    if reply.status_code == 400:
-        return _failed("mcp_invalid")
-    return reply
+    # On to PlainBoard's sign-in, or an error back to a client on this computer; never elsewhere
+    # without consent (an error answer would make this an open redirect).
+    location = reply.headers.get("location", "")
+    if reply.status_code in (302, 303) and (location.startswith(mcp_oauth.issuer(get_config()) + "/sign-in?") or mcp_oauth.loopback(location)):
+        return reply
+    return _failed("mcp_invalid")
 
 
 @router.get(mcp_oauth.START_PATH)
@@ -117,10 +128,12 @@ async def start(request: Request, session: Session):
         return _oauth_error("not_found", 404)
     if not await _enabled(session):
         return _failed("mcp_expired")
+    if not sign_ins.allow(("sign-in", client_address(request))):
+        return _failed("mcp_busy")
     grant = await mcp_oauth.pending(session, request_id, get_config())
     if grant is None or grant.session_id is not None:
         return _failed("mcp_expired")
-    result = await _oidc_start(session, request, mcp_request=request_id)
+    result = await _oidc_start(session, request, mcp_request=grant.id)
     result.headers.update(PRIVATE)
     return result
 
@@ -128,6 +141,8 @@ async def start(request: Request, session: Session):
 class ConsentOut(BaseModel):
     client: str  # empty: the client gave no name
     destination: str  # host[:port] the browser returns to
+    redirect_uri: str  # ... the whole address
+    local: bool  # ... a program on this computer (loopback); else a website: the page warns
     user: str
     simplified: bool  # no choice of permissions: the user's own
 
@@ -147,11 +162,11 @@ async def _consenting(request: Request, session: Session, request_id: str):
     config = get_config()
     if not config.mcp_oauth_resource:
         raise ServiceError("Not found", 404)
-    cookie = read_session_cookie(request.cookies.get(mcp_oauth.CONSENT_COOKIE))
+    cookie = mcp_oauth.read_consent_cookie(request.cookies.get(mcp_oauth.CONSENT_COOKIE))
     if not cookie or not await _enabled(session):
         return None
     user_id, version, session_id = cookie
-    grant = await mcp_oauth.pending(session, request_id, config)
+    grant = await mcp_oauth.consenting(session, request_id, config)
     if grant is None or (grant.user_id, grant.session_version, grant.session_id) != (user_id, version, session_id):
         return None
     user = await mcp_oauth.grant_user(session, grant, config)
@@ -169,8 +184,9 @@ async def consent(request: Request, session: Session, response: Response, reques
         raise ServiceError("mcp_expired", 400)
     response.headers.update(PRIVATE)
     grant, user, client = found
-    return ConsentOut(client=client.client_name or "", destination=urlsplit(grant.authorization["redirect_uri"]).netloc,
-                      user=user.name, simplified=get_config().mcp_oauth_simplified)
+    redirect_uri = grant.authorization["redirect_uri"]
+    return ConsentOut(client=client.client_name or "", destination=urlsplit(redirect_uri).netloc, redirect_uri=redirect_uri,
+                      local=mcp_oauth.loopback(redirect_uri), user=user.name, simplified=get_config().mcp_oauth_simplified)
 
 
 @router.post(mcp_oauth.CONSENT_API, response_model=ConsentDone)

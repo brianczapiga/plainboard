@@ -177,12 +177,12 @@ async def oidc_callback(
             # in the browser does not end it, and the browser stays signed in as it was. Until consent
             # it lasts as long as the request (mcp_oauth.decide extends it); only the consent page sees it.
             cookie = await session_service.start_oidc(session, user, config, subject, token, id_token,
-                                                      max_age=mcp_oauth.REQUEST_SECONDS)
+                                                      max_age=mcp_oauth.REQUEST_SECONDS, mcp=True)
             identity = read_session_cookie(cookie)
             if identity and await mcp_oauth.bind(session, mcp_request, *identity):
                 redirect.headers["Location"] = mcp_oauth.CONSENT_PAGE + quote(mcp_request)
-                redirect.set_cookie(mcp_oauth.CONSENT_COOKIE, cookie, max_age=mcp_oauth.REQUEST_SECONDS, secure=True,
-                                    httponly=True, samesite="lax", path="/")
+                redirect.set_cookie(mcp_oauth.CONSENT_COOKIE, mcp_oauth.consent_cookie(*identity), max_age=mcp_oauth.REQUEST_SECONDS,
+                                    secure=True, httponly=True, samesite="lax", path="/")
             else:
                 redirect = _signed_in_elsewhere("mcp_expired")
         elif not linking:

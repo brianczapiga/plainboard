@@ -80,7 +80,6 @@ def approve(client, request, client_id, decision):
     assert exchange(client, client_id, **fields, code_verifier="w" * 64).status_code == 400
     tokens = exchange(client, client_id, **fields, code_verifier=VERIFIER)
     assert tokens.status_code == 200, tokens.text
-    assert exchange(client, client_id, **fields, code_verifier=VERIFIER).status_code == 400
     return tokens.json()
 
 
@@ -95,7 +94,8 @@ def test_permission_choice_survives_refresh(client, project, configure, offline,
     client_id = register(client)
     location = start(client, client_id, offline=offline)
     consent = shown(client, location)
-    assert consent.json() == {"client": "Test client", "destination": "127.0.0.1:43127", "user": consent.json()["user"], "simplified": False}
+    assert consent.json() == {"client": "Test client", "destination": "127.0.0.1:43127", "redirect_uri": REDIRECT, "local": True,
+                              "user": consent.json()["user"], "simplified": False}
     assert consent.headers["cache-control"] == "no-store"
     readonly = approve(client, location, client_id, "read")
     full = approve(client, start(client, client_id, offline=offline), client_id, "full")
@@ -295,10 +295,11 @@ def test_connection_has_its_own_long_session_and_leaves_the_browser_alone(client
     assert db(sessions) == before - 1
 
 
-def test_connection_without_provider_refresh_token_retains_approved_lifetime(client, configure, provider):
+def test_connection_without_provider_refresh_token_lasts_as_long_as_a_browser_sign_in(client, configure, provider):
     from sqlalchemy import select
 
-    from plainboard.models import McpOAuthGrant, OidcSession, UserSession
+    from plainboard.config import get_config
+    from plainboard.models import McpOAuthGrant, OidcSession, UserSession, utcnow
 
     configure()
     provider.issued.pop("refresh_token")
@@ -312,7 +313,8 @@ def test_connection_without_provider_refresh_token_retains_approved_lifetime(cli
         return oidc.refresh_at, connection.expires_at
 
     refresh_at, expires_at = db(deadlines)
-    assert refresh_at == expires_at
+    assert refresh_at == expires_at  # nothing to ask the provider with: it lasts no longer than a browser's sign-in
+    assert abs((expires_at - utcnow()).total_seconds() - get_config().oidc_session_max_age_seconds) < 60
 
 
 def test_consent_page_cannot_be_framed(tmp_path):
@@ -329,3 +331,253 @@ def test_consent_page_cannot_be_framed(tmp_path):
         assert response.status_code == 200
         assert response.headers["content-security-policy"] == "frame-ancestors 'none'"
         assert "content-security-policy" not in client.get("/").headers
+        named = client.get("/index.html?mcp_consent=pending")  # the same page under the file's own name
+        assert named.headers["content-security-policy"] == "frame-ancestors 'none'" and named.headers["cache-control"] == "no-store"
+
+
+def code_of(client, request, decision="full"):
+    response = answer(client, request, "approve", decision)
+    assert response.status_code == 200, response.text
+    return parse_qs(urlsplit(response.json()["redirect"]).query)["code"][0]
+
+
+def count(model_name):
+    async def run(session):
+        from sqlalchemy import func, select
+
+        from plainboard import models
+        return await session.scalar(select(func.count()).select_from(getattr(models, model_name)))
+
+    return db(run)
+
+
+def mcp_sessions():
+    async def run(session):
+        from sqlalchemy import func, select
+
+        from plainboard.models import UserSession
+        return await session.scalar(select(func.count()).select_from(UserSession).where(UserSession.mcp.is_(True)))
+
+    return db(run)
+
+
+def test_the_connections_session_is_never_a_browser_login(client, project, configure):
+    from plainboard.services.mcp_oauth import CONSENT_COOKIE
+
+    configure()
+    client.cookies.clear()
+    client_id = register(client)
+    request = start(client, client_id)
+    cookie = client.cookies.get(CONSENT_COOKIE)
+    approve(client, request, client_id, "read")
+    client.cookies.clear()
+    as_login = {"Cookie": f"pb_session={cookie}", "Origin": ORIGIN}
+    assert client.get(ORIGIN + "/api/auth/status", headers=as_login).json()["user"] is None
+    assert client.post(ORIGIN + f"/api/projects/{project['id']}/tasks", json={"title": "x"}, headers=as_login).status_code == 401
+    assert client.post(ORIGIN + "/api/tokens", json={"label": "x"}, headers=as_login).status_code == 401
+
+
+def test_revoking_ends_the_connections_session_and_provider_token(client, configure, provider):
+    configure(offline=True)
+    client.cookies.clear()
+    client_id = register(client)
+    tokens = approve(client, start(client, client_id, offline=True), client_id, "full")
+    assert mcp_sessions() == 1
+    assert client.post(ROOT + "/revoke", data={"client_id": client_id, "token": tokens["refresh_token"]}).status_code == 200
+    assert count("McpOAuthGrant") == 0 and mcp_sessions() == 0 and count("OidcSession") == 0
+    assert provider.revoked == ["provider-offline-token"]
+
+
+def test_a_used_code_or_refresh_token_used_again_ends_the_connection(client, configure, provider):
+    configure()
+    client.cookies.clear()
+    client_id = register(client)
+    code = code_of(client, start(client, client_id))
+    fields = dict(grant_type="authorization_code", redirect_uri=REDIRECT, code=code, code_verifier=VERIFIER)
+    first = exchange(client, client_id, **fields)
+    assert first.status_code == 200
+    assert exchange(client, client_id, **fields).status_code == 400
+    assert mcp(client, first.json()["access_token"], "tools/list").status_code == 401
+    assert count("McpOAuthGrant") == 0 and mcp_sessions() == 0
+
+    tokens = approve(client, start(client, client_id), client_id, "full")
+    refresh = tokens["refresh_token"]
+    for _ in range(8):  # only the last few spent credentials are kept
+        fresh = exchange(client, client_id, grant_type="refresh_token", refresh_token=refresh)
+        assert fresh.status_code == 200, fresh.text
+        refresh = fresh.json()["refresh_token"]
+    from plainboard.services.mcp_oauth import SPENT_KEPT
+    assert count("McpOAuthSpentRefresh") == SPENT_KEPT
+    assert exchange(client, client_id, grant_type="refresh_token", refresh_token=tokens["refresh_token"]).status_code == 400
+    assert exchange(client, client_id, grant_type="refresh_token", refresh_token=refresh).status_code == 200  # the oldest is forgotten
+    assert exchange(client, client_id, grant_type="refresh_token", refresh_token=refresh).status_code == 400
+    assert count("McpOAuthGrant") == 0 and mcp_sessions() == 0
+
+
+def test_the_session_is_only_extended_when_the_code_is_used(client, configure):
+    from datetime import timedelta
+
+    from plainboard.models import utcnow
+    from plainboard.services.mcp_oauth import REQUEST_SECONDS
+
+    configure()
+    client.cookies.clear()
+    client_id = register(client)
+    code_of(client, start(client, client_id))
+
+    async def ends(session):
+        from sqlalchemy import select
+
+        from plainboard.models import UserSession
+        return await session.scalar(select(UserSession.expires_at))
+
+    assert db(ends) <= utcnow() + timedelta(seconds=REQUEST_SECONDS)
+
+
+def test_client_names_and_callbacks_that_could_mislead_are_refused(client, configure, monkeypatch):
+    from plainboard.api import mcp_consent
+    from plainboard.services import personal_tokens
+
+    configure()
+    client.cookies.clear()
+    monkeypatch.setattr(mcp_consent, "registrations", personal_tokens.RateLimit(rate=100, window=60))
+
+    def registered(name="Test client", uri=REDIRECT):
+        return client.post(ROOT + "/register", json={"client_name": name, "redirect_uris": [uri], "token_endpoint_auth_method": "none"}).status_code
+
+    assert registered(name="x" * 61) == 400
+    assert registered(name="Claude\u202e") == 400 and registered(name="Claude\u00a0Code") == 400 and registered(name="a\nb") == 400
+    assert registered(uri="https://evil.example/cb") == 400  # not an allowed host
+    assert registered(uri="https://claude.ai/api/mcp/auth_callback") == 201
+    assert registered(uri="http://localhost:9/cb") == 201 and registered(uri="http://[::1]:9/cb") == 201
+    monkeypatch.setenv("PLAINBOARD_MCP_OAUTH_REDIRECT_HOSTS", '["evil.example", "testserver", "preview.test"]')
+    monkeypatch.setenv("PLAINBOARD_PREVIEW_ORIGIN", "https://preview.test")
+    from plainboard.config import get_config
+    get_config.cache_clear()
+    assert registered(uri="https://evil.example/cb") == 201
+    assert registered(uri="https://testserver/api/attachments/1") == 400  # PlainBoard's own origin, even when listed
+    assert registered(uri="https://preview.test/cb") == 400
+
+    # A website as the destination: the consent page shows its whole address and warns.
+    evil = "https://evil.example/cb"
+    client_id = client.post(ROOT + "/register", json={"client_name": "Claude", "redirect_uris": [evil], "token_endpoint_auth_method": "none"}).json()["client_id"]
+    sent = client.get(ROOT + "/authorize", params={"client_id": client_id, "response_type": "code", "redirect_uri": evil,
+                                                   "code_challenge": CHALLENGE, "code_challenge_method": "S256", "state": "s"}, follow_redirects=False)
+    from test_oidc_auth import _complete as complete
+    signed_in = complete(client, query(client.get(sent.headers["location"], follow_redirects=False))["state"])
+    page = shown(client, query(signed_in)["mcp_consent"]).json()
+    assert page["redirect_uri"] == evil and page["local"] is False
+
+
+def test_authorize_errors_never_send_the_browser_to_a_website(client, configure, monkeypatch):
+    configure()
+    monkeypatch.setenv("PLAINBOARD_MCP_OAUTH_REDIRECT_HOSTS", '["evil.example"]')
+    from plainboard.config import get_config
+    get_config.cache_clear()
+    client.cookies.clear()
+    evil = "https://evil.example/landing"
+    client_id = client.post(ROOT + "/register", json={"client_name": "x", "redirect_uris": [evil], "token_endpoint_auth_method": "none"}).json()["client_id"]
+    base = {"client_id": client_id, "response_type": "code", "redirect_uri": evil, "code_challenge": CHALLENGE, "code_challenge_method": "S256"}
+    for wrong in ({"scope": "nope"}, {"response_type": "token"}, {"resource": "https://other/mcp"}, {"state": "s" * 513}):
+        sent = client.get(ROOT + "/authorize", params=base | wrong, follow_redirects=False)
+        assert sent.status_code == 303 and query(sent) == {"oidc_error": "mcp_invalid"}, (wrong, sent.headers.get("location"))
+    local = register(client)  # an error back to a program on this computer is fine
+    sent = client.get(ROOT + "/authorize", params=base | {"client_id": local, "redirect_uri": REDIRECT, "scope": "nope"}, follow_redirects=False)
+    assert sent.headers["location"].startswith(REDIRECT + "?error=invalid_scope")
+
+
+def test_waiting_sign_ins_and_their_starts_are_bounded(client, configure, monkeypatch):
+    from plainboard.api import mcp_consent
+    from plainboard.services import mcp_oauth, personal_tokens
+
+    configure()
+    client.cookies.clear()
+    monkeypatch.setattr(mcp_oauth, "PENDING_PER_CLIENT", 2)
+    client_id = register(client)
+    params = {"client_id": client_id, "response_type": "code", "redirect_uri": REDIRECT, "code_challenge": CHALLENGE, "code_challenge_method": "S256"}
+    started = [client.get(ROOT + "/authorize", params=params, follow_redirects=False) for _ in range(3)]
+    assert [urlsplit(r.headers["location"]).path for r in started[:2]] == ["/mcp/oauth/sign-in"] * 2
+    assert not started[2].headers["location"].startswith(ROOT)  # the third waits for nobody: refused
+    assert count("McpOAuthGrant") == 2
+
+    monkeypatch.setattr(mcp_oauth, "PENDING_PER_CLIENT", 20)
+    monkeypatch.setattr(mcp_consent, "sign_ins", personal_tokens.RateLimit(rate=1, window=60))
+    assert client.get(ROOT + "/authorize", params=params, follow_redirects=False).headers["location"].startswith(ROOT + "/sign-in")
+    assert client.get(ROOT + "/authorize", params=params, follow_redirects=False).headers["location"].endswith("oidc_error=mcp_busy")
+    elsewhere = {"x-forwarded-for": "198.51.100.7"}
+    from test_security import _from
+    _from(client, "127.0.0.1")
+    assert client.get(ROOT + "/authorize", params=params, headers=elsewhere, follow_redirects=False).status_code in (302, 303)
+
+
+def test_registration_is_limited_per_address(client, configure, monkeypatch):
+    from plainboard.api import mcp_consent
+    from plainboard.services import personal_tokens
+
+    configure()
+    client.cookies.clear()
+    monkeypatch.setattr(mcp_consent, "registrations", personal_tokens.RateLimit(rate=2, window=60))
+    from test_security import _from
+    _from(client, "127.0.0.1")
+
+    def from_(address):
+        return client.post(ROOT + "/register", json={"client_name": "x", "redirect_uris": [REDIRECT], "token_endpoint_auth_method": "none"},
+                           headers={"x-forwarded-for": address}).status_code
+
+    assert [from_("198.51.100.1") for _ in range(3)] == [201, 201, 429]
+    assert from_("198.51.100.2") == 201
+
+
+def test_people_see_and_end_their_connections_and_the_audit_names_them(client, project, configure):
+    configure()
+    client.cookies.clear()
+    client_id = register(client)
+    tokens = approve(client, start(client, client_id), client_id, "read")
+    assert call(client, tokens["access_token"], "list_projects")[0]
+    # The person in the browser (the same identity, signed in there).
+    from test_oidc_auth import _complete as complete, _state
+    complete(client, _state(client)["state"][0])
+    listed = client.get(ORIGIN + "/api/tokens/connections")
+    assert listed.status_code == 200, listed.text
+    [connection] = listed.json()
+    assert connection["client"] == "Test client" and connection["destination"] == REDIRECT and connection["read_only"] is True
+    assert connection["last_used_at"]
+
+    async def audit(session):
+        from sqlalchemy import select
+
+        from plainboard.models import McpCall
+        return (await session.execute(select(McpCall.oauth_grant, McpCall.oauth_client, McpCall.token_id))).all()
+
+    assert db(audit) == [(connection["id"], client_id, None)]
+    assert client.delete(ORIGIN + f"/api/tokens/connections/{connection['id']}", headers={"Origin": ORIGIN}).status_code == 204
+    assert mcp(client, tokens["access_token"], "tools/list").status_code == 401
+    assert client.get(ORIGIN + "/api/tokens/connections").json() == []
+    assert client.delete(ORIGIN + f"/api/tokens/connections/{connection['id']}", headers={"Origin": ORIGIN}).status_code == 404
+
+
+def test_the_sign_in_keeps_only_a_hash_of_its_request(client, configure):
+    configure()
+    client.cookies.clear()
+    client_id = register(client)
+    sent = client.get(ROOT + "/authorize", params={"client_id": client_id, "response_type": "code", "redirect_uri": REDIRECT,
+                                                   "code_challenge": CHALLENGE, "code_challenge_method": "S256"}, follow_redirects=False)
+    request = parse_qs(urlsplit(sent.headers["location"]).query)["request"][0]
+    client.get(sent.headers["location"], follow_redirects=False)
+
+    async def stored(session):
+        from sqlalchemy import select
+
+        from plainboard.models import OidcTransaction
+        return list(await session.scalars(select(OidcTransaction.mcp_request)))
+
+    from plainboard.services.mcp_oauth import digest
+    assert db(stored) == [digest(request)]
+
+
+def test_a_personal_token_cannot_unlink_the_identity(client):
+    from test_mcp_server import make_token
+
+    token = make_token(client, label="full")
+    client.cookies.clear()
+    assert client.delete(ORIGIN + "/api/auth/oidc/link", headers={"Authorization": f"Bearer {token}"}).status_code == 403

@@ -577,6 +577,8 @@ class McpCall(Base):
     project_id: Mapped[int | None] = mapped_column(Integer)
     ok: Mapped[bool] = mapped_column(Boolean, default=True)
     error: Mapped[str] = mapped_column(String(300), default="")
+    oauth_grant: Mapped[str | None] = mapped_column(String(64))  # an MCP OAuth connection (McpOAuthGrant.id) instead of a token
+    oauth_client: Mapped[str | None] = mapped_column(String(64))  # ... and its client
 
 
 class UserSession(Base):
@@ -589,6 +591,7 @@ class UserSession(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     oidc: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())  # an OidcSession goes with it
+    mcp: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())  # an MCP connection's (McpOAuthGrant): never a login
 
 
 class OidcIdentity(Base):
@@ -638,15 +641,18 @@ class McpOAuthGrant(Base):
     access_expires_at: Mapped[datetime | None] = mapped_column(DateTime)
     refresh_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class McpOAuthSpentRefresh(Base):
-    """A rotated refresh credential. Reuse revokes the grant owning it."""
+    """A used authorization code or rotated refresh credential (the last few of a grant). Reuse revokes the grant owning it."""
 
     __tablename__ = "mcp_oauth_spent_refresh"
 
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     grant_id: Mapped[str] = mapped_column(ForeignKey("mcp_oauth_grants.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class OidcSession(Base):

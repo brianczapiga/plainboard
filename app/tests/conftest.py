@@ -708,6 +708,17 @@ def fresh_sign_in_brake(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def fresh_mcp_oauth_limits(monkeypatch):
+    """Registrations and sign-ins of earlier tests (all from the test client's address) don't count for later ones."""
+    from plainboard.api import mcp_consent
+    from plainboard.services.personal_tokens import RateLimit
+
+    for name in ("registrations", "registrations_total", "sign_ins"):
+        limit = getattr(mcp_consent, name)
+        monkeypatch.setattr(mcp_consent, name, RateLimit(limit.rate, limit.window))
+
+
+@pytest.fixture(autouse=True)
 def no_regular_cleanup(request, monkeypatch):
     """The daily cleanup would run at the first look at the disk: only the tests about it ("regular" in their name) have it."""
     if "regular" not in request.node.name:
