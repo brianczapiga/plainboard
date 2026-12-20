@@ -56,7 +56,7 @@ export function NavButton({ entry, active, wide, onClick }: { entry: NavEntry; a
     >
       {entry.icon("size-4 shrink-0")}
       {wide && <span className="label-line">{entry.label}</span>}
-      {wide && !!entry.count && <span className="ml-auto text-fg-3 tabular-nums">{entry.count}</span>}
+      {wide && !!entry.count && <span className="ml-auto text-fg-3 tabular-nums [text-box:trim-both_cap_alphabetic]">{entry.count}</span>}
       {entry.marked && !wide && <span className="mk mk-run absolute top-1 right-1 scale-75 bg-current" />}
     </button>
   );
