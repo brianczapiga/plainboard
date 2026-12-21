@@ -724,3 +724,97 @@ def test_attention_is_shared_and_independent_of_manager_delivery(client, project
     assert client.post(url + "/ticket", json={}).is_success
     assert len(pending()) == 1
     assert client.put(url + "/attention", json={"pending": True}).status_code == 409
+
+
+def test_a_gitea_source_on_a_trusted_installation_is_read_and_written_like_github(client, project):
+    """#283: an admin trusts Gitea installations; a source there is read with its own token (issues, pull requests,
+    reviews, commit statuses), poked by its signed webhook, written through the outbox and closed by the manager.
+    Nothing is asked anywhere but the trusted base URL, and none once it is no longer trusted."""
+    pid = project["id"]
+    calls: list = []
+    state: dict = {"statuses": [{"status": "pending"}]}
+    issue = {"number": 3, "title": "Login fails", "body": "Since 1.2", "state": "open", "user": {"login": "ann"}, "html_url": "https://git.example.com/sub/o/r/issues/3",
+             "labels": [{"name": "bug"}], "assignees": None, "pull_request": None, "created_at": "2026-12-01T10:00:00+01:00", "updated_at": "2026-12-02T10:00:00+01:00"}  # fmt: skip
+    pr = {"number": 4, "title": "WIP: Fix login", "body": "", "state": "open", "user": {"login": "bob"}, "html_url": "https://git.example.com/sub/o/r/pulls/4",
+          "labels": [], "assignees": [], "head": {"ref": "fix-login", "sha": "f00"}, "base": {"ref": "main"}, "merged": False,
+          "created_at": "2026-12-02T10:00:00Z", "updated_at": "2026-12-02T11:00:00Z"}  # fmt: skip
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/sub/api/v1")
+        calls.append((request.method, request.url.host, path, request.headers.get("authorization"), request.content.decode() if request.method != "GET" else ""))
+        if path == "/user":
+            return httpx.Response(200, json={"login": "pb-bot"})
+        if path == "/repos/o/r/issues" and request.method == "GET":
+            items = [issue] if request.url.params.get("type") == "issues" else [issue, {**pr, "pull_request": {"merged": False, "draft": True}}]
+            return httpx.Response(200, json=items if request.url.params.get("page") == "1" else [])
+        if path == "/repos/o/r/issues/comments":
+            return httpx.Response(200, json=[{"id": 77, "issue_url": "", "pull_request_url": "https://git.example.com/sub/o/r/pulls/4", "body": "Please rebase", "user": {"login": "lead"},
+                                              "created_at": "2026-12-02T12:00:00Z", "updated_at": "2026-12-02T12:00:00Z"}] if request.url.params.get("page") == "1" else [])  # fmt: skip
+        if path == "/repos/o/r/pulls":
+            return httpx.Response(200, json=[pr] if request.url.params.get("page") == "1" else [])
+        if path == "/repos/o/r/pulls/4/reviews":
+            return httpx.Response(200, json=[{"id": 9, "state": "REQUEST_CHANGES", "body": "Tests missing", "user": {"login": "lead"}, "submitted_at": "2026-12-02T13:00:00Z"}])
+        if path == "/repos/o/r/commits/f00/status":
+            return httpx.Response(200, json={"state": "", "statuses": state["statuses"]})
+        if path == "/repos/o/r/issues/3" and request.method == "GET":
+            return httpx.Response(200, json={**issue, "assignees": [{"login": "ann"}]})
+        if path == "/repos/o/r/issues/3/comments" and request.method == "POST":
+            return httpx.Response(201, json={"id": 600, "html_url": "https://git.example.com/sub/o/r/issues/3#issuecomment-600"})
+        if path in ("/repos/o/r/issues/3", "/repos/o/r/pulls/4") and request.method == "PATCH":
+            return httpx.Response(201, json={"number": 3, "state": "closed"})
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    client.app_ref.state.issues.transport = httpx.MockTransport(handle)
+    body = {"kind": "gitea", "base_url": "https://git.example.com/sub/", "repo": "https://git.example.com/sub/o/r", "token": "gt_secret", "pulls": True}
+    assert client.get(f"/api/projects/{pid}/issue-sources/gitea-instances").json() == []
+    assert client.post(f"/api/projects/{pid}/issue-sources", json=body).status_code == 422  # not trusted: nothing asked
+    assert calls == []
+    assert client.put("/api/settings", json={"values": {"gitea_instances": ["ftp://x"]}}).status_code == 422
+    assert client.put("/api/settings", json={"values": {"gitea_instances": ["https://Git.Example.com/sub/", ""]}}).json()["values"]["gitea_instances"] == ["https://git.example.com/sub"]
+    assert client.get(f"/api/projects/{pid}/issue-sources/gitea-instances").json() == ["https://git.example.com/sub"]
+    src = source(client, pid, **body)
+    assert (src["repo"], src["base_url"], src["token_set"], src["token_login"]) == ("o/r", "https://git.example.com/sub", True, "pb-bot")
+    assert src["webhook_url"].endswith(f"/api/v1/issue-sources/{src['id']}/gitea") and "gt_secret" not in json.dumps(src)
+
+    tick(client)
+    (found,) = client.get(f"/api/projects/{pid}/issues").json()["items"]
+    assert (found["number"], found["author"], found["labels"], found["source_kind"]) == ("3", "ann", ["bug"], "gitea")
+    (pull,) = client.get(f"/api/projects/{pid}/issues?kind=pull").json()["items"]
+    assert pull["pull"] == {"head": "fix-login", "base": "main", "draft": True, "merged": False, "checks": "pending"}
+    assert [c["body"] for c in client.get(f"/api/projects/{pid}/issues/{pull['id']}").json()["comments"]] == ["Please rebase", "**Review: changes requested**\n\nTests missing"]
+    state["statuses"] = [{"status": "success"}, {"status": "failure", "context": "ci / test"}]
+    tick(client, 3)
+    assert client.get(f"/api/projects/{pid}/issues/{pull['id']}").json()["pull"]["checks"] == "failure"
+
+    # The webhook: signed like Gitea signs (hex HMAC of the body), it makes the next read come at once.
+    hook, raw = f"/api/v1/issue-sources/{src['id']}/gitea", b'{"action": "opened"}'
+    cookies = dict(client.cookies)
+    client.cookies.clear()
+    assert client.post(hook, content=raw, headers={"x-gitea-event": "issues", "x-gitea-signature": "00"}).status_code == 401
+    signed = hmac.new(src["secret"].encode(), raw, hashlib.sha256).hexdigest()
+    assert client.post(hook, content=raw, headers={"x-gitea-event": "issues", "x-gitea-signature": signed}).status_code == 204
+    client.cookies.update(cookies)
+    calls.clear()
+    tick(client, 4)
+    assert any(p == "/repos/o/r/issues" for _, _, p, *_ in calls)
+
+    # A person's reply and the assignee go out through the outbox; the manager closes with the project's consent.
+    client.post(f"/api/projects/{pid}/issues/{found['id']}/reply", json={"body": "Thanks, on it"})
+    client.put(f"/api/projects/{pid}/issue-settings", json={"manager_manages": True})
+    assert "queued" in manager_tool(client, pid, f'TOOL assign_issue {{"issue_id": {found["id"]}}}')
+    calls.clear()
+    tick(client, 30)
+    writes = [(m, p, json.loads(b)) for m, _, p, _, b in calls if m != "GET"]
+    assert writes == [("POST", "/repos/o/r/issues/3/comments", {"body": "Thanks, on it"}), ("PATCH", "/repos/o/r/issues/3", {"assignees": ["ann", "pb-bot"]})]
+    assert client.get(f"/api/projects/{pid}/issues/{found['id']}").json()["comments"][-1]["sent"] is True
+    calls.clear()
+    assert f"Pull request {pull['id']} closed without merging." in manager_tool(client, pid, f'TOOL close_issue {{"issue_id": {pull["id"]}}}')
+    assert "closed (completed)" in manager_tool(client, pid, f'TOOL close_issue {{"issue_id": {found["id"]}}}')
+    assert [(m, p, json.loads(b)) for m, _, p, _, b in calls] == [("PATCH", "/repos/o/r/pulls/4", {"state": "closed"}), ("PATCH", "/repos/o/r/issues/3", {"state": "closed"})]
+    assert {h for _, h, *_ in calls} == {"git.example.com"} and {a for _, _, _, a, _ in calls} == {"token gt_secret"}
+
+    # No longer trusted: nothing more is asked, the source says why.
+    client.put("/api/settings", json={"values": {"gitea_instances": []}})
+    calls.clear()
+    tick(client, 60)
+    assert calls == [] and "not trusted" in client.get(f"/api/projects/{pid}/issue-sources").json()[0]["last_error"]

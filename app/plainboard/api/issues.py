@@ -11,8 +11,9 @@ From outside, with an "api" source's key (``Authorization: Bearer pbi_...``; the
   ``{events: [{id, kind: comment|ticket|assigned, issue_external_id, issue_id, at, body?, author?, ticket?: {number,
   status}, assignee?}], cursor}``. Keep ``cursor`` and ask with it next time.
 - ``POST /api/v1/issue-sources/{id}/github``: a GitHub source's webhook (signed with its secret): reads it at once.
+- ``POST /api/v1/issue-sources/{id}/gitea``: the same for a Gitea source (#283; ``X-Gitea-Signature``).
 
-For people (services/access.py): sources (owners make, change and delete them, and set a GitHub source's own token,
+For people (services/access.py): sources (owners make, change and delete them, and set a GitHub or Gitea source's own token,
 which is never shown again: only whether one is set and its account), issues and pull requests (``kind``), tickets
 of them, replies, taking a pull request over (its manager is told and woken) and the project's settings.
 """
@@ -138,6 +139,21 @@ async def github_webhook(source_id: int, request: Request, session: Session) -> 
     return Response(status_code=204)
 
 
+@router.post("/v1/issue-sources/{source_id}/gitea", status_code=204)
+async def gitea_webhook(source_id: int, request: Request, session: Session) -> Response:
+    """Gitea signs with ``X-Gitea-Signature`` (the hex HMAC-SHA256 of the body); its events of issues, pull requests,
+    their reviews and comments, and commit statuses or Actions runs make the next read come at once."""
+    source = await session.get(IssueSource, source_id)
+    body = await request.body()
+    signature = request.headers.get("x-gitea-signature")
+    if source is None or source.kind != "gitea" or not issue_service.webhook_valid(source, body, f"sha256={signature}" if signature else None):
+        raise ServiceError("Unknown source or wrong signature.", 401)
+    event = request.headers.get("x-gitea-event") or ""
+    if (event.startswith(("issue", "pull_request")) or event in ("status", "workflow_run", "workflow_job")) and source.enabled:
+        await issue_service.poke(session, source)
+    return Response(status_code=204)
+
+
 # --- for people ------------------------------------------------------------------------------------------------------
 
 
@@ -148,9 +164,9 @@ async def _source_outs(session, request: Request, project_id: int, items: list[I
     for s in items:
         c = counts.get(s.id, {})
         out.append(IssueSourceOut(
-            id=s.id, kind=s.kind, name=s.name, repo=s.repo, repository_id=s.repository_id, enabled=s.enabled, last_sync_at=s.last_sync_at, last_error=s.last_error,
+            id=s.id, kind=s.kind, name=s.name, repo=s.repo, base_url=s.base_url, repository_id=s.repository_id, enabled=s.enabled, last_sync_at=s.last_sync_at, last_error=s.last_error,
             issue_count=c.get("issues", 0), open_count=c.get("open", 0), new_count=c.get("new", 0), hint=s.hint, created_at=s.created_at,
-            webhook_url=f"{origin}/api/v1/issue-sources/{s.id}/github" if s.kind == "github" else "",
+            webhook_url=f"{origin}/api/v1/issue-sources/{s.id}/{s.kind}" if s.kind in issue_service.POLLED else "",
             token_set=bool(s.token_enc), token_login=s.login if s.token_enc else "", pulls=s.pulls,
         ))  # fmt: skip
     return out
@@ -161,12 +177,18 @@ async def list_sources(project_id: int, request: Request, session: Session) -> l
     return await _source_outs(session, request, project_id, await issue_service.sources(session, project_id))
 
 
+@router.get("/projects/{project_id}/issue-sources/gitea-instances", response_model=list[str])
+async def gitea_instances(project_id: int, session: Session) -> list[str]:
+    """The Gitea installations an admin trusts (#283): only their repositories can be connected."""
+    return await issue_service.trusted_bases(session)
+
+
 @router.post("/projects/{project_id}/issue-sources", response_model=IssueSourceOut, status_code=201)
 async def create_source(project_id: int, body: IssueSourceIn, request: Request, session: Session, who: Who) -> IssueSourceOut:
     """The answer carries the secret (an api source's key, a GitHub source's webhook secret), this once."""
     source, secret = await issue_service.create_source(
         session, project_id, body.kind, body.name, repo=body.repo, repository_id=body.repository_id, created_by=who.name, token=body.token or "",
-        pulls=body.pulls, transport=request.app.state.issues.transport,
+        pulls=body.pulls, base_url=body.base_url, transport=request.app.state.issues.transport,
     )  # fmt: skip
     (out,) = await _source_outs(session, request, project_id, [source])
     return out.model_copy(update={"secret": secret})
@@ -195,8 +217,8 @@ async def renew_secret(project_id: int, source_id: int, session: Session) -> dic
 @router.post("/projects/{project_id}/issue-sources/{source_id}/sync", status_code=204)
 async def sync_source(project_id: int, source_id: int, session: Session) -> Response:
     source = await issue_service.get_source(session, project_id, source_id)
-    if source.kind != "github":
-        raise ServiceError("Only a GitHub source is read by PlainBoard; an api source sends its issues itself.")
+    if source.kind not in issue_service.POLLED:
+        raise ServiceError("Only a GitHub or Gitea source is read by PlainBoard; an api source sends its issues itself.")
     await issue_service.poke(session, source)
     return Response(status_code=204)
 

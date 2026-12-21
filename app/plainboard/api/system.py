@@ -30,6 +30,7 @@ from ..services import users as user_service
 from ..services import usage as usage_service
 from ..services import version as version_service
 from ..services.errors import ServiceError
+from ..services.gitea_issues import normalize_bases
 from ..orchestration.runner_client import RunnerError
 from .deps import Runner, Runs, Session, Who
 
@@ -223,6 +224,8 @@ async def get_settings(session: Session) -> SettingsOut:
 
 @router.put("/settings", response_model=SettingsOut)
 async def put_settings(body: SettingsUpdate, session: Session, runs: Runs, request: Request, background: BackgroundTasks) -> SettingsOut:
+    if "gitea_instances" in body.values:  # only these are ever asked (#283): each a checked base URL
+        body.values["gitea_instances"] = normalize_bases(body.values["gitea_instances"])
     try:
         await settings_service.update(session, body.values)
     except ValueError as exc:

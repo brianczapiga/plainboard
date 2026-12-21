@@ -403,16 +403,17 @@ class SignalRule(Base):
 
 
 class IssueSource(Timestamps, Base):
-    """Where a project's issues come from (#252, services/issues.py): a GitHub repository, polled by
+    """Where a project's issues come from (#252, services/issues.py): a GitHub (or Gitea, #283) repository, polled by
     orchestration/issues.py (optionally poked by its webhook), or "api": an own system (a Discord bot, a help desk)
     that sends issues with this source's key (``POST /api/v1/issues``) and reads PlainBoard's answers back."""
 
     __tablename__ = "issue_sources"
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
-    kind: Mapped[str] = mapped_column(String(20))  # github | api
+    kind: Mapped[str] = mapped_column(String(20))  # github | gitea | api
     name: Mapped[str] = mapped_column(String(200), default="")
-    repo: Mapped[str] = mapped_column(String(200), default="")  # github: owner/name
+    repo: Mapped[str] = mapped_column(String(200), default="")  # github, gitea: owner/name
+    base_url: Mapped[str] = mapped_column(String(300), default="", server_default="")  # gitea: its installation, one an admin trusts (#283)
     # github: the project's repository whose own token it uses (else the project's or installation's GitHub token)
     repository_id: Mapped[int | None] = mapped_column(ForeignKey("repositories.id", ondelete="SET NULL"))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)

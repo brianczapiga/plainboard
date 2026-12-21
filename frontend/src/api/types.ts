@@ -1775,10 +1775,12 @@ export interface DocAssistantStats {
 /** Where issues come from (#252): a GitHub repository or an own system that sends them with a key. */
 export interface IssueSource {
   id: number;
-  kind: "github" | "api";
+  kind: "github" | "gitea" | "api";
   name: string;
-  /** owner/name of a GitHub source; "" for an API source. */
+  /** owner/name of a GitHub or Gitea source; "" for an API source. */
   repo: string;
+  /** A Gitea source's installation (one an admin trusts, #283); "" otherwise. */
+  base_url: string;
   repository_id: number | null;
   enabled: boolean;
   last_sync_at: string | null;

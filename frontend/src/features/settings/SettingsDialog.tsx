@@ -102,7 +102,7 @@ export function SettingsDialog({ open, onClose, section }: { open: boolean; onCl
   };
   const MODELS = ["default_provider", "default_manager_model", "default_worker_model", "default_summary_model", "default_manager_effort", "default_worker_effort", "default_summary_effort", "default_context_limit", "default_keep_recent"];
   const PACE = ["max_parallel_runs", "manager_parallel_limit"];
-  const GENERAL = ["timezone", "member_chat", "update_check", "dashboards_private_http"];
+  const GENERAL = ["timezone", "member_chat", "update_check", "dashboards_private_http", "gitea_instances"];
   const RETENTION = ["attachment_retention_days", "attachment_retention_min_mb"];
   // The default's preview covers every project that follows it; saved only after that.
   const saveRetention = async () => {
@@ -374,6 +374,15 @@ export function SettingsDialog({ open, onClose, section }: { open: boolean; onCl
                 <Toggle checked={values.dashboards_private_http ?? false} onChange={(v) => set({ dashboards_private_http: v })} label={t("settings.dashboardsPrivateHttp")} />
                 <p className="text-fg-3">{t("settings.dashboardsPrivateHttpHint")}</p>
               </div>
+              <Field label={t("settings.giteaInstances")} hint={t("settings.giteaInstancesHint")}>
+                <Textarea
+                  rows={3}
+                  className="font-mono"
+                  placeholder="https://gitea.example.com"
+                  value={(values.gitea_instances ?? []).join("\n")}
+                  onChange={(e) => set({ gitea_instances: e.target.value.split("\n") })}
+                />
+              </Field>
               <div className="space-y-1">
                 <Toggle checked={values.update_check ?? true} onChange={(v) => set({ update_check: v })} label={t("settings.updateCheck")} />
                 <p className="text-fg-3">
