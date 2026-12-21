@@ -127,8 +127,8 @@ function Status({ site }: { site: DocSite }) {
 
 function SiteList({ sites, error, canWrite, onOpen, onNew }: { sites: DocSite[]; error: unknown; canWrite: boolean; onOpen: (id: number) => void; onNew: () => void }) {
   const { t } = useTranslation();
-  const { agents, openChat } = useShell();
-  const manager = agents.find((a) => a.is_manager);
+  const { agents, openChat, chat } = useShell();
+  const manager = chat ? agents.find((a) => a.is_manager) : undefined;
   return (
     <>
       <header data-part="page-head" className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-4">
@@ -542,7 +542,7 @@ function Overview({ site, onRules }: { site: DocSite; onRules: () => void }) {
  * agent follows them with every change; the manager writes them with the user. */
 function RulesTab({ site }: { site: DocSite }) {
   const { t } = useTranslation();
-  const { project, canWrite, agents, openChat } = useShell();
+  const { project, canWrite, agents, openChat, chat } = useShell();
   const refresh = useDocsRefresh(project.id);
   const manager = agents.find((a) => a.is_manager);
   const [text, setText] = useState(site.spec);
@@ -582,7 +582,7 @@ function RulesTab({ site }: { site: DocSite }) {
             )}
           </div>
           <p className="text-fg-2">{t("docs.rules.hint", { agent: site.agent?.name ?? t("docs.rules.agent") })}</p>
-          {canWrite && manager && (
+          {canWrite && manager && chat && (
             <button type="button" onClick={() => openChat(manager.id, t("docs.rules.askManagerText", { name: site.name }))} className="inline-flex items-center gap-1.5 text-fg-2 underline decoration-line-2 underline-offset-3 hover:text-fg">
               <MessageSquare className="size-4" /> {t("docs.rules.withManager")}
             </button>

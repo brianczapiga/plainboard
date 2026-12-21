@@ -19,6 +19,7 @@ const OUTSIDE: ShellApi = {
   agentById: () => undefined,
   previews: [],
   openChat: noop,
+  chat: false,
   openTask: noop,
   openIdea: noop,
   openIssue: noop,

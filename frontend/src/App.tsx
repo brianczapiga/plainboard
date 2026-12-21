@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { oidcError } from "./api/client";
 import { allowFutureAutomaticSignIn } from "./lib/automaticSignIn";
-import { qk, useAuth, useSettings } from "./api/queries";
+import { qk, useAuth, useMeta, useSettings } from "./api/queries";
 import { Spinner } from "./components/ui";
 import { BrowserLinkError, CreateAdmin, Login, OidcErrorText } from "./features/auth/Login";
 import { Shell } from "./features/layout/Shell";
@@ -44,6 +44,15 @@ export default function App() {
 /** A new installation's admin goes through the basic settings once, before anything else. */
 function SignedIn({ admin }: { admin: boolean }) {
   const settings = useSettings();
+  // Whether a runner is configured decides which controls the board shows: known before it appears.
+  const meta = useMeta();
+  if (meta.isPending) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <Spinner className="size-6" />
+      </div>
+    );
+  }
   if (admin && settings.data && !settings.data.values.setup_done) return (
       <Suspense fallback={null}>
         <SetupWizard />

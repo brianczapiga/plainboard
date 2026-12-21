@@ -13,6 +13,8 @@ export interface ShellApi {
   previews: Preview[];
   /** The chat with an agent; `text`: a prepared request in its field, to send or change. */
   openChat: (agentId: number, text?: string) => void;
+  /** Agents can be chatted with: not on a runnerless board, where `openChat` does nothing. */
+  chat: boolean;
   openTask: (taskId: number) => void;
   /** The ideas, with this idea brought into view. */
   openIdea: (ideaId: number) => void;

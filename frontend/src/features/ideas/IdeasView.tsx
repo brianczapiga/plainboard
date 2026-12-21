@@ -37,7 +37,7 @@ const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)"
  * space: collecting and sorting starts nothing; tickets come from the manager when asked. */
 export function IdeasView({ focus }: { focus?: { id: number; n: number } }) {
   const { t } = useTranslation();
-  const { project, canWrite, agents, openChat } = useShell();
+  const { project, canWrite, agents, openChat, chat } = useShell();
   const pid = project.id;
   const manager = canWrite ? agents.find((a) => a.is_manager && a.enabled) : undefined;
   const [handed, setHanded] = useState(0);
@@ -314,9 +314,11 @@ export function IdeasView({ focus }: { focus?: { id: number; n: number } }) {
                 <div role="status" data-part="idea-handover-sent" className="pointer-events-auto flex max-w-full items-center gap-2 rounded-sm bg-bg py-1 pr-1 pl-3 shadow-lg ring-1 ring-line-2">
                   <Check className="size-4 shrink-0" />
                   <span className="min-w-0 font-medium">{t("ideas.handOver.sent", { name: manager.name, count: handed })}</span>
-                  <Button size="sm" variant="ghost" icon={<MessageSquare className="size-3.5" />} onClick={() => openChat(manager.id)}>
-                    {t("ideas.handOver.openChat")}
-                  </Button>
+                  {chat && (
+                    <Button size="sm" variant="ghost" icon={<MessageSquare className="size-3.5" />} onClick={() => openChat(manager.id)}>
+                      {t("ideas.handOver.openChat")}
+                    </Button>
+                  )}
                   <IconButton label={t("common.close")} onClick={() => setHanded(0)}>
                     <X className="size-3.5" />
                   </IconButton>
@@ -688,12 +690,12 @@ function noticeText(change: IdeaChange, board: Map<number, Idea>, t: (key: strin
 /** Tickets come from the manager when asked: a quiet hint where to ask. */
 function ManagerHint({ className }: { className?: string }) {
   const { t } = useTranslation();
-  const { agents, openChat, canWrite } = useShell();
+  const { agents, openChat, chat, canWrite } = useShell();
   const manager = agents.find((a) => a.is_manager);
   return (
     <p data-part="idea-manager-hint" className={clsx("flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center text-fg-3", className)}>
       <span>{t("ideas.managerHint")}</span>
-      {manager && canWrite && (
+      {manager && canWrite && chat && (
         <Button size="sm" variant="ghost" icon={<MessageSquare className="size-3.5" />} onClick={() => openChat(manager.id)}>
           {t("ideas.writeManager")}
         </Button>

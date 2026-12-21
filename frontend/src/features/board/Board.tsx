@@ -17,8 +17,9 @@ import clsx from "clsx";
 import { Archive, ArrowDownUp, Check, ChevronDown, Plus, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { agentControls } from "../../lib/agentControls";
 import { api } from "../../api/client";
-import { qk, useMe, useTasks } from "../../api/queries";
+import { qk, useMe, useMeta, useTasks } from "../../api/queries";
 import type { Task, TaskStatus } from "../../api/types";
 import { Button, ChatPanelToggle, IconButton, Input, Select, Spinner } from "../../components/ui";
 import { useAutoGrow, useMediaQuery, useSharedStored, useStored } from "../../lib/hooks";
@@ -44,8 +45,9 @@ export function Board() {
   const { project, canWrite, agents } = useShell();
   const qc = useQueryClient();
   const tasks = useTasks(project.id);
-  // With a manager, "Add ticket" hands a described wish to it; without one, a title goes into the Backlog.
-  const manager = agents.find((a) => a.is_manager && a.enabled);
+  const runnerless = useMeta().data?.runnerless;
+  // Runnerless boards use the same direct Backlog form as boards without an enabled manager.
+  const { manager } = agentControls(runnerless, agents);
   const [requesting, setRequesting] = useState(false);
   const [handedOver, setHandedOver] = useState(false);
   useEffect(() => {
@@ -194,7 +196,7 @@ export function Board() {
           </div>
         </div>
       )}
-      {empty && adding === null && <p className="mx-4 mb-3 max-w-prose text-fg-2">{t("board.hint")}</p>}
+      {empty && adding === null && !runnerless && <p className="mx-4 mb-3 max-w-prose text-fg-2">{t("board.hint")}</p>}
       <DndContext sensors={sensors} collisionDetection={closestCorners} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setActiveId(null)}>
         <div data-part="board" className="scroll-thin min-h-0 flex-1 overflow-y-auto border-t border-line md:grid md:auto-cols-[minmax(172px,1fr)] md:grid-flow-col md:grid-rows-[minmax(0,1fr)] md:overflow-x-auto md:overflow-y-hidden md:border-t md:border-line">
           {STATUSES.map((status) => (

@@ -3,7 +3,7 @@ import { Archive, ArchiveRestore, Bot, Check, ChevronDown, ChevronRight, CircleD
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { api, errorMessage } from "../../api/client";
-import { qk, useTask } from "../../api/queries";
+import { qk, useMeta, useTask } from "../../api/queries";
 import type { Assignment, Attachment, Comment, Priority, TaskDetail, TaskStatus } from "../../api/types";
 import { AttachmentGrid } from "../../components/AttachmentGrid";
 import { Lightbox } from "../../components/Lightbox";
@@ -26,6 +26,8 @@ const PRIORITIES: Priority[] = ["low", "medium", "high", "urgent"];
 export function TaskModal({ taskId, onClose }: { taskId: number; onClose: () => void }) {
   const { t } = useTranslation();
   const { project, canWrite, openIssue } = useShell();
+  // A runnerless board has no manager to hand to.
+  const canHandToManager = canWrite && !useMeta().data?.runnerless;
   const qc = useQueryClient();
   const task = useTask(taskId);
   const [error, setError] = useState<unknown>(null);
@@ -188,7 +190,7 @@ export function TaskModal({ taskId, onClose }: { taskId: number; onClose: () => 
           <Comments key={taskId} taskId={taskId} comments={data.comments} total={data.comment_count} canWrite={canWrite} />
         </div>
         <aside className="order-first space-y-4 md:order-none">
-          {canWrite && (
+          {canHandToManager && (
             <>
               <Button variant="primary" className="w-full" icon={<Play className="size-3.5" />} onClick={handToManager} disabled={data.manager_active}>
                 {data.manager_active ? t("ticket.withManager") : t("ticket.handToManager")}
@@ -576,7 +578,7 @@ function WorkTime({ task }: { task: TaskDetail }) {
 
 function Assignments({ assignments, canWrite }: { assignments: Assignment[]; canWrite: boolean }) {
   const { t } = useTranslation();
-  const { agentById, openChat } = useShell();
+  const { agentById, openChat, chat } = useShell();
   const [open, setOpen] = useState<number | null>(null);
   if (!assignments.length) return null;
   return (
@@ -621,7 +623,7 @@ function Assignments({ assignments, canWrite }: { assignments: Assignment[]; can
                     </details>
                   )}
                   <div className="flex gap-2">
-                    {agent && (
+                    {agent && chat && (
                       <Button size="sm" icon={<Bot className="size-3.5" />} onClick={() => openChat(agent.id)}>
                         {t("ticket.openAgentChat")}
                       </Button>
