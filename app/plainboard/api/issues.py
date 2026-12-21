@@ -33,6 +33,7 @@ from ..schemas import (
 )  # fmt: skip
 from ..services import board as board_service
 from ..services import issues as issue_service
+from ..services import pipelines as pipeline_service
 from ..services import projects as project_service
 from ..services.errors import ServiceError
 from .deps import Runs, Session, Who
@@ -129,18 +130,21 @@ async def read_events(request: Request, session: Session, after: int = Query(def
 
 
 @router.post("/v1/issue-sources/{source_id}/github", status_code=204)
-async def github_webhook(source_id: int, request: Request, session: Session) -> Response:
+async def github_webhook(source_id: int, request: Request, session: Session, pipelines: bool = False) -> Response:
     source = await session.get(IssueSource, source_id)
     body = await request.body()
     if source is None or source.kind != "github" or not issue_service.webhook_valid(source, body, request.headers.get("x-hub-signature-256")):
         raise ServiceError("Unknown source or wrong signature.", 401)
-    if request.headers.get("x-github-event") in ("issues", "issue_comment", "pull_request", "pull_request_review", "check_run") and source.enabled:
+    event = request.headers.get("x-github-event")
+    if source.enabled and pipelines and event == "workflow_run":
+        await pipeline_service.receive(session, source, body)
+    if event in ("issues", "issue_comment", "pull_request", "pull_request_review", "check_run") and source.enabled:
         await issue_service.poke(session, source)
     return Response(status_code=204)
 
 
 @router.post("/v1/issue-sources/{source_id}/gitea", status_code=204)
-async def gitea_webhook(source_id: int, request: Request, session: Session) -> Response:
+async def gitea_webhook(source_id: int, request: Request, session: Session, pipelines: bool = False) -> Response:
     """Gitea signs with ``X-Gitea-Signature`` (the hex HMAC-SHA256 of the body); its events of issues, pull requests,
     their reviews and comments, and commit statuses or Actions runs make the next read come at once."""
     source = await session.get(IssueSource, source_id)
@@ -149,6 +153,8 @@ async def gitea_webhook(source_id: int, request: Request, session: Session) -> R
     if source is None or source.kind != "gitea" or not issue_service.webhook_valid(source, body, f"sha256={signature}" if signature else None):
         raise ServiceError("Unknown source or wrong signature.", 401)
     event = request.headers.get("x-gitea-event") or ""
+    if source.enabled and pipelines and event == "workflow_run":
+        await pipeline_service.receive(session, source, body)
     if (event.startswith(("issue", "pull_request")) or event in ("status", "workflow_run", "workflow_job")) and source.enabled:
         await issue_service.poke(session, source)
     return Response(status_code=204)

@@ -1,7 +1,7 @@
 """Issues (#252): issues of outside systems in a project, turned into linked tickets by people or the manager.
 
 A project has issue sources (``IssueSource``): a GitHub repository, read every few minutes by orchestration/issues.py
-with ETags (its webhook, if GitHub reaches this instance, only makes the next read come at once), or "api": an own
+with ETags (its webhook requests an immediate read and can also report workflow failures, see services/pipelines.py), or "api": an own
 system (a Discord bot, a help desk) that sends issues, comments and files with the source's key
 (``POST /api/v1/issues``, api/issues.py) and reads back what PlainBoard tells it (``GET /api/v1/issue-events``:
 replies, the linked ticket's status, the assignee). The token for GitHub is the source's own (#257: an account of its

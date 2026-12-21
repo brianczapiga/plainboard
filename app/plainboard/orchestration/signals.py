@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..models import Agent, Project, SignalSeverity, utcnow
-from ..services import flow_log
+from ..services import flow_log, issues, pipelines
 from ..services import signals as signal_service
 from . import inbox
 from .run_manager import RunManager
@@ -78,13 +78,22 @@ class SignalWatcher:
                 project = await s.get(Project, project_id)
                 if project is None or project.paused_at or project.limit_paused_at:
                     continue
+                notifications = issues.settings(project)["manager_notifications"]
+                # Apply the issue source policy only to workflows, even in a mixed bundle.
+                if notifications == "off":
+                    skipped = [x for x in signals if pipelines.is_pipeline(x)]
+                    if skipped:
+                        await signal_service.mark_delivered(s, skipped, now)
+                        signals = [x for x in signals if not pipelines.is_pipeline(x)]
+                        if not signals:
+                            continue
                 if (last := self._noted.get(project_id)) and now - last < NOTE_EVERY:
                     continue  # they gather into the next bundle
                 manager = await self._manager(s, project_id)
                 if manager is None:
                     continue
                 total = sum((await signal_service.open_counts(s, project_id)).values())
-                error = any(x.severity == SignalSeverity.ERROR for x in signals)
+                error = any(x.severity == SignalSeverity.ERROR and (notifications == "wake" or not pipelines.is_pipeline(x)) for x in signals)
                 quiet = (woken := self._woken.get(project_id)) and now - woken < WAKE_EVERY
                 wake = error and not quiet
                 await inbox.push(s, manager.id, signal_service.note(signals, total), wake_at=woken + WAKE_EVERY if error and quiet else None)

@@ -40,6 +40,7 @@ from .util import format_bytes, truncate
 
 log = logging.getLogger(__name__)
 
+WORKFLOW_PREFIX = "workflow-run:"
 PREFIX = "pbs_"  # PlainBoard, signals
 RATE = 60  # signals per key a minute
 DAILY = 1000  # signals per key a day (UTC), repeats included
@@ -192,7 +193,11 @@ async def add(session: AsyncSession, project_id: int, data: SignalIn, *, source:
     now = utcnow()
     found = None
     if data.dedupe_key:
-        found = await session.scalar(select(Signal).where(Signal.project_id == project_id, Signal.dedupe_key == data.dedupe_key).order_by(Signal.id.desc()).limit(1))
+        match = select(Signal).where(Signal.project_id == project_id, Signal.dedupe_key == data.dedupe_key)
+        if data.dedupe_key.startswith(WORKFLOW_PREFIX):
+            # A reporting script and a signed repository event must not overwrite one another.
+            match = match.where(Signal.key_id.is_(None) if key_id is None else Signal.key_id.is_not(None))
+        found = await session.scalar(match.order_by(Signal.id.desc()).limit(1))
     if found is not None:
         found.count += 1
         found.last_at = now
