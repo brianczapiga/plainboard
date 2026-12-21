@@ -41,6 +41,7 @@ async def _agent(s: AsyncSession, action: Action) -> Agent:
 
 async def start(s: AsyncSession, runs: RunManager, project: Project, action: Action, given: dict, started_by: str, after: ActionRun | None = None) -> ActionRun:
     """Start a run. Raises ServiceError for wrong values or a runner that cannot take it (the run is kept as failed)."""
+    runs.require_runner()
     env = action_service.values(action, given)
     agent = await _agent(s, action)
     run = await action_service.add_run(s, action, env, started_by, after.id if after else None)

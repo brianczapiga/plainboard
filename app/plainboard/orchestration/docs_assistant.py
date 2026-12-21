@@ -211,6 +211,7 @@ class DocsAssistant:
         the page the visitor was on."""
         if not site.assistant_enabled:
             raise NotFound("Not found")
+        self.runs.require_runner()
         self._forget_old()
         text = assistant.check_question(text)
         asked = docs_questions.Asked(

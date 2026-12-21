@@ -138,6 +138,7 @@ class Questions:
         """Everything a question needs before it streams; what keeps it from running is raised here."""
         from .run_manager import RunContext, _features
 
+        self.runs.require_runner()
         self._forget_old()
         text = text.strip()
         if not text:

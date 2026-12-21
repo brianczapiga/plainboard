@@ -70,7 +70,7 @@ class SignalWatcher:
                     if manager := await self._manager(s, project_id):
                         project = await s.get(Project, project_id)
                         await inbox.push(s, manager.id, f"Signals: {n} nobody handled for {project.signal_retention_days} days were deleted from the inbox, with their files.")
-            if self._runs.paused:
+            if self._runs.runnerless or self._runs.paused:
                 return 0
             for project_id in await inbox.wake_due(s, self._runs, now):  # held back by WAKE_EVERY, still unread
                 self._woken[project_id] = now

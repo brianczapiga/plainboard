@@ -89,6 +89,7 @@ class Support:
     async def ask(self, s, agent: SupportAgent, question: str, conversation: str) -> SupportRequest:
         """Takes the question and starts its turn in the background; in a conversation it is a message answered at
         once, together with what came before (or right after the turn of the conversation that runs)."""
+        self.runs.require_runner()
         conversation = conversation.strip()
         if conversation:
             stored, request, limited = await self.messages(s, agent, conversation, [SupportMessageIn(text=question)], delay=0)
@@ -103,6 +104,8 @@ class Support:
         ones, that turn (none when only read along) and, when its limits allow no turn now, why (a 429 error)."""
         if not conversation:
             raise ServiceError("Give the conversation the messages belong to.", 422)
+        if answer:
+            self.runs.require_runner()
         await support_service.check_messages(s, agent, len(messages))
         stored = await support_service.store(s, agent, conversation, messages)
         key = (agent.id, conversation)

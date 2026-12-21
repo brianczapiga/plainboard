@@ -494,12 +494,22 @@ class RunManager:
             bus.publish(project_id, "uploads.copying", {"done": 0, "total": 0})
             raise
 
+    @property
+    def runnerless(self) -> bool:
+        return get_config().runnerless
+
+    def require_runner(self) -> None:
+        if self.runnerless:
+            raise ServiceError("Agent turns are unavailable in runnerless mode.", 409)
+
     async def start(self) -> None:
         async with self._sm() as s:
             self.paused = await pause_service.state(s) is not None  # a pause holds across the restart it was made for
             await self.runners.load(s)
             for runner_id in self.runners.in_use()[1:]:
                 self.runners.away_since.setdefault(runner_id, time.monotonic())  # until it connects
+        if self.runnerless:
+            return
         await self._recover_interrupted()
         await self.settle_open_assignments()  # an assignment that waited for a job when the app stopped must not wait forever
         self._dispatcher = asyncio.create_task(self._dispatch_loop(), name="run-dispatcher")
@@ -667,6 +677,7 @@ class RunManager:
         parts: list[dict] | None = None,
     ) -> Run:
         """``paused_ok``: a turn for a paused agent is kept: it waits in the queue until the agent is enabled again."""
+        self.require_runner()
         if not agent.enabled and not stopping and not paused_ok:
             raise ServiceError(f"Agent '{agent.name}' is disabled")
         run = Run(
@@ -727,6 +738,7 @@ class RunManager:
         ``several``: several people work in the project (``users.author``). Then the name also stands
         in front of the text, which is what the agent reads: it has to tell them apart.
         ``key``: the sender's own id of the message; the same message sent again is not taken twice."""
+        self.require_runner()
         if attachment_ids and len(await board_service.chat_attachments(s, agent.project_id, attachment_ids)) != len(set(attachment_ids)):
             raise ServiceError("Unknown attachment")
         part = {"id": 1, "author": author, "text": text, "named": bool(author and several and text.strip()), "attachment_ids": list(attachment_ids or []), "at": _iso(utcnow())}
@@ -899,6 +911,7 @@ class RunManager:
     async def hand_ticket(self, s: AsyncSession, task: Task, author: str | None = None) -> Run:
         """Give a ticket to the project manager, who plans and delegates it. ``author``: who did, where
         several people work in the project (as for ``decision_answered`` and ``user_action_done``)."""
+        self.require_runner()
         manager = await agent_service.get_manager(s, task.project_id)
         busy = await s.scalar(
             select(Run.id).where(Run.agent_id == manager.id, Run.task_id == task.id, Run.trigger == RunTrigger.TICKET, Run.status.in_((RunStatus.QUEUED, RunStatus.RUNNING)))
@@ -1111,6 +1124,8 @@ class RunManager:
 
     async def _settle(self, s: AsyncSession, agent_id: int) -> None:
         """Make sure an open assignment that waits for nothing any more gets the turn that finishes it."""
+        if self.runnerless:
+            return
         held = await self._held_assignment(s, agent_id)
         if held is None or await job_service.running_for_assignment(s, held.id):
             return
@@ -1155,6 +1170,8 @@ class RunManager:
 
     async def request_wake(self, s: AsyncSession, agent_id: int) -> None:
         """Queue one turn to process inbox updates, unless a queued run will consume them anyway."""
+        if self.runnerless:
+            return
         if await s.scalar(select(Run.id).where(Run.agent_id == agent_id, Run.status == RunStatus.QUEUED)):
             return
         agent = await s.get(Agent, agent_id)
@@ -1190,7 +1207,7 @@ class RunManager:
         """Tickets that were moved to done after their state was last written get it written once
         more, a few per look: also the ones from before this existed. One that fails (no model to
         ask) is not asked for again within the hour."""
-        if self.paused:
+        if self.runnerless or self.paused:
             return
         now = time.monotonic()
         waiting = [task_id for task_id in await ticket_state.behind_closed(s, CLOSED_STATES_LOOKED_AT) if now - self._state_tried.get(task_id, -CLOSED_STATE_RETRY_SECONDS) >= CLOSED_STATE_RETRY_SECONDS]
@@ -1286,6 +1303,8 @@ class RunManager:
         A paused (disabled) agent keeps its assignments: they go on when it is enabled again (``resume``).
         ``jobs_end``: everything is paused, so its jobs are stopped for it (``_rest_jobs``).
         Returns whether the agent is still wrapping up."""
+        if self.runnerless:
+            return False
         rows = (await s.execute(select(Run.id, Run.status, Run.assignment_id).where(Run.agent_id == agent.id, Run.status.in_((RunStatus.QUEUED, RunStatus.RUNNING))))).all()
         running = False
         for run_id, status, assignment_id in rows:
@@ -1310,6 +1329,8 @@ class RunManager:
         """An agent was enabled again: what it had open when it was paused goes on by itself. Unless its
         project still rests, the stop its pause asked for is over: a turn told to wrap up may go on (and
         what it left running is not stopped when it ends), a turn queued only to stop its jobs is dropped."""
+        if self.runnerless:
+            return
         if not self.paused and not await s.scalar(
             select(Project.id).where(Project.id == agent.project_id, Project.paused_at.is_not(None) | Project.limit_paused_at.is_not(None))
         ):
@@ -2560,6 +2581,7 @@ class RunManager:
         """``assignment_id``: the assignment that needs this job's result and stays open until it ends.
         ``env``: more environment variables (an action's options); ``folder``: a folder in the workspace to run in;
         ``action_run_id``: the action run it is (#213)."""
+        self.require_runner()
         values = await settings_service.get_all(s)
         spec = JobSpec(
             id=secrets.token_hex(8),

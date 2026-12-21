@@ -68,6 +68,7 @@ async def upload(agent_id: int, session: Session, files: list[UploadFile] = File
 
 @router.post("/agents/{agent_id}/compress")
 async def compress(agent_id: int, session: Session, runs: Runs) -> dict[str, bool]:
+    runs.require_runner()
     agent = await agent_service.get(session, agent_id)
     if await session.scalar(select(Run.id).where(Run.agent_id == agent_id, Run.status == RunStatus.RUNNING)):
         raise ServiceError("Agent is working; try again when it is idle")

@@ -46,6 +46,7 @@ import httpx
 from sqlalchemy import ColumnElement, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..config import get_config
 from ..events import bus
 from ..models import Assignment, Attachment, Issue, IssueComment, IssueEvent, IssueSource, Project, Repository, Task, TaskStatus, User, utcnow
 from ..schemas import TaskCreate
@@ -805,6 +806,8 @@ async def take_over(session: AsyncSession, project_id: int, issue_id: int, by: U
     task = await session.get(Task, issue.task_id) if issue.task_id else None
     if task is None:
         task = await to_ticket(session, project_id, issue_id, status="todo", by=by)
+    if get_config().runnerless:
+        return task, None
     source = await session.get(IssueSource, issue.source_id)
     pull = issue.pull or {}
     branch = f" (branch `{pull['head']}` into `{pull.get('base') or '?'}`)" if pull.get("head") else ""

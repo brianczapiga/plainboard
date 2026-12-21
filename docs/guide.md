@@ -730,6 +730,12 @@ board and moves tickets itself. **Add ticket** opens the Backlog form directly, 
 the board leaves out what only works with agents: *Hand to manager*, the chat with the agents and
 *Running now*. A ticket moved to *In progress* does not go to the manager.
 
+Issue and pull request sync, PR checks and incoming signals still work for human triage. Taking over
+a pull request links a ticket without asking the manager to act. The server leaves queued turns and
+due schedules pending and rejects requests to start agent turns, including questions and assistant
+replies. If you restart with runnerless mode off, pending work and unread notifications can reach
+agents again.
+
 ### Manage projects over MCP
 
 Set `PLAINBOARD_MCP_PROJECT_MANAGEMENT=true` to expose `create_project`, `update_project`, and `delete_project`. A client can create

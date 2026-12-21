@@ -73,6 +73,7 @@ async def take_input(
 async def rearrange(project_id: int, session: Session, runs: Runs) -> dict:
     """Rearrange all topics now (the button); comes as an ``idea_change.upserted`` of kind reorder, if anything changed."""
     await project_service.get(session, project_id)
+    runs.require_runner()
     runs.ideas.sort_soon(project_id, reorder=True)
     return {"sorting": True}
 
@@ -85,6 +86,7 @@ async def list_changes(project_id: int, session: Session, limit: int = 20) -> li
 @router.post("/hand-over", response_model=IdeaHandOverOut)
 async def hand_over(project_id: int, body: IdeaHandOver, session: Session, runs: Runs, who: Who) -> IdeaHandOverOut:
     """Ideas to the manager (#163): a chat message it makes tickets from; no ids: all open ones."""
+    runs.require_runner()
     manager = await agent_service.get_manager(session, project_id)
     if not manager.enabled:
         raise ServiceError("The manager is switched off.", 409)

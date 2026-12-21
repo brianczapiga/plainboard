@@ -121,7 +121,7 @@ class IssueWatcher:
             await issue_service.follow_tickets(s)
 
     async def _tell(self, now: datetime) -> int:
-        if self._runs.paused:
+        if self._runs.runnerless or self._runs.paused:
             return 0
         told = 0
         async with self._sm() as s:
