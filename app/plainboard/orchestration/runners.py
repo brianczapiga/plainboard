@@ -21,6 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from websockets.asyncio.client import connect
 
+from ..config import get_config
 from ..models import Project
 from ..services.accounts import Where
 from plainboard_protocol.tunnel import CLOSE_REFUSED, CLOSE_REPLACED
@@ -98,7 +99,7 @@ class Runners:
 
     def ready(self, project_id: int) -> bool:
         """Turns of the project can start: its runner is there. Else they wait in the queue."""
-        return self.connected(self.runner_id(project_id))
+        return not get_config().runnerless and self.connected(self.runner_id(project_id))
 
     def updating_for(self, project_id: int) -> bool:
         return self.runner_id(project_id) in self.updating

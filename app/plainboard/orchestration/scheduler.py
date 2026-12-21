@@ -45,6 +45,10 @@ class Scheduler:
         fired = 0
         now = utcnow()
         async with self._sm() as s:
+            if self._runs.runnerless:
+                await board_service.auto_archive(s)
+                await todo_service.purge(s)
+                return 0
             for schedule in await schedule_service.due(s, now):
                 run_id = None
                 agent = await s.get(Agent, schedule.agent_id)
