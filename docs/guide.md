@@ -799,8 +799,9 @@ and subscribe to **Workflow run** alongside your existing events. The extra URL 
 `?pipelines=true` opts this hook in. Polling alone does not fetch workflow runs.
 
 A failed or timed-out workflow, including a scheduled build or a push to the default branch,
-appears in **Signals** under `pipeline` with a link to the run. When pull request tracking
-is on, runs identified by the provider as belonging to a PR stay on that PR. Repeat deliveries
+appears in **Signals** under `pipeline` with a link to the run. If a referenced open PR already shows a failed
+check for that commit, the failure stays on the PR. Otherwise it appears in Signals even if
+the PR has yet to sync. Repeat deliveries
 for the same run count toward the same open signal. A signal records a failure, so a later
 green build does not erase it. Dismiss it after checking the run, or link it to work if needed.
 

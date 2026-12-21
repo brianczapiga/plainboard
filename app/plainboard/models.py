@@ -295,6 +295,7 @@ class Signal(Timestamps, Base):
     __tablename__ = "signals"
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    pipeline: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     key_id: Mapped[int | None] = mapped_column(ForeignKey("signal_keys.id", ondelete="SET NULL"), index=True)
     source: Mapped[str] = mapped_column(String(200), default="")  # the key's name, or what the sender names
     category: Mapped[str] = mapped_column(String(80), default="", server_default="")  # set by the sender, the manager or a rule

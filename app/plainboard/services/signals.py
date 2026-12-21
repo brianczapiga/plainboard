@@ -40,7 +40,6 @@ from .util import format_bytes, truncate
 
 log = logging.getLogger(__name__)
 
-WORKFLOW_PREFIX = "workflow-run:"
 PREFIX = "pbs_"  # PlainBoard, signals
 RATE = 60  # signals per key a minute
 DAILY = 1000  # signals per key a day (UTC), repeats included
@@ -182,7 +181,7 @@ def clean(data: SignalIn) -> SignalIn:
     return SignalIn(title, text, severity, data.category.strip()[:80], data.source.strip()[:200], data.dedupe_key.strip()[:200])
 
 
-async def add(session: AsyncSession, project_id: int, data: SignalIn, *, source: str = "", key_id: int | None = None, files: Sequence[Upload] = ()) -> Received:
+async def add(session: AsyncSession, project_id: int, data: SignalIn, *, pipeline: bool = False, source: str = "", key_id: int | None = None, files: Sequence[Upload] = ()) -> Received:
     """A signal into the project's inbox, or a repeat of the one with its dedupe key. Commits."""
     data = clean(data)
     if len(files) > MAX_FILES:
@@ -193,10 +192,7 @@ async def add(session: AsyncSession, project_id: int, data: SignalIn, *, source:
     now = utcnow()
     found = None
     if data.dedupe_key:
-        match = select(Signal).where(Signal.project_id == project_id, Signal.dedupe_key == data.dedupe_key)
-        if data.dedupe_key.startswith(WORKFLOW_PREFIX):
-            # A reporting script and a signed repository event must not overwrite one another.
-            match = match.where(Signal.key_id.is_(None) if key_id is None else Signal.key_id.is_not(None))
+        match = select(Signal).where(Signal.project_id == project_id, Signal.pipeline == pipeline, Signal.dedupe_key == data.dedupe_key)
         found = await session.scalar(match.order_by(Signal.id.desc()).limit(1))
     if found is not None:
         found.count += 1
@@ -209,7 +205,7 @@ async def add(session: AsyncSession, project_id: int, data: SignalIn, *, source:
         signal, deduplicated = found, True
     else:
         signal = Signal(
-            project_id=project_id, key_id=key_id, source=(data.source or source)[:200], category=data.category, title=data.title, body=data.text,
+            project_id=project_id, pipeline=pipeline, key_id=key_id, source=(data.source or source)[:200], category=data.category, title=data.title, body=data.text,
             severity=data.severity, dedupe_key=data.dedupe_key or None, count=1, last_at=now, status=SignalStatus.NEW,
         )  # fmt: skip
         if not await _apply_rules(session, project_id, signal, now):
@@ -344,31 +340,42 @@ async def listing(session: AsyncSession, project_id: int, f: Filter, offset: int
     return list(found), total
 
 
-async def grouped(session: AsyncSession, project_id: int, f: Filter, by: str, limit: int = 30) -> tuple[list[tuple[str, int, int, datetime]], int]:
+async def grouped(session: AsyncSession, project_id: int, f: Filter, by: str, limit: int = 30, *, notifying: bool = False) -> tuple[list[tuple[str, int, int, datetime]], int]:
     """Counts per value of ``by`` (GROUPS), the biggest first: (value, signals, times they came, came last), and how
     many values there are."""
     column = GROUPS.get(by)
     if column is None:
         raise ServiceError(f"group_by: one of {', '.join(GROUPS)}.")
     where = _where(project_id, f)
+    if notifying:
+        where.append(_notifiable())
     q = select(column, func.count(Signal.id), func.sum(Signal.count), func.max(Signal.last_at)).where(*where).group_by(column)
     rows = (await session.execute(q.order_by(func.count(Signal.id).desc(), func.max(Signal.last_at).desc()).limit(limit))).all()
     values = await session.scalar(select(func.count()).select_from(select(column).where(*where).group_by(column).subquery())) or 0
     return [(v or "", n, int(times or 0), at) for v, n, times, at in rows], values
 
 
-async def open_counts(session: AsyncSession, project_id: int) -> dict[str, int]:
+def _notifiable() -> ColumnElement[bool]:
+    """Keep the manager's automatic counts and reminders consistent with the source setting."""
+    muted = select(Project.id).where(Project.issue_settings["manager_notifications"].as_string() == "off")
+    return or_(Signal.pipeline.is_(False), Signal.project_id.not_in(muted))
+
+
+async def open_counts(session: AsyncSession, project_id: int, *, notifying: bool = False) -> dict[str, int]:
     """How many signals are in the inbox per severity."""
-    rows = await session.execute(select(Signal.severity, func.count(Signal.id)).where(Signal.project_id == project_id).group_by(Signal.severity))
+    query = select(Signal.severity, func.count(Signal.id)).where(Signal.project_id == project_id)
+    if notifying:
+        query = query.where(_notifiable())
+    rows = await session.execute(query.group_by(Signal.severity))
     return {severity: n for severity, n in rows.all()}
 
 
 async def turn_counts(session: AsyncSession, project_id: int) -> tuple[dict[str, int], list[tuple[str, int]]]:
     """For the manager's turn: open signals per severity, and the biggest categories."""
-    counts = await open_counts(session, project_id)
+    counts = await open_counts(session, project_id, notifying=True)
     if not counts:
         return counts, []
-    rows, _ = await grouped(session, project_id, Filter(), "category", 6)
+    rows, _ = await grouped(session, project_id, Filter(), "category", 6, notifying=True)
     return counts, [(v, n) for v, n, _, _ in rows if v]
 
 
@@ -533,7 +540,7 @@ async def mark_delivered(session: AsyncSession, signals: list[Signal], now: date
 
 async def lying(session: AsyncSession, now: datetime) -> dict[int, tuple[int, datetime]]:
     """Per project: how many signals lie in the inbox for longer than REMIND_AFTER, and since when the oldest."""
-    rows = await session.execute(select(Signal.project_id, func.count(Signal.id), func.min(Signal.created_at)).where(Signal.created_at <= now - REMIND_AFTER).group_by(Signal.project_id))
+    rows = await session.execute(select(Signal.project_id, func.count(Signal.id), func.min(Signal.created_at)).where(_notifiable(), Signal.created_at <= now - REMIND_AFTER).group_by(Signal.project_id))
     return {pid: (n, oldest) for pid, n, oldest in rows.all()}
 
 
@@ -544,13 +551,17 @@ def reminder(count: int, oldest: datetime, total: int, now: datetime, retention_
 
 
 async def purge(session: AsyncSession, now: datetime) -> dict[int, int]:
-    """Signals nobody handled within their project's retention go, with their files. Per project: how many."""
+    """Signals nobody handled within their project's retention go, with their files. Per project: how many to mention."""
     gone: dict[int, int] = {}
     for project in await session.scalars(select(Project).where(Project.signal_retention_days > 0)):
-        ids = list(await session.scalars(select(Signal.id).where(Signal.project_id == project.id, Signal.last_at < now - timedelta(days=project.signal_retention_days))))
+        expired = (await session.execute(select(Signal.id, _notifiable()).where(
+            Signal.project_id == project.id, Signal.last_at < now - timedelta(days=project.signal_retention_days),
+        ))).all()
+        ids = [sid for sid, _ in expired]
         if ids:
             await _delete(session, ids)
-            gone[project.id] = len(ids)
+            if count := sum(1 for _, notify in expired if notify):
+                gone[project.id] = count
             publish(project.id)
     return gone
 

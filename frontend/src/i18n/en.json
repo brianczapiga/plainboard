@@ -1037,7 +1037,7 @@
     "webhook": "Webhook address (optional)",
     "webhookHint": "At GitHub: Settings → Webhooks → Add webhook, content type application/json, events Issues and Issue comments, with the secret. Without it PlainBoard fetches regularly.",
     "pipelines": "Webhook with pipeline failures",
-    "pipelinesHint": "To see failed runs in Signals, use this URL instead of the one above and include Workflow run events. Keep the same secret. Checks on tracked pull requests stay on the pull request.",
+    "pipelinesHint": "To see failed runs in Signals, use this URL instead of the one above and include Workflow run events. Keep the same secret. Failures already shown on a pull request for the same commit stay there.",
     "webhookHintGitea": "At Gitea: the repository's Settings → Webhooks → Add webhook → Gitea, content type application/json, with the secret; events of issues, pull requests and their reviews, comments and statuses. Without it PlainBoard fetches regularly.",
     "botGuide": "Your own bot",
     "botIntro": "Any system can send issues: a Discord bot, a contact form, a help desk. It needs nothing but HTTP.",

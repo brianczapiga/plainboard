@@ -40,7 +40,7 @@ def test_signed_failure_without_a_pr_reaches_people_once(client, project, kind):
     assert deliver(client, src, payload, secret="wrong") == 401
     assert deliver(client, src, payload, opt_in=False) == 204
     for ignored in [failed(conclusion="success"), failed(conclusion="cancelled"), failed(status="in_progress"),
-                    failed(event="pull_request"), failed(pull_requests=[{"number": 5}]), failed(id=None),
+                    failed(id=None),
                     {**payload, "repository": {"full_name": "other/repo"}}, {}, {"workflow_run": []}]:
         assert deliver(client, src, ignored) == 204
     assert client.get(base + "/signals").json()["total"] == 0
@@ -105,3 +105,62 @@ def test_default_notification_wakes_once_for_a_failed_run(client, project):
     assert deliver(client, src, failed()) == 204
     assert tick(client, 20) == 0
     assert len(runner(client).specs) == 1
+
+
+def test_only_suppress_a_failure_already_visible_on_a_matching_pr(client, project):
+    from test_issues import pulls_transport, tick as sync
+
+    pid = project["id"]
+    base = f"/api/projects/{pid}"
+    src = source(client, pid, kind="github", repo="o/r", pulls=True)
+    client.app_ref.state.issues.transport = pulls_transport([], {"checks": "failure"})
+    payload = failed(event="pull_request", pull_requests=[{"number": 8}], head_sha="abc")
+    assert deliver(client, src, payload) == 204  # before the first sync
+    assert client.get(base + "/signals").json()["total"] == 1
+    sync(client)
+    pr, = client.get(base + "/issues?kind=pull").json()["items"]
+    assert pr["pull"]["checks"] == "failure"
+    payload["workflow_run"]["id"] = 235
+    assert deliver(client, src, payload) == 204
+    assert client.get(base + "/signals").json()["total"] == 1
+    payload["workflow_run"]["head_sha"] = "def"
+    assert deliver(client, src, payload) == 204
+    assert client.get(base + "/signals").json()["total"] == 2
+
+
+def test_off_suppresses_pipeline_reminders_and_expiry_notes(client, project):
+    from test_docs import db
+    from test_flow import manager_of
+    from test_signals import inbox_of
+
+    from plainboard.services.signals import turn_counts
+
+    pid = project["id"]
+    base = f"/api/projects/{pid}"
+    manager = manager_of(client, pid)["id"]
+    src = source(client, pid, kind="github", repo="o/r")
+    assert client.put(base + "/issue-settings", json={"manager_notifications": "off"}).is_success
+    before = inbox_of(client, manager)
+    assert deliver(client, src, failed()) == 204
+    assert tick(client) == 0
+    assert db(client, lambda s: turn_counts(s, pid)) == ({}, [])
+    tick(client, 25 * 60)
+    assert inbox_of(client, manager) == before
+    assert client.get(base + "/signals").json()["total"] == 1
+    tick(client, 31 * 24 * 60)
+    assert client.get(base + "/signals").json()["total"] == 0
+    assert inbox_of(client, manager) == before
+
+
+def test_revoking_a_key_keeps_its_signals_separate_from_workflows(client, project):
+    from test_signals import send
+
+    pid = project["id"]
+    base = f"/api/projects/{pid}"
+    src = source(client, pid, kind="github", repo="o/r")
+    key = client.post(base + "/signal-keys", json={"label": "nightly"}).json()
+    send(client, key["key"], title="Disk full", severity="error", dedupe_key=f"workflow-run:{src['id']}:234")
+    assert client.delete(f"{base}/signal-keys/{key['id']}").is_success
+    assert deliver(client, src, failed()) == 204
+    items = client.get(base + "/signals").json()["items"]
+    assert len(items) == 2 and any(item["title"] == "Disk full" for item in items)
