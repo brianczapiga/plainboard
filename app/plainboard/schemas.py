@@ -1092,12 +1092,13 @@ class SignalKeyOut(ORM):
 
 
 class IssueSourceIn(BaseModel):
-    kind: Literal["github", "api"]
+    kind: Literal["github", "gitea", "api"]
     name: str = Field(default="", max_length=200)
-    repo: str = Field(default="", max_length=200)  # github: owner/name
+    repo: str = Field(default="", max_length=200)  # github, gitea: owner/name
+    base_url: str = Field(default="", max_length=300)  # gitea: its installation (one an admin trusts, #283)
     repository_id: int | None = None  # github: a repository of the project (its token, its GitHub name)
-    token: str | None = Field(default=None, max_length=500)  # github: its own token (issues read and write)
-    pulls: bool = False  # github: read its pull requests too (#258)
+    token: str | None = Field(default=None, max_length=500)  # github, gitea: its own token (issues read and write)
+    pulls: bool = False  # github, gitea: read its pull requests too (#258)
 
 
 class IssueSourcePatch(BaseModel):
@@ -1112,6 +1113,7 @@ class IssueSourceOut(BaseModel):
     kind: str
     name: str
     repo: str
+    base_url: str = ""  # gitea: its installation
     repository_id: int | None
     enabled: bool
     last_sync_at: UTCDateTime | None

@@ -765,6 +765,21 @@ it back. Reopening, unlinking a ticket, a new incoming comment or review, a new 
 commit or a failing check can also bring it back. A green rerun clears a failure if nothing
 else needs attention. Linked work stays on its ticket.
 
+### Gitea
+
+An admin first adds each trusted Gitea installation by its base URL under **Settings → General →
+Trusted Gitea installations**. PlainBoard only sends requests to these addresses and does not
+follow redirects. A project owner can then connect a **Gitea repository** on one of them. Enter
+`owner/name` and an access token with issue read and write scope, plus repository read scope
+for pull requests. The token is stored encrypted and never shown again. Without a token, PlainBoard
+can only read a public repository and can't write to it.
+
+Gitea items appear in the same lists and queue as GitHub items. Pull request checks come from the
+head commit's statuses, including Gitea Actions. The optional webhook uses the address and secret
+shown on the source, with the Gitea webhook type. Replies, assignees and closing follow the same
+project settings as GitHub. Gitea has no issue statuses and no close reason. If an admin removes the
+installation, the source stops reading and shows why.
+
 Owners can turn off automatic manager messages for these sources, include updates on the next
 turn, or keep the default wake-ups. This affects future notification bundles. It leaves existing
 messages, explicit pull request takeovers and permissions unchanged. The queue works without a

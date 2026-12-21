@@ -1,6 +1,6 @@
 """Keeps issue sources (#252, services/issues.py) in step, without a model.
 
-Every tick: GitHub sources that are due are read (every ``issues.POLL_EVERY``, at once after their webhook; a
+Every tick: GitHub and Gitea sources (#283) that are due are read (every ``issues.POLL_EVERY``, at once after their webhook; a
 failure waits longer each time and stays visible on the source), and every ``issues.GONE_EVERY`` checked for issues
 deleted on GitHub (#260); the outbox goes to GitHub (replies, assignees, the issue's status: #269);
 linked tickets' status changes go to their sources; and managers hear of new issues and comments (and pull requests and
@@ -22,7 +22,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ..models import Agent, Issue, IssueEvent, IssueSource, Project, Task, utcnow
 from ..services import flow_log
 from ..services import issues as issue_service
-from ..services.github_issues import GitHub
 from . import inbox
 from .run_manager import RunManager
 
@@ -38,7 +37,7 @@ class IssueWatcher:
         self._sm = sessionmaker
         self._runs = runs
         self._interval = interval
-        self.transport = transport  # tests: GitHub mocked
+        self.transport = transport  # tests: GitHub and Gitea mocked
         self._task: asyncio.Task[None] | None = None
         self._noted: dict[int, datetime] = {}
         self._woken: dict[int, datetime] = {}
@@ -88,7 +87,7 @@ class IssueWatcher:
                 if source is None:
                     continue
                 try:
-                    async with GitHub(await issue_service.token(s, source), self.transport) as gh:
+                    async with await issue_service.client(s, source, self.transport) as gh:
                         await issue_service.sync(s, source, gh, now)
                         await issue_service.check_gone(s, source, gh, now)
                 except Exception as exc:  # GitHubError, or anything else: recorded, retried later
@@ -109,7 +108,7 @@ class IssueWatcher:
                 if event is None or issue is None or source is None:
                     continue
                 try:
-                    async with GitHub(await issue_service.token(s, source), self.transport) as gh:
+                    async with await issue_service.client(s, source, self.transport) as gh:
                         await issue_service.push(s, event, issue, source, gh, now)
                 except Exception as exc:
                     log.info("Issue event %s could not be sent: %s", event_id, exc)

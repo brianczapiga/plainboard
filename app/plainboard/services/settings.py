@@ -61,6 +61,8 @@ SETTINGS: dict[str, SettingDef] = {
     "own_accounts_off": SettingDef(False),
     # Dashboards (#217) may fetch HTTP sources from private addresses (the local network, this machine).
     "dashboards_private_http": SettingDef(False),
+    # Gitea installations (base URLs) whose repositories projects may connect as issue sources (#283); none: no Gitea at all.
+    "gitea_instances": SettingDef([]),
     "update_check": SettingDef(True),  # ask now and then whether a newer PlainBoard exists
     # The admin has gone through the basic settings once (the set-up in the browser). Until then the UI asks for them.
     "setup_done": SettingDef(False),

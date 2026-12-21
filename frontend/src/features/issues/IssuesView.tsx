@@ -432,7 +432,7 @@ function IssuePane({ id, onRemoved }: { id: number; onRemoved: () => void }) {
         {i.url && (
           <a href={i.url} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center gap-1.5 px-2 text-fg-2 hover:text-fg hover:underline touch:h-11">
             <ExternalLink className="size-4" />
-            {t(i.source_kind === "github" ? "issues.openOnGithub" : "issues.openAtSource")}
+            {t(i.source_kind === "github" ? "issues.openOnGithub" : i.source_kind === "gitea" ? "issues.openOnGitea" : "issues.openAtSource")}
           </a>
         )}
         {canWrite && (
