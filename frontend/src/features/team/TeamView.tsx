@@ -14,7 +14,7 @@ import { TodoDialog } from "./TodoDialog";
 /** The team as a ruled list: who, what for, on which model, and how full its context is. */
 export function TeamView() {
   const { t } = useTranslation();
-  const { agents, openChat, project, canWrite } = useShell();
+  const { agents, openChat, chat, project, canWrite } = useShell();
   const repos = useRepositories(project.id);
   const me = useMe();
   const usage = useUsage(!!me?.is_admin); // the whole installation's: for admins only
@@ -119,17 +119,19 @@ export function TeamView() {
                   {t("todos.button")}
                   {agent.open_todos > 0 && <span className="text-fg-3">{agent.open_todos}</span>}
                 </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  icon={<MessageSquare className="size-3.5" />}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    openChat(agent.id);
-                  }}
-                >
-                  {t("team.chat")}
-                </Button>
+                {chat && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={<MessageSquare className="size-3.5" />}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openChat(agent.id);
+                    }}
+                  >
+                    {t("team.chat")}
+                  </Button>
+                )}
               </div>
               <FlowMember agentId={agent.id} />
             </article>

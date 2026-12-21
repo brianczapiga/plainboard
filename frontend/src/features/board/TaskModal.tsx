@@ -2,7 +2,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Archive, ArchiveRestore, Bot, Check, ChevronDown, ChevronRight, CircleDashed, CircleDot, ExternalLink, Lightbulb, Play, Send, Trash2, UserRound, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { agentControls } from "../../lib/agentControls";
 import { api, errorMessage } from "../../api/client";
 import { qk, useMeta, useTask } from "../../api/queries";
 import type { Assignment, Attachment, Comment, Priority, TaskDetail, TaskStatus } from "../../api/types";
@@ -26,9 +25,9 @@ const PRIORITIES: Priority[] = ["low", "medium", "high", "urgent"];
 
 export function TaskModal({ taskId, onClose }: { taskId: number; onClose: () => void }) {
   const { t } = useTranslation();
-  const { project, canWrite, agents, openIssue } = useShell();
-  const runnerless = useMeta().data?.runnerless;
-  const canHandToManager = canWrite && !!agentControls(runnerless, agents).manager;
+  const { project, canWrite, openIssue } = useShell();
+  // A runnerless board has no manager to hand to.
+  const canHandToManager = canWrite && !useMeta().data?.runnerless;
   const qc = useQueryClient();
   const task = useTask(taskId);
   const [error, setError] = useState<unknown>(null);
@@ -579,7 +578,7 @@ function WorkTime({ task }: { task: TaskDetail }) {
 
 function Assignments({ assignments, canWrite }: { assignments: Assignment[]; canWrite: boolean }) {
   const { t } = useTranslation();
-  const { agentById, openChat } = useShell();
+  const { agentById, openChat, chat } = useShell();
   const [open, setOpen] = useState<number | null>(null);
   if (!assignments.length) return null;
   return (
@@ -624,7 +623,7 @@ function Assignments({ assignments, canWrite }: { assignments: Assignment[]; can
                     </details>
                   )}
                   <div className="flex gap-2">
-                    {agent && (
+                    {agent && chat && (
                       <Button size="sm" icon={<Bot className="size-3.5" />} onClick={() => openChat(agent.id)}>
                         {t("ticket.openAgentChat")}
                       </Button>

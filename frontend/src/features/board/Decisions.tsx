@@ -52,7 +52,7 @@ function Thumbs({ ids, attachments, onView, small }: { ids: number[]; attachment
 
 function OpenDecision({ decision, attachments, onView }: { decision: Decision; attachments: Attachment[]; onView: (id: number) => void }) {
   const { t } = useTranslation();
-  const { project, agents, agentById, openChat, canWrite } = useShell();
+  const { project, agents, agentById, openChat, chat, canWrite } = useShell();
   const qc = useQueryClient();
   const [note, setNote, clearNote] = useDraft(`decision:${decision.id}`);
   const [busy, setBusy] = useState(false);
@@ -112,7 +112,7 @@ function OpenDecision({ decision, attachments, onView }: { decision: Decision; a
       {!canWrite && <p className="text-fg-3">{t("members.readOnlyShort")}</p>}
       {canWrite && <Textarea rows={2} value={note} disabled={busy} placeholder={t(decision.options.length ? "decision.notePlaceholder" : "decision.answerPlaceholder")} onChange={(e) => setNote(e.target.value)} />}
       {canWrite && <div className="flex flex-wrap items-center justify-end gap-2">
-        {asker && (
+        {asker && chat && (
           <Button size="sm" variant="ghost" icon={<MessageCircle className="size-3.5" />} onClick={() => openChat(asker.id)}>
             {t("decision.askInChat", { name: asker.name })}
           </Button>

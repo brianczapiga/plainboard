@@ -196,7 +196,7 @@ export function Board() {
           </div>
         </div>
       )}
-      {empty && adding === null && manager && <p className="mx-4 mb-3 max-w-prose text-fg-2">{t("board.hint")}</p>}
+      {empty && adding === null && !runnerless && <p className="mx-4 mb-3 max-w-prose text-fg-2">{t("board.hint")}</p>}
       <DndContext sensors={sensors} collisionDetection={closestCorners} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setActiveId(null)}>
         <div data-part="board" className="scroll-thin min-h-0 flex-1 overflow-y-auto border-t border-line md:grid md:auto-cols-[minmax(172px,1fr)] md:grid-flow-col md:grid-rows-[minmax(0,1fr)] md:overflow-x-auto md:overflow-y-hidden md:border-t md:border-line">
           {STATUSES.map((status) => (

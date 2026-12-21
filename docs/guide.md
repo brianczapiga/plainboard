@@ -724,9 +724,11 @@ the app with the new environment.
 
 If your own AI client does all the work and PlainBoard is only the shared board, set
 `PLAINBOARD_RUNNERLESS=true` in `.env` and run `docker compose up -d`. The setup then skips subscriptions
-and models. **Add ticket** opens the Backlog form directly. The board hides manager handoff, agent
-chat, *Running now* and the disconnected runner warning on desktop and mobile. The MCP server leaves out `chat`, `start_ticket` and `wait_for_reply`: your client tracks its work on the
-board and moves tickets itself. A ticket moved to *In progress* does not go to the manager.
+and models, the sidebar shows no warning about the runner and lists the team as *Not connected*, and the
+MCP server leaves out `chat`, `start_ticket` and `wait_for_reply`: your client tracks its work on the
+board and moves tickets itself. **Add ticket** opens the Backlog form directly, and on desktop and phone
+the board leaves out what only works with agents: *Hand to manager*, the chat with the agents and
+*Running now*. A ticket moved to *In progress* does not go to the manager.
 
 ### Manage projects over MCP
 

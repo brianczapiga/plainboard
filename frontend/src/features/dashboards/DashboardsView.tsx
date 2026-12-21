@@ -17,7 +17,7 @@ import { BlockGrid, DashContext, TabStrip, Updated, type DashCtx } from "./block
 /** Dashboards (#217): what the AI wrote as a JSON specification, filled by sources without a model. */
 export function DashboardsView() {
   const { t } = useTranslation();
-  const { project, isOwner, canWrite, agents, openChat } = useShell();
+  const { project, isOwner, canWrite, agents, openChat, chat } = useShell();
   const list = useDashboards(project.id);
   const [stored, setStored] = useStored<number | null>(`plainboard.dashboard.${project.id}`, null);
   const [creating, setCreating] = useState(false);
@@ -45,7 +45,7 @@ export function DashboardsView() {
           </PageHead>
           <EmptyState icon={<LayoutDashboard className="size-10" />} title={t("dash.empty")}>
             <p className="max-w-md">{t("dash.emptyHint")}</p>
-            {manager && canWrite && (
+            {manager && canWrite && chat && (
               <Button className="mt-2" icon={<Sparkles className="size-3.5" />} onClick={() => openChat(manager.id, t("dash.emptyAsk"))}>
                 {t("dash.askManager")}
               </Button>
@@ -357,7 +357,7 @@ function Proposal({ draft, changed, removed, onDecide }: { draft: NonNullable<Da
 /** "Change with AI": the request goes to the project's manager like a chat message about this dashboard. */
 function AiPopover({ dashboard, onClose }: { dashboard: Dashboard; onClose: () => void }) {
   const { t } = useTranslation();
-  const { agents, openChat } = useShell();
+  const { agents, openChat, chat } = useShell();
   const manager = agents.find((a) => a.is_manager);
   const [request, setRequest] = useState("");
   const [busy, setBusy] = useState(false);
@@ -391,7 +391,7 @@ function AiPopover({ dashboard, onClose }: { dashboard: Dashboard; onClose: () =
           <p className="text-fg-2">{t("dash.aiSent")}</p>
           <div className="flex justify-end gap-2">
             <Button onClick={() => setSent(false)}>{t("dash.aiMore")}</Button>
-            {manager && (
+            {manager && chat && (
               <Button variant="primary" onClick={() => openChat(manager.id)}>
                 {t("dash.openChat")}
               </Button>

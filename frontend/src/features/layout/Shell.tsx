@@ -435,12 +435,13 @@ function ProjectWorkspace({
       agentById,
       previews,
       openChat: (id, text) => {
-        if (runnerless) return;
+        if (!agentChatAvailable) return;
         if (text) seedChat(id, text);
         setChatAgentId(id);
         if (isDesktop && view !== "chat") setPanelOpen(true);
         else setView("chat");
       },
+      chat: agentChatAvailable,
       panel: {
         available: panelAvailable,
         open: panelOpen,
@@ -474,7 +475,7 @@ function ProjectWorkspace({
       setChatAgentId,
       isDesktop,
       view,
-      runnerless,
+      agentChatAvailable,
       panelAvailable,
       panelOpen,
       setPanelOpen,
