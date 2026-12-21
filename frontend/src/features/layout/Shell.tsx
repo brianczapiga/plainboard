@@ -33,6 +33,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { agentControls } from "../../lib/agentControls";
 import { useProjectEvents } from "../../api/events";
 import {
   useAccounts,
@@ -377,8 +378,12 @@ function ProjectWorkspace({
   const [storedView, setView] = useStored<View>("plainboard.view", "board");
   const owner = project.role === "owner";
   const settings = owner || project.role === "member"; // a member's part: giving the project an own subscription
-  // Support agents are set up from a member up: a viewer is refused their settings and keys.
-  const views = VIEWS.filter((v) => (v.id !== "project" && v.id !== "support") || settings);
+  const agents = useAgents(project.id);
+  const runnerless = useMeta().data?.runnerless;
+  // A doc site's own agent is configured separately from the project team.
+  const visibleAgents = useMemo(() => agents.data?.filter((a) => !a.doc_site_id) ?? NO_AGENTS, [agents.data]);
+  const { chatAvailable: agentChatAvailable, showRunningNow } = agentControls(runnerless, visibleAgents);
+  const views = VIEWS.filter((v) => ((v.id !== "project" && v.id !== "support") || settings) && (v.id !== "chat" || agentChatAvailable));
   const view = views.some((v) => v.id === storedView) ? storedView : "board";
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [lookOpen, setLookOpen] = useState(false);
@@ -390,7 +395,6 @@ function ProjectWorkspace({
     "plainboard.chatOpen",
     true,
   );
-  const agents = useAgents(project.id);
   const [chatAgentId, setChatAgentId] = useStored<number | null>(
     `plainboard.chatAgent.${project.id}`,
     null,
@@ -406,11 +410,10 @@ function ProjectWorkspace({
   });
   useProjectEvents(project.id);
 
-  // A doc site's own agent (#118) is set up in the site's settings: not in the team, the board or the agent choices.
-  const visibleAgents = useMemo(() => agents.data?.filter((a) => !a.doc_site_id) ?? NO_AGENTS, [agents.data]);
   const manager = agents.data?.find((a) => a.is_manager);
   const chatAgent = agents.data?.find((a) => a.id === chatAgentId) ?? manager;
   const activeChatId = chatAgent?.id ?? null;
+  const panelAvailable = agentChatAvailable && isDesktop && view !== "chat" && activeChatId !== null;
 
   const agentById = useCallback(
     (id: number | null | undefined) => agents.data?.find((a) => a.id === id),
@@ -432,13 +435,14 @@ function ProjectWorkspace({
       agentById,
       previews,
       openChat: (id, text) => {
+        if (runnerless) return;
         if (text) seedChat(id, text);
         setChatAgentId(id);
         if (isDesktop && view !== "chat") setPanelOpen(true);
         else setView("chat");
       },
       panel: {
-        available: isDesktop && view !== "chat" && activeChatId !== null,
+        available: panelAvailable,
         open: panelOpen,
         toggle: () => setPanelOpen(!panelOpen),
       },
@@ -470,7 +474,8 @@ function ProjectWorkspace({
       setChatAgentId,
       isDesktop,
       view,
-      activeChatId,
+      runnerless,
+      panelAvailable,
       panelOpen,
       setPanelOpen,
       setView,
@@ -555,8 +560,7 @@ function ProjectWorkspace({
     window.addEventListener("pointerup", onUp);
   };
 
-  const showPanel =
-    isDesktop && panelOpen && view !== "chat" && activeChatId !== null;
+  const showPanel = panelAvailable && panelOpen;
   const width = Math.min(
     Math.max(MIN_PANEL, panelWidth),
     Math.round(window.innerWidth * 0.75),
@@ -624,7 +628,7 @@ function ProjectWorkspace({
                 {/* Landing and Running now sit at the bottom, apart from the nav above. */}
                 <div data-stack-end className="mt-auto flex shrink-0 flex-col gap-5">
                   <FlowSide variant="table" compact={tier >= 1} bare={tier >= 2} gone={tier >= 4} onOpen={() => setView("flow")} />
-                  <RunningNow variant="table" onTight={setTier} />
+                  {showRunningNow && <RunningNow variant="table" onTight={setTier} />}
                 </div>
               </div>
             ) : (
@@ -679,7 +683,7 @@ function ProjectWorkspace({
             project={project}
             isOwner={project.role === "owner"}
           />
-          {!isDesktop && view === "board" && <RunningNow variant="strip" />}
+          {!isDesktop && view === "board" && showRunningNow && <RunningNow variant="strip" />}
           {!isDesktop && view === "board" && <FlowSide variant="strip" onOpen={() => setView("flow")} />}
           {project.role === "viewer" && (
             <p
@@ -755,7 +759,7 @@ function ProjectWorkspace({
 
           {!isDesktop && (
             <PhoneTabs
-              entries={PHONE_MAIN.map(entry)}
+              entries={PHONE_MAIN.filter((id) => reachable.includes(id)).map(entry)}
               view={view}
               setView={setView}
               search={paletteOpen}
