@@ -107,6 +107,7 @@ def test_runnerless_rejects_explicit_turns_before_changing_tickets(runnerless_pr
     assert client.patch(url, json={"status": "in_progress"}).status_code == 200
     assert client.get(base + "/runs").json() == []
     assert client.app_ref.state.runs._dispatcher is None
+    assert client.app_ref.state.cleanup._task is not None  # retention goes on
 
 
 def test_runnerless_leaves_due_schedules_pending(runnerless_project):

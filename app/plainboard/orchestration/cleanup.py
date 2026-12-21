@@ -128,7 +128,7 @@ class CleanupWatcher:
                 log.exception("Support retention failed")
         hub = self._runs.runners
         waits = [self._interval]
-        for runner_id in hub.in_use():
+        for runner_id in [] if self._runs.runnerless else hub.in_use():  # without a runner only the retention above
             if hub.connected(runner_id):
                 waits.append(await self._look(runner_id, hub.client(runner_id), settings, now))
         return min(waits)

@@ -88,6 +88,7 @@ async def lifespan(app: FastAPI):
     issue_watcher.start()
     search_index.start()
     dashboard_watcher.start()
+    cleanup.start()  # also the retention of files, support messages and doc questions
     if not config.runnerless:
         job_watcher.start()
         landing.start()
@@ -96,7 +97,6 @@ async def lifespan(app: FastAPI):
         limits_watcher.start()
         limit_pause.start()
         updates.start()
-        cleanup.start()
         docs_watcher.start()
     log.info("PlainBoard ready")
     try:
